@@ -9,6 +9,23 @@ pub const LS_API_SERVER_URL: &str = "https://generativelanguage.googleapis.com";
 pub const LS_CLOUD_CODE_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub const LS_SERVICE: &str = "exa.language_server_pb.LanguageServerService";
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfile {
+    pub id: String,
+    pub app_data_dir: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub plan_name: String,
+    #[serde(default)]
+    pub is_pro: bool,
+    #[serde(default)]
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientSettings {
@@ -34,6 +51,14 @@ pub struct ClientSettings {
     pub show_tool_steps: bool,
     #[serde(default)]
     pub auto_start_server: bool,
+    #[serde(default = "default_account_id")]
+    pub active_account_id: String,
+    #[serde(default)]
+    pub accounts: Vec<AccountProfile>,
+}
+
+fn default_account_id() -> String {
+    "default".to_string()
 }
 
 fn default_theme_mode() -> String {
@@ -66,6 +91,8 @@ impl Default for ClientSettings {
             show_thinking: true,
             show_tool_steps: true,
             auto_start_server: true,
+            active_account_id: default_account_id(),
+            accounts: Vec::new(),
         }
     }
 }

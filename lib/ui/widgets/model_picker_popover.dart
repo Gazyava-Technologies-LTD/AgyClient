@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:kequi/kequi.dart';
@@ -35,21 +36,62 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   String? _expandedFamily;
   bool _usageFlyoutOpen = false;
+  bool _hoveringUsageTrigger = false;
+  bool _hoveringUsageCard = false;
+  Timer? _usageHideTimer;
+
+  @override
+  void dispose() {
+    _usageHideTimer?.cancel();
+    super.dispose();
+  }
+
+  void _openUsageFlyout() {
+    _usageHideTimer?.cancel();
+    if (!_usageFlyoutOpen) {
+      setState(() => _usageFlyoutOpen = true);
+    }
+  }
+
+  void _scheduleCloseUsageFlyout() {
+    _usageHideTimer?.cancel();
+    _usageHideTimer = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted) return;
+      if (!_hoveringUsageTrigger && !_hoveringUsageCard && _usageFlyoutOpen) {
+        setState(() => _usageFlyoutOpen = false);
+      }
+    });
+  }
+
+  void _closeUsageFlyoutNow() {
+    _usageHideTimer?.cancel();
+    _hoveringUsageTrigger = false;
+    _hoveringUsageCard = false;
+    if (_usageFlyoutOpen) {
+      setState(() => _usageFlyoutOpen = false);
+    }
+  }
 
   void _togglePopover() {
     if (widget.models.isEmpty) return;
     if (_portalCtrl.isShowing) {
       _closePopover();
     } else {
+      _usageHideTimer?.cancel();
       setState(() {
         _expandedFamily = widget.selected?.familyName;
         _usageFlyoutOpen = false;
+        _hoveringUsageTrigger = false;
+        _hoveringUsageCard = false;
       });
       _portalCtrl.show();
     }
   }
 
   void _closePopover() {
+    _usageHideTimer?.cancel();
+    _hoveringUsageTrigger = false;
+    _hoveringUsageCard = false;
     if (_portalCtrl.isShowing) {
       _portalCtrl.hide();
     }
@@ -151,10 +193,21 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               _buildModelMenuCard(context, groups),
-              if (_usageFlyoutOpen) ...[
-                const SizedBox(width: 8),
-                _buildUsageFlyoutCard(context, groups),
-              ],
+              if (_usageFlyoutOpen)
+                MouseRegion(
+                  onEnter: (_) {
+                    _hoveringUsageCard = true;
+                    _openUsageFlyout();
+                  },
+                  onExit: (_) {
+                    _hoveringUsageCard = false;
+                    _scheduleCloseUsageFlyout();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: _buildUsageFlyoutCard(context, groups),
+                  ),
+                ),
             ],
           ),
         ),
@@ -207,11 +260,18 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 ),
               ),
             ),
-            // View Usage flyout trigger (hover or tap opens side card)
+            // View Usage flyout trigger (hover opens side card, leave closes it)
             Padding(
               padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
               child: MouseRegion(
-                onEnter: (_) => setState(() => _usageFlyoutOpen = true),
+                onEnter: (_) {
+                  _hoveringUsageTrigger = true;
+                  _openUsageFlyout();
+                },
+                onExit: (_) {
+                  _hoveringUsageTrigger = false;
+                  _scheduleCloseUsageFlyout();
+                },
                 child: Material(
                   color: _usageFlyoutOpen
                       ? scheme.secondaryContainer
@@ -219,7 +279,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   borderRadius: BorderRadius.circular(12),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
-                    onTap: () => setState(() => _usageFlyoutOpen = !_usageFlyoutOpen),
+                    onTap: () {
+                      if (_usageFlyoutOpen) {
+                        _closeUsageFlyoutNow();
+                      } else {
+                        _openUsageFlyout();
+                      }
+                    },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
                       child: Row(
@@ -280,147 +346,154 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final isExpanded = _expandedFamily == group.familyName && group.variants.length > 1;
     final activeVariant = isSelectedFamily ? widget.selected! : group.defaultVariant;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
-      child: Material(
-        color: isSelectedFamily
-            ? scheme.secondaryContainer.withValues(alpha: 0.72)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            InkWell(
-              onTap: () {
-                if (group.variants.length <= 1) {
-                  _closePopover();
-                  widget.onSelected(group.variants.first);
-                } else {
-                  setState(() {
-                    _expandedFamily =
-                        _expandedFamily == group.familyName ? null : group.familyName;
-                  });
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 18,
-                      child: Center(
-                        child: ModelProviderGlyph(
-                          familyName: group.familyName,
-                          provider: group.provider,
-                          size: 14.5,
+    return MouseRegion(
+      onEnter: (_) {
+        if (_usageFlyoutOpen && !_hoveringUsageCard) {
+          _closeUsageFlyoutNow();
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 1),
+        child: Material(
+          color: isSelectedFamily
+              ? scheme.secondaryContainer.withValues(alpha: 0.72)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                onTap: () {
+                  if (group.variants.length <= 1) {
+                    _closePopover();
+                    widget.onSelected(group.variants.first);
+                  } else {
+                    setState(() {
+                      _expandedFamily =
+                          _expandedFamily == group.familyName ? null : group.familyName;
+                    });
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        child: Center(
+                          child: ModelProviderGlyph(
+                            familyName: group.familyName,
+                            provider: group.provider,
+                            size: 14.5,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              group.familyName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    fontSize: 12.5,
-                                    fontWeight: isSelectedFamily
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: isSelectedFamily
-                                        ? scheme.onSecondaryContainer
-                                        : scheme.onSurface,
-                                  ),
-                            ),
-                          ),
-                          if (activeVariant.variantLabel.isNotEmpty) ...[
-                            const SizedBox(width: 5),
-                            Text(
-                              activeVariant.variantLabel,
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    fontSize: 11.5,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                            ),
-                          ],
-                          if (group.tagTitle.isNotEmpty) ...[
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: scheme.tertiaryContainer,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
                               child: Text(
-                                group.tagTitle,
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: scheme.onTertiaryContainer,
+                                group.familyName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      fontSize: 12.5,
+                                      fontWeight: isSelectedFamily
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: isSelectedFamily
+                                          ? scheme.onSecondaryContainer
+                                          : scheme.onSurface,
                                     ),
                               ),
                             ),
-                          ],
-                          if (group.description.isNotEmpty) ...[
-                            const SizedBox(width: 4),
-                            Tooltip(
-                              message: group.description,
-                              child: Icon(
-                                Icons.info_outline_rounded,
-                                size: 12.5,
-                                color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                            if (activeVariant.variantLabel.isNotEmpty) ...[
+                              const SizedBox(width: 5),
+                              Text(
+                                activeVariant.variantLabel,
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      fontSize: 11.5,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
                               ),
-                            ),
+                            ],
+                            if (group.tagTitle.isNotEmpty) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  group.tagTitle,
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              ),
+                            ],
+                            if (group.description.isNotEmpty) ...[
+                              const SizedBox(width: 4),
+                              Tooltip(
+                                message: group.description,
+                                child: Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 12.5,
+                                  color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                ),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                    if (isSelectedFamily) ...[
-                      Icon(Icons.check_rounded, size: 15, color: scheme.primary),
-                      const SizedBox(width: 3),
+                      if (isSelectedFamily) ...[
+                        Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                        const SizedBox(width: 3),
+                      ],
+                      if (group.variants.length > 1)
+                        Icon(
+                          isExpanded
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.chevron_right_rounded,
+                          size: 15,
+                          color: scheme.onSurfaceVariant,
+                        ),
                     ],
-                    if (group.variants.length > 1)
-                      Icon(
-                        isExpanded
-                            ? Icons.keyboard_arrow_down_rounded
-                            : Icons.chevron_right_rounded,
-                        size: 15,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-            if (isExpanded)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
-                child: Wrap(
-                  spacing: 5,
-                  runSpacing: 5,
-                  children: [
-                    for (final v in group.variants)
-                      _effortPill(
-                        context,
-                        option: v,
-                        selected: widget.selected?.id == v.id,
-                        onTap: v.disabled
-                            ? null
-                            : () {
-                                _closePopover();
-                                widget.onSelected(v);
-                              },
-                      ),
-                  ],
+              if (isExpanded)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
+                  child: Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      for (final v in group.variants)
+                        _effortPill(
+                          context,
+                          option: v,
+                          selected: widget.selected?.id == v.id,
+                          onTap: v.disabled
+                              ? null
+                              : () {
+                                  _closePopover();
+                                  widget.onSelected(v);
+                                },
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -563,10 +636,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
         ),
-        const SizedBox(width: 6),
+        const SizedBox(width: 7),
         SizedBox(
-          width: 13,
-          height: 13,
+          width: 15,
+          height: 15,
           child: CircularProgressIndicator(
             value: bucket.remainingFraction.clamp(0.0, 1.0),
             strokeWidth: 2.0,
@@ -672,26 +745,34 @@ class _GeminiSparkPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final cx = size.width / 2;
     final cy = size.height / 2;
-    final r = size.width * 0.48;
+    final r = size.width * 0.49;
+    final inner = r * 0.24;
+
     final path = Path()
       ..moveTo(cx, cy - r)
-      ..quadraticBezierTo(cx, cy, cx + r, cy)
-      ..quadraticBezierTo(cx, cy, cx, cy + r)
-      ..quadraticBezierTo(cx, cy, cx - r, cy)
-      ..quadraticBezierTo(cx, cy, cx, cy - r)
+      ..cubicTo(cx, cy - inner, cx + inner, cy, cx + r, cy)
+      ..cubicTo(cx + inner, cy, cx, cy + inner, cx, cy + r)
+      ..cubicTo(cx, cy + inner, cx - inner, cy, cx - r, cy)
+      ..cubicTo(cx - inner, cy, cx, cy - inner, cx, cy - r)
       ..close();
 
+    // Google 4-color Gemini sparkle: Blue (right), Green (bottom),
+    // Yellow (left), Red (top) using a smooth sweep gradient around the center.
     final paint = Paint()
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
+      ..shader = const SweepGradient(
+        center: Alignment.center,
+        startAngle: 0,
+        endAngle: math.pi * 2,
         colors: [
-          Color(0xFFEA4335),
-          Color(0xFFFBBC05),
-          Color(0xFF34A853),
-          Color(0xFF4285F4),
+          Color(0xFF4285F4), // right: Blue
+          Color(0xFF34A853), // bottom: Green
+          Color(0xFFFBBC05), // left: Yellow
+          Color(0xFFEA4335), // top: Red
+          Color(0xFF4285F4), // wrap to Blue
         ],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+        stops: [0.0, 0.25, 0.5, 0.75, 1.0],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
+      ..isAntiAlias = true;
     canvas.drawPath(path, paint);
   }
 

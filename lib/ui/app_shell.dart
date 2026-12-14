@@ -10,6 +10,7 @@ import 'pages/chat_page.dart';
 import 'pages/extensions_page.dart';
 import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
+import 'widgets/account_switcher_popover.dart';
 
 enum _ShellSection { chat, tools, settings }
 
@@ -152,13 +153,6 @@ class _AgyAppShellState extends State<AgyAppShell> {
 
   Widget _buildSidebar(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
-    final status = ctrl.serverStatus;
-    final statusDot = switch (status.state) {
-      'running' => scheme.tertiary,
-      'starting' => scheme.primary,
-      'error' => scheme.error,
-      _ => scheme.outline,
-    };
 
     final query = _searchQuery.toLowerCase();
     final convById = {
@@ -180,34 +174,29 @@ class _AgyAppShellState extends State<AgyAppShell> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Brand & collapse button
+        // Top New Conversation pill + sidebar collapse button (no extra logo badge)
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 4, 4, 10),
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
           child: Row(
             children: [
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 16,
-                  color: scheme.onPrimaryContainer,
-                ),
-              ),
-              const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Antigravity',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.2,
-                      ),
+                child: FilledButton.tonalIcon(
+                  onPressed: () {
+                    setState(() => _section = _ShellSection.chat);
+                    ctrl.startNewDraft();
+                  },
+                  style: FilledButton.styleFrom(
+                    alignment: Alignment.centerLeft,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                    ),
+                  ),
+                  icon: const Icon(Icons.edit_square, size: 17),
+                  label: const Text('New conversation'),
                 ),
               ),
+              const SizedBox(width: 4),
               IconButton(
                 tooltip: 'Collapse sidebar',
                 visualDensity: VisualDensity.compact,
@@ -219,26 +208,6 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 ),
               ),
             ],
-          ),
-        ),
-
-        // Primary expressive New Conversation pill
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-          child: FilledButton.tonalIcon(
-            onPressed: () {
-              setState(() => _section = _ShellSection.chat);
-              ctrl.startNewDraft();
-            },
-            style: FilledButton.styleFrom(
-              alignment: Alignment.centerLeft,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              ),
-            ),
-            icon: const Icon(Icons.edit_square, size: 18),
-            label: const Text('New conversation'),
           ),
         ),
 
@@ -420,86 +389,13 @@ class _AgyAppShellState extends State<AgyAppShell> {
           ),
         ),
 
-        // Bottom Account & Server status pill
+        // Bottom Account switcher & Server status pill
         const SizedBox(height: 8),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Material(
-            color: scheme.surfaceContainerLow,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => setState(() => _section = _ShellSection.settings),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                child: Row(
-                  children: [
-                    Stack(
-                      children: [
-                        CircleAvatar(
-                          radius: 15,
-                          backgroundColor: scheme.primaryContainer,
-                          child: Text(
-                            _initials(ctrl.authStatus),
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                  color: scheme.onPrimaryContainer,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                        ),
-                        Positioned(
-                          right: 0,
-                          bottom: 0,
-                          child: Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              color: statusDot,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            ctrl.authStatus.hasValidAuth
-                                ? (ctrl.authStatus.userEmail.isNotEmpty
-                                    ? ctrl.authStatus.userEmail
-                                    : 'Signed in')
-                                : 'Not signed in',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                          Text(
-                            status.isRunning
-                                ? 'LS :${status.port}'
-                                : 'LS ${status.state}',
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontFeatures: const [FontFeature.tabularFigures()],
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          child: AccountSwitcherPill(
+            controller: ctrl,
+            onOpenSettings: () => setState(() => _section = _ShellSection.settings),
           ),
         ),
       ],
@@ -761,13 +657,6 @@ class _AgyAppShellState extends State<AgyAppShell> {
       }
     } catch (_) {}
   }
-
-  String _initials(AuthStatus auth) {
-    final src = auth.userName.isNotEmpty
-        ? auth.userName
-        : (auth.userEmail.isNotEmpty ? auth.userEmail : 'A');
-    return src.substring(0, 1).toUpperCase();
-  }
 }
 
 class _SidebarProjectRow extends StatefulWidget {
@@ -889,8 +778,8 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
                   Icon(
                     widget.expanded ? Icons.folder_open_rounded : Icons.folder_outlined,
                     size: 15,
-                    color: widget.conversationCount > 0
-                        ? scheme.tertiary
+                    color: widget.expanded
+                        ? scheme.primary
                         : scheme.onSurfaceVariant,
                   ),
                   const SizedBox(width: 7),
@@ -1117,7 +1006,9 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                         height: 7,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: widget.item.isRunning ? scheme.primary : scheme.tertiary,
+                          color: widget.item.isRunning
+                              ? scheme.primary
+                              : AppTheme.orange(context),
                         ),
                       ),
                       const SizedBox(width: 8),

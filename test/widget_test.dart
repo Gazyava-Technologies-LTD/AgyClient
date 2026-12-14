@@ -20,7 +20,6 @@ void main() {
     await tester.pumpWidget(AgyClientApp(controller: controller));
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text('Antigravity'), findsOneWidget);
     expect(find.text('New conversation'), findsOneWidget);
     expect(find.text('Inbox'), findsOneWidget);
     expect(find.text('Tools & MCP'), findsOneWidget);

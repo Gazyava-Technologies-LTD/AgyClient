@@ -28,6 +28,7 @@ class AgyController extends ChangeNotifier {
   AuthStatus _authStatus = const AuthStatus();
   String? _loginUrl;
   bool _loginInProgress = false;
+  bool _pendingAutoLogin = false;
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
@@ -87,6 +88,41 @@ class AgyController extends ChangeNotifier {
   AuthStatus get authStatus => _authStatus;
   String? get loginUrl => _loginUrl;
   bool get loginInProgress => _loginInProgress;
+
+  List<AccountProfile> get accounts {
+    if (_settings.accounts.isEmpty) {
+      return const [
+        AccountProfile(
+          id: 'default',
+          appDataDir: 'antigravity',
+          label: 'Default',
+        ),
+      ];
+    }
+    return _settings.accounts;
+  }
+
+  AccountProfile get activeAccount {
+    final list = accounts;
+    for (final a in list) {
+      if (a.id == _settings.activeAccountId) return a;
+    }
+    return list.first;
+  }
+
+  List<AccountProfile> get sortedAccounts {
+    final copy = List<AccountProfile>.from(accounts);
+    copy.sort((a, b) {
+      if (a.isPro != b.isPro) return a.isPro ? -1 : 1;
+      if (a.id == activeAccount.id) return -1;
+      if (b.id == activeAccount.id) return 1;
+      return a.displayTitle.toLowerCase().compareTo(b.displayTitle.toLowerCase());
+    });
+    return copy;
+  }
+
+  List<AccountProfile> get proAccounts =>
+      accounts.where((a) => a.isPro).toList();
   List<ModelOption> get models => _models;
   List<ModelModeOption> get modelModes => _modelModes;
   String get plannerMode => _plannerMode;
@@ -184,6 +220,7 @@ class AgyController extends ChangeNotifier {
     try {
       _backend.startServerAsync(
         binaryPath: binaryPath ?? _settings.languageServerPath,
+        appDataDir: activeAccount.appDataDir,
       );
       _serverStatus = _backend.getServerStatus();
     } catch (e) {
@@ -379,19 +416,38 @@ class AgyController extends ChangeNotifier {
       String email = '';
       String name = '';
       String plan = '';
+      bool isPro = false;
       try {
         final userResp = await rpc('GetUserStatus');
         final us = userResp['userStatus'] as Map<String, dynamic>?;
         email = us?['email']?.toString() ?? '';
         name = us?['name']?.toString() ?? '';
-        plan = us?['planStatus']?['planInfo']?['planName']?.toString() ?? '';
+        final planInfo =
+            (us?['planStatus']?['planInfo'] as Map<String, dynamic>?) ??
+            (us?['planInfo'] as Map<String, dynamic>?) ??
+            (userResp['planInfo'] as Map<String, dynamic>?);
+        final tier = us?['userTier'] as Map<String, dynamic>?;
+        plan = planInfo?['planName']?.toString() ?? '';
+        if (plan.isEmpty) {
+          plan = tier?['name']?.toString() ?? '';
+        }
+        final g1Tier = us?['g1Tier']?.toString() ?? '';
+        final planLower = '${plan.toLowerCase()} ${g1Tier.toLowerCase()}';
+        isPro = us?['pro'] == true ||
+            g1Tier.isNotEmpty ||
+            planLower.contains('pro') ||
+            planLower.contains('ultra') ||
+            planLower.contains('enterprise') ||
+            planLower.contains('team');
       } catch (_) {}
       _authStatus = AuthStatus.fromAuthResult(
         authResp,
         userEmail: email,
         userName: name,
         planName: plan,
+        isPro: isPro,
       );
+      _syncActiveAccountProfile();
       try {
         _quotaRaw = await rpc('RetrieveUserQuotaSummary');
         final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
@@ -402,7 +458,129 @@ class AgyController extends ChangeNotifier {
             .toList();
       } catch (_) {}
       notifyListeners();
+
+      if (_pendingAutoLogin) {
+        _pendingAutoLogin = false;
+        if (!_authStatus.hasValidAuth && !_loginInProgress) {
+          unawaited(startLogin());
+        }
+      }
     } catch (_) {}
+  }
+
+  void _syncActiveAccountProfile() {
+    if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
+    final currentList = List<AccountProfile>.from(accounts);
+    final activeId = activeAccount.id;
+    final idx = currentList.indexWhere((a) => a.id == activeId);
+    if (idx < 0) return;
+
+    final existing = currentList[idx];
+    final updated = existing.copyWith(
+      email: _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email,
+      userName: _authStatus.userName.isNotEmpty ? _authStatus.userName : existing.userName,
+      planName: _authStatus.planName.isNotEmpty ? _authStatus.planName : existing.planName,
+      isPro: _authStatus.isPro,
+    );
+    final changed = updated.email != existing.email ||
+        updated.userName != existing.userName ||
+        updated.planName != existing.planName ||
+        updated.isPro != existing.isPro ||
+        _settings.accounts.isEmpty;
+    if (changed) {
+      currentList[idx] = updated;
+      try {
+        _settings = _backend.saveClientSettings(
+          _settings.copyWith(
+            activeAccountId: activeId,
+            accounts: currentList,
+          ),
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> switchAccount(String accountId) async {
+    final list = List<AccountProfile>.from(accounts);
+    if (!list.any((a) => a.id == accountId)) return;
+    if (accountId == activeAccount.id && _serverStatus.isRunning && !_pendingAutoLogin) {
+      return;
+    }
+
+    _backend.stopStream('agent_state');
+    _backend.stopStream('mcp_states');
+    _backend.stopStream('plugins');
+    _backend.stopStream('vcs_state');
+    _clearPendingRpcs('Switching account');
+
+    _authStatus = const AuthStatus();
+    _loginUrl = null;
+    _loginInProgress = false;
+    _models = const [];
+    _quotaGroups = const [];
+    _quotaRaw = const {};
+    _projects = const [];
+    _conversations = const [];
+    _activeCascadeId = null;
+    _activeSteps.clear();
+    _activeDiffs = const [];
+    _activeContextUsage = null;
+    _activeExecutionStatus = '';
+    _localPermissionPreset = null;
+
+    updateClientSettings(
+      _settings.copyWith(
+        activeAccountId: accountId,
+        accounts: list,
+      ),
+    );
+    startServer();
+  }
+
+  Future<void> addAccount({String label = ''}) async {
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final id = 'acct_$ts';
+    final profile = AccountProfile(
+      id: id,
+      appDataDir: 'antigravity_$id',
+      label: label.isNotEmpty ? label : 'Account ${accounts.length + 1}',
+    );
+    final nextList = [...accounts, profile];
+    _pendingAutoLogin = true;
+    updateClientSettings(
+      _settings.copyWith(
+        activeAccountId: id,
+        accounts: nextList,
+      ),
+    );
+    await switchAccount(id);
+  }
+
+  Future<void> switchToProAccount() async {
+    final otherPro = proAccounts.where((a) => a.id != activeAccount.id).firstOrNull;
+    if (otherPro != null) {
+      await switchAccount(otherPro.id);
+    } else if (!activeAccount.isPro) {
+      await addAccount(label: 'Pro');
+    }
+  }
+
+  Future<void> removeAccount(String accountId) async {
+    if (accountId == 'default') return;
+    final nextList = accounts.where((a) => a.id != accountId).toList();
+    final wasActive = activeAccount.id == accountId;
+    final nextActive = wasActive
+        ? (nextList.isNotEmpty ? nextList.first.id : 'default')
+        : activeAccount.id;
+    updateClientSettings(
+      _settings.copyWith(
+        activeAccountId: nextActive,
+        accounts: nextList,
+      ),
+    );
+    if (wasActive) {
+      await switchAccount(nextActive);
+    }
   }
 
   Future<void> startLogin() async {
@@ -415,8 +593,10 @@ class AgyController extends ChangeNotifier {
         rpc('Login', {'unified': true}).then((resp) {
           _authStatus = AuthStatus.fromAuthResult(resp);
           _loginInProgress = false;
+          _loginUrl = null;
           unawaited(refreshAuthAndProfile());
           unawaited(refreshModels());
+          unawaited(refreshConversations());
           notifyListeners();
         }).catchError((Object e) {
           _loginInProgress = false;

@@ -12,11 +12,10 @@ const List<int> kAgySeedPalette = [
   0xFF475569, // Graphite
 ];
 
-/// Builds a true Material 3 Expressive (`kequi`) theme using
-/// `DynamicSchemeVariant.expressive` so `primary`, `secondary`, and `tertiary`
-/// have genuine chromatic spread and clear tonal stepping between canvas
-/// (`surfaceContainerLowest`), floating sheets (`surface`), and elevated controls
-/// (`surfaceContainerLow` / `surfaceContainerHigh`).
+/// Builds a clean, harmonious Material 3 Expressive (`kequi`) theme using
+/// `DynamicSchemeVariant.tonalSpot` so `primary`, `secondary`, and all
+/// `surfaceContainer*` layers belong to one cohesive palette (matching `kequi`'s
+/// `AppTheme` and avoiding clashing hue rotations).
 ThemeData buildAgyTheme({
   required Brightness brightness,
   ColorScheme? dynamicScheme,
@@ -27,9 +26,9 @@ ThemeData buildAgyTheme({
   final raw = ColorScheme.fromSeed(
     seedColor: effectiveSeed,
     brightness: brightness,
-    dynamicSchemeVariant: DynamicSchemeVariant.expressive,
+    dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot,
   );
-  final scheme = _enhanceSurfaceHierarchy(raw, brightness);
+  final scheme = _refineSurfaceHierarchy(raw, brightness);
 
   final textTheme = buildExpressiveTextTheme(brightness);
   final components = buildExpressiveComponentThemes(scheme);
@@ -81,27 +80,16 @@ ThemeData buildAgyTheme({
   );
 }
 
-/// Ensures crisp, unmistakable tonal separation between the window canvas
-/// (`surfaceContainerLowest`), floating sheets (`surface`), cards
-/// (`surfaceContainerLow`), and elevated pills (`surfaceContainerHigh`)
-/// without needing 1px borders.
-ColorScheme _enhanceSurfaceHierarchy(ColorScheme s, Brightness brightness) {
+/// Subtle tonal refinement so the outer canvas (`surfaceContainerLowest`),
+/// floating sheets (`surface`), cards (`surfaceContainerLow`), and popovers
+/// (`surfaceContainerHigh`) stay cleanly separated without muddy tinting.
+ColorScheme _refineSurfaceHierarchy(ColorScheme s, Brightness brightness) {
   if (brightness == Brightness.dark) {
     return s.copyWith(
-      surfaceContainerLowest: Color.lerp(s.surface, Colors.black, 0.42)!,
-      surface: Color.lerp(s.surface, Colors.white, 0.025)!,
-      surfaceContainerLow: Color.lerp(s.surface, Colors.white, 0.065)!,
-      surfaceContainer: Color.lerp(s.surface, Colors.white, 0.095)!,
-      surfaceContainerHigh: Color.lerp(s.surface, Colors.white, 0.135)!,
-      surfaceContainerHighest: Color.lerp(s.surface, Colors.white, 0.185)!,
+      surfaceContainerLowest: Color.lerp(s.surfaceContainerLowest, Colors.black, 0.25)!,
     );
   }
   return s.copyWith(
-    surfaceContainerLowest: Color.lerp(s.surface, s.primary, 0.055)!,
     surface: const Color(0xFFFFFFFF),
-    surfaceContainerLow: Color.lerp(s.surface, s.primary, 0.035)!,
-    surfaceContainer: Color.lerp(s.surface, s.primary, 0.065)!,
-    surfaceContainerHigh: Color.lerp(s.surface, s.primary, 0.095)!,
-    surfaceContainerHighest: Color.lerp(s.surface, s.primary, 0.13)!,
   );
 }

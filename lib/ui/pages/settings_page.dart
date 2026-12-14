@@ -3,6 +3,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/models.dart';
 import '../theme.dart';
 import '../widgets/permission_picker_popover.dart';
 
@@ -101,15 +102,47 @@ class _SettingsPageState extends State<SettingsPage> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  auth.hasValidAuth
-                                      ? (auth.userEmail.isNotEmpty
-                                          ? auth.userEmail
-                                          : 'Signed in')
-                                      : 'Not signed in',
-                                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                        fontWeight: FontWeight.w600,
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        auth.hasValidAuth
+                                            ? (auth.userEmail.isNotEmpty
+                                                ? auth.userEmail
+                                                : 'Signed in')
+                                            : 'Not signed in',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleMedium
+                                            ?.copyWith(fontWeight: FontWeight.w600),
                                       ),
+                                    ),
+                                    if (auth.planBadge.isNotEmpty) ...[
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: scheme.primaryContainer,
+                                          borderRadius: BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          auth.planBadge,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                                color: scheme.onPrimaryContainer,
+                                              ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                                 if (auth.planName.isNotEmpty || auth.projectId.isNotEmpty)
                                   Text(
@@ -189,6 +222,36 @@ class _SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                       ),
+                    for (final acct in ctrl.sortedAccounts)
+                      _savedAccountTile(context, ctrl, acct),
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      onTap: () => ctrl.addAccount(),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.person_add_outlined,
+                            size: 19,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Add another account (Google / Pro)',
+                              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
 
@@ -560,6 +623,122 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           if (selected)
             Icon(Icons.check_rounded, size: 18, color: scheme.primary),
+        ],
+      ),
+    );
+  }
+
+  Widget _savedAccountTile(
+    BuildContext context,
+    AgyController ctrl,
+    AccountProfile acct,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = acct.id == ctrl.activeAccount.id;
+    final badge = acct.planBadge;
+
+    return ExpressiveGroupTile(
+      color: active
+          ? scheme.secondaryContainer.withValues(alpha: 0.55)
+          : scheme.surfaceContainerLow,
+      onTap: active ? null : () => ctrl.switchAccount(acct.id),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 15,
+            backgroundColor: active
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHighest,
+            child: Text(
+              acct.displayTitle.isNotEmpty
+                  ? acct.displayTitle.substring(0, 1).toUpperCase()
+                  : 'A',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: active
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        acct.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                            ),
+                      ),
+                    ),
+                    if (badge.isNotEmpty) ...[
+                      const SizedBox(width: 7),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: acct.isPro
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          badge,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: acct.isPro
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                Text(
+                  acct.planName.isNotEmpty ? acct.planName : acct.appDataDir,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          if (active)
+            Text(
+              'Active',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+            )
+          else ...[
+            TextButton(
+              onPressed: () => ctrl.switchAccount(acct.id),
+              child: const Text('Switch'),
+            ),
+            if (acct.id != 'default')
+              IconButton(
+                tooltip: 'Remove profile',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => ctrl.removeAccount(acct.id),
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 17,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+          ],
         ],
       ),
     );

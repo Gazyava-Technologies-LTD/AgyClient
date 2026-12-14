@@ -31,6 +31,80 @@ class ServerStatus {
       );
 }
 
+class AccountProfile {
+  const AccountProfile({
+    required this.id,
+    required this.appDataDir,
+    this.email = '',
+    this.userName = '',
+    this.planName = '',
+    this.isPro = false,
+    this.label = '',
+  });
+
+  final String id;
+  final String appDataDir;
+  final String email;
+  final String userName;
+  final String planName;
+  final bool isPro;
+  final String label;
+
+  String get displayTitle {
+    if (email.isNotEmpty) return email;
+    if (userName.isNotEmpty) return userName;
+    if (label.isNotEmpty) return label;
+    return id == 'default' ? 'Default account' : id;
+  }
+
+  String get planBadge {
+    final lower = planName.toLowerCase();
+    if (lower.contains('ultra')) return 'ULTRA';
+    if (isPro || lower.contains('pro')) return 'PRO';
+    if (lower.contains('enterprise')) return 'ENT';
+    if (lower.contains('team')) return 'TEAM';
+    if (planName.isNotEmpty) return planName;
+    return '';
+  }
+
+  AccountProfile copyWith({
+    String? email,
+    String? userName,
+    String? planName,
+    bool? isPro,
+    String? label,
+  }) =>
+      AccountProfile(
+        id: id,
+        appDataDir: appDataDir,
+        email: email ?? this.email,
+        userName: userName ?? this.userName,
+        planName: planName ?? this.planName,
+        isPro: isPro ?? this.isPro,
+        label: label ?? this.label,
+      );
+
+  factory AccountProfile.fromJson(Map<String, dynamic> json) => AccountProfile(
+        id: json['id'] as String? ?? 'default',
+        appDataDir: json['appDataDir'] as String? ?? 'antigravity',
+        email: json['email'] as String? ?? '',
+        userName: json['userName'] as String? ?? '',
+        planName: json['planName'] as String? ?? '',
+        isPro: json['isPro'] as bool? ?? false,
+        label: json['label'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'appDataDir': appDataDir,
+        'email': email,
+        'userName': userName,
+        'planName': planName,
+        'isPro': isPro,
+        'label': label,
+      };
+}
+
 class ClientSettings {
   const ClientSettings({
     this.languageServerPath,
@@ -44,6 +118,8 @@ class ClientSettings {
     this.showThinking = true,
     this.showToolSteps = true,
     this.autoStartServer = true,
+    this.activeAccountId = 'default',
+    this.accounts = const [],
   });
 
   final String? languageServerPath;
@@ -57,6 +133,8 @@ class ClientSettings {
   final bool showThinking;
   final bool showToolSteps;
   final bool autoStartServer;
+  final String activeAccountId;
+  final List<AccountProfile> accounts;
 
   ClientSettings copyWith({
     String? languageServerPath,
@@ -72,6 +150,8 @@ class ClientSettings {
     bool? showThinking,
     bool? showToolSteps,
     bool? autoStartServer,
+    String? activeAccountId,
+    List<AccountProfile>? accounts,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -89,6 +169,8 @@ class ClientSettings {
       showThinking: showThinking ?? this.showThinking,
       showToolSteps: showToolSteps ?? this.showToolSteps,
       autoStartServer: autoStartServer ?? this.autoStartServer,
+      activeAccountId: activeAccountId ?? this.activeAccountId,
+      accounts: accounts ?? this.accounts,
     );
   }
 
@@ -106,6 +188,11 @@ class ClientSettings {
         showThinking: json['showThinking'] as bool? ?? true,
         showToolSteps: json['showToolSteps'] as bool? ?? true,
         autoStartServer: json['autoStartServer'] as bool? ?? true,
+        activeAccountId: json['activeAccountId'] as String? ?? 'default',
+        accounts: (json['accounts'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(AccountProfile.fromJson)
+            .toList(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -120,6 +207,8 @@ class ClientSettings {
         'showThinking': showThinking,
         'showToolSteps': showToolSteps,
         'autoStartServer': autoStartServer,
+        'activeAccountId': activeAccountId,
+        'accounts': [for (final a in accounts) a.toJson()],
       };
 }
 
@@ -132,6 +221,7 @@ class AuthStatus {
     this.userEmail = '',
     this.userName = '',
     this.planName = '',
+    this.isPro = false,
     this.failureSummary,
   });
 
@@ -142,13 +232,24 @@ class AuthStatus {
   final String userEmail;
   final String userName;
   final String planName;
+  final bool isPro;
   final String? failureSummary;
+
+  String get planBadge {
+    final lower = planName.toLowerCase();
+    if (lower.contains('ultra')) return 'ULTRA';
+    if (isPro || lower.contains('pro')) return 'PRO';
+    if (lower.contains('enterprise')) return 'ENT';
+    if (lower.contains('team')) return 'TEAM';
+    return '';
+  }
 
   factory AuthStatus.fromAuthResult(
     Map<String, dynamic> raw, {
     String userEmail = '',
     String userName = '',
     String planName = '',
+    bool isPro = false,
   }) {
     final ar = (raw['authResult'] as Map<String, dynamic>?) ?? raw;
     final valid = ar['hasValidAuth'] == true;
@@ -173,6 +274,7 @@ class AuthStatus {
       userEmail: userEmail,
       userName: userName,
       planName: planName,
+      isPro: isPro,
       failureSummary: failure,
     );
   }
