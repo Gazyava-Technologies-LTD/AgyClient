@@ -1,8 +1,8 @@
 import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Lightweight native Markdown renderer supporting headings, fenced code blocks
-/// with copy buttons, inline code, bold/italic spans, lists, and blockquotes.
+/// Borderless Material 3 Expressive Markdown renderer with tonal code cards.
 class AgyMarkdownView extends StatelessWidget {
   const AgyMarkdownView({
     super.key,
@@ -23,7 +23,7 @@ class AgyMarkdownView extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (var i = 0; i < blocks.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
+          if (i > 0) const SizedBox(height: 10),
           _buildBlock(context, blocks[i]),
         ],
       ],
@@ -36,22 +36,16 @@ class AgyMarkdownView extends StatelessWidget {
 
     switch (block.kind) {
       case _MdKind.code:
-        return Container(
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLowest,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
+        return Material(
+          color: scheme.surfaceContainerLow,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(11)),
-                  border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-                ),
+                color: scheme.surfaceContainer,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 child: Row(
                   children: [
                     Text(
@@ -59,22 +53,23 @@ class AgyMarkdownView extends StatelessWidget {
                       style: textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                         fontFamily: 'Consolas',
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     const Spacer(),
                     InkWell(
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(999),
                       onTap: () {
                         Clipboard.setData(ClipboardData(text: block.text));
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Code copied to clipboard'),
+                            content: Text('Code copied'),
                             duration: Duration(seconds: 1),
                           ),
                         );
                       },
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -99,13 +94,13 @@ class AgyMarkdownView extends StatelessWidget {
               ),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.all(14),
                 child: SelectableText(
                   block.text,
                   style: TextStyle(
                     fontFamily: 'Consolas',
                     fontSize: codeFontSize,
-                    height: 1.45,
+                    height: 1.5,
                     color: scheme.onSurface,
                   ),
                 ),
@@ -124,17 +119,19 @@ class AgyMarkdownView extends StatelessWidget {
 
       case _MdKind.quote:
         return Container(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
-            border: Border(left: BorderSide(color: scheme.primary, width: 3)),
-            color: scheme.surfaceContainerLow.withValues(alpha: 0.6),
-            borderRadius: const BorderRadius.horizontal(right: Radius.circular(8)),
+            color: scheme.surfaceContainerLow,
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
           ),
           child: SelectableText.rich(
             _inlineSpans(
               context,
               block.text,
-              textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+              textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.45,
+              ),
             ),
           ),
         );
@@ -144,7 +141,7 @@ class AgyMarkdownView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SizedBox(
-              width: 20,
+              width: 22,
               child: Text(
                 block.prefix,
                 style: textTheme.bodyMedium?.copyWith(
@@ -155,7 +152,11 @@ class AgyMarkdownView extends StatelessWidget {
             ),
             Expanded(
               child: SelectableText.rich(
-                _inlineSpans(context, block.text, textTheme.bodyMedium),
+                _inlineSpans(
+                  context,
+                  block.text,
+                  textTheme.bodyMedium?.copyWith(height: 1.5),
+                ),
               ),
             ),
           ],
@@ -166,7 +167,7 @@ class AgyMarkdownView extends StatelessWidget {
           _inlineSpans(
             context,
             block.text,
-            textTheme.bodyMedium?.copyWith(height: 1.5),
+            textTheme.bodyMedium?.copyWith(height: 1.55),
           ),
         );
     }

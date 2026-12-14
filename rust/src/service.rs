@@ -17,7 +17,7 @@ use crate::server::{spawn_language_server, RunningServer, ServerEvent, ServerSta
 const MAX_EVENT_QUEUE: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum CoreEvent {
     ServerStatus {
         status: ServerStatus,
@@ -539,5 +539,31 @@ impl AgyService {
 
     pub fn shutdown(&self) {
         let _ = self.stop_server();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_core_event_fields_as_camel_case() {
+        let ev = CoreEvent::RpcResult {
+            request_id: "req_1".to_string(),
+            ok: true,
+            data: Some(json!({"hello": 1})),
+            error: None,
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["type"], "rpcResult");
+        assert_eq!(v["requestId"], "req_1");
+
+        let sev = CoreEvent::StreamMessage {
+            stream_id: "agent_state".to_string(),
+            payload: json!({}),
+        };
+        let sv = serde_json::to_value(&sev).unwrap();
+        assert_eq!(sv["type"], "streamMessage");
+        assert_eq!(sv["streamId"], "agent_state");
     }
 }

@@ -1,19 +1,34 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../widgets/chat_step_card.dart';
+import 'inspector_panel.dart';
 
+/// Antigravity 2.0 Chat surface in borderless Material 3 Expressive (`kequi`):
+/// centered hero composer for new conversations, airy floating pill composer
+/// when a conversation is active, and quick tonal triggers for the right inspector.
 class ChatPage extends StatefulWidget {
   const ChatPage({
     super.key,
     required this.controller,
-    required this.onOpenFileInWorkspace,
+    required this.sidebarCollapsed,
+    required this.onToggleSidebar,
+    required this.inspectorOpen,
+    required this.inspectorTab,
+    required this.onOpenInspectorTab,
   });
 
   final AgyController controller;
-  final ValueChanged<String> onOpenFileInWorkspace;
+  final bool sidebarCollapsed;
+  final VoidCallback onToggleSidebar;
+  final bool inspectorOpen;
+  final InspectorTab inspectorTab;
+  final ValueChanged<InspectorTab> onOpenInspectorTab;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -21,256 +36,41 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputCtrl = TextEditingController();
-  final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  bool _showDiffDrawer = false;
-  String? _selectedDiffUri;
-  String _filter = '';
 
   @override
   void dispose() {
     _inputCtrl.dispose();
-    _searchCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _submit() async {
-    final text = _inputCtrl.text.trim();
+  Future<void> _submit([String? overrideText]) async {
+    final text = (overrideText ?? _inputCtrl.text).trim();
     if (text.isEmpty) return;
-    _inputCtrl.clear();
+    if (overrideText == null) _inputCtrl.clear();
     await widget.controller.sendMessage(text);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
           _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
         );
       }
     });
   }
 
+  Future<void> _pickWorkspace() async {
+    final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
+    if (uri != null) {
+      await widget.controller.openWorkspace(uri.toString());
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
-    final scheme = Theme.of(context).colorScheme;
-    final wide = MediaQuery.sizeOf(context).width >= 1080;
-
-    final filtered = ctrl.conversations.where((c) {
-      if (_filter.isEmpty) return true;
-      return c.title.toLowerCase().contains(_filter.toLowerCase());
-    }).toList();
-
-    return Row(
-      children: [
-        // Conversation list pane
-        Container(
-          width: 268,
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            border: Border(right: BorderSide(color: scheme.outlineVariant)),
-          ),
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: ctrl.serverStatus.isRunning
-                            ? () => ctrl.createNewConversation()
-                            : null,
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('New chat'),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: 'Refresh conversations',
-                      onPressed: ctrl.serverStatus.isRunning
-                          ? () => ctrl.refreshConversations()
-                          : null,
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (v) => setState(() => _filter = v.trim()),
-                  decoration: InputDecoration(
-                    hintText: 'Filter conversations',
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: filtered.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: Text(
-                            ctrl.serverStatus.isRunning
-                                ? 'No conversations yet'
-                                : 'Start language_server to load chats',
-                            textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                          ),
-                        ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 2),
-                        itemBuilder: (context, index) {
-                          final item = filtered[index];
-                          final selected = item.cascadeId == ctrl.activeCascadeId;
-                          return _ConversationTile(
-                            item: item,
-                            selected: selected,
-                            onTap: () => ctrl.selectConversation(item.cascadeId),
-                            onDelete: () => ctrl.deleteConversation(item.cascadeId),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-        ),
-
-        // Main chat timeline + composer
-        Expanded(
-          child: Column(
-            children: [
-              _buildChatHeader(context, ctrl),
-              Expanded(child: _buildTimeline(context, ctrl)),
-              _buildComposer(context, ctrl),
-            ],
-          ),
-        ),
-
-        // Right diff/changes panel
-        if (_showDiffDrawer && wide)
-          SizedBox(
-            width: 380,
-            child: Material(
-              color: scheme.surfaceContainerLow,
-              shape: Border(left: BorderSide(color: scheme.outlineVariant)),
-              child: _buildDiffPanel(context, ctrl),
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildChatHeader(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final active = ctrl.conversations
-        .where((c) => c.cascadeId == ctrl.activeCascadeId)
-        .firstOrNull;
-    final title = active?.title ?? 'Antigravity Chat';
-
-    return Container(
-      height: 52,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-                if (ctrl.settings.activeWorkspaceUri != null)
-                  Text(
-                    fileUriToPath(ctrl.settings.activeWorkspaceUri!),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontFamily: 'Consolas',
-                        ),
-                  ),
-              ],
-            ),
-          ),
-          if (ctrl.activeIsRunning) ...[
-            SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: scheme.primary,
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-          if (ctrl.activeCascadeId != null) ...[
-            IconButton(
-              tooltip: 'Fork conversation',
-              onPressed: () => ctrl.forkActiveConversation(),
-              icon: const Icon(Icons.call_split_rounded, size: 18),
-            ),
-            IconButton(
-              tooltip: 'Copy conversation as Markdown',
-              onPressed: () async {
-                final md = await ctrl.exportActiveMarkdown();
-                if (md != null && md.isNotEmpty && context.mounted) {
-                  await Clipboard.setData(ClipboardData(text: md));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Conversation Markdown copied')),
-                    );
-                  }
-                }
-              },
-              icon: const Icon(Icons.download_outlined, size: 18),
-            ),
-          ],
-          Badge(
-            isLabelVisible: ctrl.activeDiffs.isNotEmpty,
-            label: Text('${ctrl.activeDiffs.length}'),
-            child: IconButton(
-              tooltip: 'Toggle Diffs panel',
-              isSelected: _showDiffDrawer,
-              onPressed: () {
-                setState(() => _showDiffDrawer = !_showDiffDrawer);
-                if (_showDiffDrawer) {
-                  ctrl.refreshActiveDiffs();
-                }
-              },
-              icon: const Icon(Icons.difference_outlined, size: 18),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTimeline(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
     final steps = ctrl.activeSteps.where((s) {
       if (!ctrl.settings.showToolSteps &&
           s.kind != ChatStepKind.userInput &&
@@ -282,71 +82,339 @@ class _ChatPageState extends State<ChatPage> {
       return true;
     }).toList();
 
-    if (steps.isEmpty) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+    final isEmptyDraft = ctrl.activeCascadeId == null && steps.isEmpty;
+
+    return Column(
+      children: [
+        _buildTopBar(context, ctrl),
+        Expanded(
+          child: isEmptyDraft
+              ? _buildCenteredStartView(context, ctrl)
+              : Column(
+                  children: [
+                    Expanded(child: _buildTimeline(context, ctrl, steps)),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 820),
+                          child: _buildComposerCard(context, ctrl, isHero: false),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTopBar(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = ctrl.conversations
+        .where((c) => c.cascadeId == ctrl.activeCascadeId)
+        .firstOrNull;
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    final wsName = wsUri != null ? p.basename(fileUriToPath(wsUri)) : 'Select workspace';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+      child: Row(
+        children: [
+          if (widget.sidebarCollapsed) ...[
+            IconButton(
+              tooltip: 'Expand sidebar',
+              onPressed: widget.onToggleSidebar,
+              icon: const Icon(Icons.menu_open_rounded, size: 20),
+            ),
+            const SizedBox(width: 4),
+          ],
+          Expanded(
+            child: Row(
               children: [
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 36,
-                  color: scheme.primary,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  ctrl.serverStatus.isRunning
-                      ? 'Ready to work'
-                      : 'Language server offline',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                if (active != null) ...[
+                  Flexible(
+                    child: Text(
+                      active.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Material(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(999),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: _pickWorkspace,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.folder_outlined, size: 15, color: scheme.primary),
+                          const SizedBox(width: 6),
+                          Text(
+                            wsName,
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurface,
+                                ),
+                          ),
+                        ],
                       ),
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  ctrl.serverStatus.isRunning
-                      ? 'Ask a question, describe a change, or select a conversation from the sidebar.'
-                      : 'Start language_server to connect to your Antigravity account, tools, and workspaces.',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                ),
-                if (!ctrl.serverStatus.isRunning && !ctrl.serverStatus.isStarting) ...[
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: () => ctrl.startServer(),
-                    icon: const Icon(Icons.play_arrow_rounded),
-                    label: const Text('Start language_server'),
+                if (ctrl.activeIsRunning) ...[
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: scheme.primary,
+                    ),
                   ),
                 ],
               ],
             ),
           ),
+          // Right tonal triggers for Antigravity 2.0 inspector tabs
+          _topActionPill(
+            context,
+            icon: Icons.folder_copy_outlined,
+            tooltip: 'Files & Editor',
+            active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.files,
+            onTap: () => widget.onOpenInspectorTab(InspectorTab.files),
+          ),
+          const SizedBox(width: 6),
+          Badge(
+            isLabelVisible: ctrl.activeDiffs.isNotEmpty,
+            label: Text('${ctrl.activeDiffs.length}'),
+            child: _topActionPill(
+              context,
+              icon: Icons.difference_outlined,
+              tooltip: 'Changes & Diffs',
+              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.diffs,
+              onTap: () => widget.onOpenInspectorTab(InspectorTab.diffs),
+            ),
+          ),
+          const SizedBox(width: 6),
+          _topActionPill(
+            context,
+            icon: Icons.terminal_rounded,
+            tooltip: 'Terminal',
+            active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.terminal,
+            onTap: () => widget.onOpenInspectorTab(InspectorTab.terminal),
+          ),
+          if (ctrl.activeCascadeId != null) ...[
+            const SizedBox(width: 4),
+            PopupMenuButton<String>(
+              tooltip: 'Conversation actions',
+              icon: const Icon(Icons.more_horiz_rounded, size: 20),
+              onSelected: (action) async {
+                if (action == 'fork') {
+                  await ctrl.forkActiveConversation();
+                } else if (action == 'export') {
+                  final md = await ctrl.exportActiveMarkdown();
+                  if (md != null && md.isNotEmpty) {
+                    await Clipboard.setData(ClipboardData(text: md));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Conversation copied as Markdown'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    }
+                  }
+                } else if (action == 'delete') {
+                  await ctrl.deleteConversation(ctrl.activeCascadeId!);
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'fork', child: Text('Fork conversation')),
+                PopupMenuItem(value: 'export', child: Text('Copy as Markdown')),
+                PopupMenuItem(value: 'delete', child: Text('Delete conversation')),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _topActionPill(
+    BuildContext context, {
+    required IconData icon,
+    required String tooltip,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: active ? scheme.secondaryContainer : scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Icon(
+              icon,
+              size: 18,
+              color: active ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCenteredStartView(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final userName = ctrl.authStatus.userName;
+    final greeting = userName.isNotEmpty
+        ? 'What shall we build, $userName?'
+        : 'What are we building?';
+
+    final quickPrompts = [
+      (Icons.architecture_rounded, 'Explain this codebase'),
+      (Icons.difference_outlined, 'Review uncommitted Git changes'),
+      (Icons.bug_report_outlined, 'Run tests and diagnose failures'),
+      (Icons.checklist_rounded, 'Plan a new feature'),
+    ];
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 740),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ExpressiveIconBadge(
+                icon: Icons.auto_awesome_rounded,
+                size: 52,
+                iconSize: 26,
+                accent: ExpressiveAccent.primary,
+              ),
+              const SizedBox(height: 18),
+              Text(
+                ctrl.serverStatus.isRunning
+                    ? greeting
+                    : (ctrl.serverStatus.isStarting
+                        ? 'Connecting to Antigravity…'
+                        : 'Antigravity server is offline'),
+                textAlign: TextAlign.center,
+                style: textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                ctrl.serverStatus.isRunning
+                    ? '${ctrl.models.length} models ready • ${ctrl.conversations.length} conversations'
+                    : 'Start language_server to connect your account, models, and tools.',
+                textAlign: TextAlign.center,
+                style: textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 28),
+              if (!ctrl.serverStatus.isRunning && !ctrl.serverStatus.isStarting)
+                FilledButton.icon(
+                  onPressed: ctrl.startServer,
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('Start language_server'),
+                )
+              else ...[
+                _buildComposerCard(context, ctrl, isHero: true),
+                const SizedBox(height: 18),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    for (final q in quickPrompts)
+                      Material(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(999),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: ctrl.serverStatus.isRunning ? () => _submit(q.$2) : null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 9,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(q.$1, size: 15, color: scheme.primary),
+                                const SizedBox(width: 7),
+                                Text(
+                                  q.$2,
+                                  style: textTheme.labelMedium?.copyWith(
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimeline(
+    BuildContext context,
+    AgyController ctrl,
+    List<ChatStep> steps,
+  ) {
+    if (steps.isEmpty) {
+      return Center(
+        child: Text(
+          'Send a message to start this conversation.',
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
         ),
       );
     }
 
     return ListView.separated(
       controller: _scrollCtrl,
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
       itemCount: steps.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      separatorBuilder: (_, _) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         final step = steps[index];
         return Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 860),
+            constraints: const BoxConstraints(maxWidth: 820),
             child: ChatStepCard(
               step: step,
               showThinking: ctrl.settings.showThinking,
               codeFontSize: ctrl.settings.codeFontSize,
               onOpenFile: (uri) {
                 ctrl.openFile(uri);
-                widget.onOpenFileInWorkspace(uri);
+                widget.onOpenInspectorTab(InspectorTab.files);
               },
               onApproveInteraction: () => _handleInteraction(ctrl, step, allow: true),
               onRejectInteraction: () => _handleInteraction(ctrl, step, allow: false),
@@ -372,350 +440,151 @@ class _ChatPageState extends State<ChatPage> {
     ctrl.respondToInteraction(stepIndex: step.index, interactionPayload: payload);
   }
 
-  Widget _buildComposer(BuildContext context, AgyController ctrl) {
+  Widget _buildComposerCard(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool isHero,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final selectedModel = ctrl.selectedModelOption;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        border: Border(top: BorderSide(color: scheme.outlineVariant)),
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 860),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: scheme.outlineVariant),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CallbackShortcuts(
-                  bindings: {
-                    const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
-                  },
-                  child: TextField(
-                    controller: _inputCtrl,
-                    minLines: 1,
-                    maxLines: 6,
-                    enabled: ctrl.serverStatus.isRunning,
-                    decoration: const InputDecoration(
-                      hintText: 'Message Antigravity… (Ctrl+Enter to send)',
-                      border: InputBorder.none,
-                      isDense: true,
-                    ),
-                  ),
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(18, isHero ? 16 : 12, 12, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
+              },
+              child: TextField(
+                controller: _inputCtrl,
+                minLines: isHero ? 2 : 1,
+                maxLines: 6,
+                enabled: ctrl.serverStatus.isRunning,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
+                decoration: InputDecoration(
+                  hintText: 'Ask anything, @mention files, or describe a task…',
+                  hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                  border: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    // Model selector
-                    PopupMenuButton<ModelOption>(
-                      tooltip: 'Select model',
-                      enabled: ctrl.models.isNotEmpty,
-                      onSelected: ctrl.selectModel,
-                      itemBuilder: (_) => [
-                        for (final m in ctrl.models)
-                          PopupMenuItem<ModelOption>(
-                            value: m,
-                            enabled: !m.disabled,
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(m.label),
-                                      if (m.tagTitle.isNotEmpty)
-                                        Text(
-                                          m.tagTitle,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(color: scheme.onSurfaceVariant),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                if (m.quotaRemainingFraction != null)
-                                  Text(
-                                    '${(m.quotaRemainingFraction! * 100).round()}%',
-                                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                          color: scheme.primary,
-                                          fontFeatures: const [FontFeature.tabularFigures()],
-                                        ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                      ],
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                // Model selector pill (borderless tonal surface)
+                PopupMenuButton<ModelOption>(
+                  tooltip: 'Select model',
+                  enabled: ctrl.models.isNotEmpty,
+                  onSelected: ctrl.selectModel,
+                  itemBuilder: (_) => [
+                    for (final m in ctrl.models)
+                      PopupMenuItem<ModelOption>(
+                        value: m,
+                        enabled: !m.disabled,
                         child: Row(
-                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.memory_rounded, size: 15, color: scheme.primary),
-                            const SizedBox(width: 6),
-                            Text(
-                              selectedModel?.label ?? 'Default model',
-                              style: Theme.of(context).textTheme.labelMedium,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(m.label),
+                                  if (m.tagTitle.isNotEmpty)
+                                    Text(
+                                      m.tagTitle,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(color: scheme.onSurfaceVariant),
+                                    ),
+                                ],
+                              ),
                             ),
-                            const SizedBox(width: 4),
-                            const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                            if (m.quotaRemainingFraction != null)
+                              Text(
+                                '${(m.quotaRemainingFraction! * 100).round()}%',
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                              ),
                           ],
                         ),
                       ),
-                    ),
-                    const Spacer(),
-                    if (ctrl.activeIsRunning)
-                      FilledButton.tonalIcon(
-                        onPressed: () => ctrl.cancelActiveCascade(),
-                        icon: const Icon(Icons.stop_rounded, size: 18),
-                        label: const Text('Stop'),
-                      )
-                    else
-                      FilledButton.icon(
-                        onPressed: ctrl.serverStatus.isRunning ? _submit : null,
-                        icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                        label: const Text('Send'),
-                      ),
                   ],
+                  child: Material(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(999),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
+                          const SizedBox(width: 6),
+                          Text(
+                            selectedModel?.label ?? 'Loading models…',
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          if (selectedModel?.quotaRemainingFraction != null) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '${(selectedModel!.quotaRemainingFraction! * 100).round()}%',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.primary,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                            ),
+                          ],
+                          const SizedBox(width: 2),
+                          const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
+                const Spacer(),
+                Text(
+                  'Ctrl+Enter',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      ),
+                ),
+                const SizedBox(width: 10),
+                if (ctrl.activeIsRunning)
+                  FilledButton.tonalIcon(
+                    onPressed: ctrl.cancelActiveCascade,
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: const Text('Stop'),
+                  )
+                else
+                  FilledButton(
+                    onPressed: ctrl.serverStatus.isRunning ? () => _submit() : null,
+                    style: FilledButton.styleFrom(
+                      shape: const CircleBorder(),
+                      padding: const EdgeInsets.all(12),
+                      minimumSize: const Size(40, 40),
+                    ),
+                    child: const Icon(Icons.arrow_upward_rounded, size: 20),
+                  ),
               ],
             ),
-          ),
+          ],
         ),
       ),
-    );
-  }
-
-  Widget _buildDiffPanel(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final diffs = ctrl.activeDiffs;
-    final selected = diffs.where((d) => d.uri == _selectedDiffUri).firstOrNull ??
-        (diffs.isNotEmpty ? diffs.first : null);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-          ),
-          child: Row(
-            children: [
-              Text(
-                'Modified files (${diffs.length})',
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Refresh diffs',
-                onPressed: () => ctrl.refreshActiveDiffs(),
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-              ),
-            ],
-          ),
-        ),
-        if (diffs.isEmpty)
-          Expanded(
-            child: Center(
-              child: Text(
-                'No file diffs in this conversation',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-              ),
-            ),
-          )
-        else ...[
-          SizedBox(
-            height: 150,
-            child: ListView.builder(
-              padding: const EdgeInsets.all(8),
-              itemCount: diffs.length,
-              itemBuilder: (context, i) {
-                final d = diffs[i];
-                final isSel = d.uri == selected?.uri;
-                return ListTile(
-                  dense: true,
-                  selected: isSel,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  leading: Icon(
-                    d.isArtifactFile
-                        ? Icons.article_outlined
-                        : Icons.insert_drive_file_outlined,
-                    size: 16,
-                  ),
-                  title: Text(
-                    d.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onTap: () => setState(() => _selectedDiffUri = d.uri),
-                );
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          if (selected != null)
-            Expanded(
-              child: _SimpleUnifiedDiffView(
-                original: selected.originalContent,
-                modified: selected.modifiedContent,
-                fontSize: ctrl.settings.codeFontSize - 1,
-              ),
-            ),
-        ],
-      ],
-    );
-  }
-}
-
-class _ConversationTile extends StatelessWidget {
-  const _ConversationTile({
-    required this.item,
-    required this.selected,
-    required this.onTap,
-    required this.onDelete,
-  });
-
-  final ConversationSummary item;
-  final bool selected;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: selected ? scheme.secondaryContainer : Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: item.isRunning
-                      ? scheme.primary
-                      : (item.isWaitingForUser
-                          ? scheme.tertiary
-                          : scheme.outlineVariant),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                            color: selected
-                                ? scheme.onSecondaryContainer
-                                : scheme.onSurface,
-                          ),
-                    ),
-                    Text(
-                      '${item.stepCount} steps',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                tooltip: 'Delete conversation',
-                onPressed: onDelete,
-                icon: Icon(Icons.delete_outline_rounded, color: scheme.onSurfaceVariant),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SimpleUnifiedDiffView extends StatelessWidget {
-  const _SimpleUnifiedDiffView({
-    required this.original,
-    required this.modified,
-    required this.fontSize,
-  });
-
-  final String original;
-  final String modified;
-  final double fontSize;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final oldLines = original.split('\n');
-    final newLines = modified.split('\n');
-    final oldSet = oldLines.toSet();
-    final newSet = newLines.toSet();
-
-    final rows = <(String prefix, String line, Color? bg)>[];
-    for (final l in oldLines) {
-      if (!newSet.contains(l)) {
-        rows.add(('-', l, scheme.errorContainer.withValues(alpha: 0.35)));
-      }
-    }
-    for (final l in newLines) {
-      if (!oldSet.contains(l)) {
-        rows.add(('+', l, scheme.tertiaryContainer.withValues(alpha: 0.38)));
-      } else {
-        rows.add((' ', l, null));
-      }
-    }
-
-    return ListView.builder(
-      padding: const EdgeInsets.all(8),
-      itemCount: rows.length,
-      itemBuilder: (context, i) {
-        final r = rows[i];
-        return Container(
-          color: r.$3,
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          child: Text(
-            '${r.$1} ${r.$2}',
-            style: TextStyle(
-              fontFamily: 'Consolas',
-              fontSize: fontSize,
-              height: 1.35,
-            ),
-          ),
-        );
-      },
     );
   }
 }

@@ -33,7 +33,8 @@ class AgyController extends ChangeNotifier {
   Map<String, dynamic> _userSettingsRaw = const {};
   Map<String, dynamic> _permissionSettingsRaw = const {};
 
-  // Conversations & active trajectory
+  // Conversations, projects & active trajectory
+  List<ProjectItem> _projects = const [];
   List<ConversationSummary> _conversations = const [];
   String? _activeCascadeId;
   final Map<int, ChatStep> _activeSteps = {};
@@ -83,6 +84,7 @@ class AgyController extends ChangeNotifier {
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
+  List<ProjectItem> get projects => _projects;
   List<ConversationSummary> get conversations => _conversations;
   String? get activeCascadeId => _activeCascadeId;
   List<ChatStep> get activeSteps {
@@ -343,11 +345,6 @@ class AgyController extends ChangeNotifier {
       if (ws != null && ws.isNotEmpty) {
         unawaited(openWorkspace(ws));
       }
-
-      // Select latest conversation if none active yet.
-      if (_activeCascadeId == null && _conversations.isNotEmpty) {
-        unawaited(selectConversation(_conversations.first.cascadeId));
-      }
     } catch (e) {
       _lastError = e.toString();
     } finally {
@@ -495,19 +492,61 @@ class AgyController extends ChangeNotifier {
         {'excludeSubtrajectories': true},
       );
       final summaries = resp['trajectorySummaries'];
-      final parsed = <ConversationSummary>[];
+      final byId = <String, ConversationSummary>{};
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
-            parsed.add(ConversationSummary.fromMapEntry(id, val));
+            byId[id] = ConversationSummary.fromMapEntry(id, val);
           }
         });
       }
-      parsed.sort((a, b) {
-        final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
-        final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
-        return tb.compareTo(ta);
-      });
+
+      // Also load projects from Antigravity 2.0 Hub so conversations grouped by project appear.
+      try {
+        final listResp = await rpc('ListProjects');
+        final ids = (listResp['projectIds'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList();
+        if (ids.isNotEmpty) {
+          final readResp = await rpc('ReadProjects', {'ids': ids});
+          final rawProjects = readResp['projects'] as List<dynamic>? ?? const [];
+          final parsedProjects = rawProjects
+              .whereType<Map<String, dynamic>>()
+              .map(ProjectItem.fromJson)
+              .where((p) => !p.archived)
+              .toList()
+            ..sort((a, b) {
+              final ta = a.updatedAt ?? DateTime(1970);
+              final tb = b.updatedAt ?? DateTime(1970);
+              return tb.compareTo(ta);
+            });
+          _projects = parsedProjects;
+
+          // Ensure conversations listed inside projects exist in the summary map.
+          for (final proj in parsedProjects) {
+            for (final cid in proj.conversationIds) {
+              byId.putIfAbsent(
+                cid,
+                () => ConversationSummary(
+                  cascadeId: cid,
+                  trajectoryId: cid,
+                  title: 'Conversation ${cid.substring(0, cid.length > 8 ? 8 : cid.length)}',
+                  workspaceUris: proj.workspaceUris,
+                  lastModifiedTime: proj.updatedAt,
+                ),
+              );
+            }
+          }
+        }
+      } catch (_) {}
+
+      final parsed = byId.values.toList()
+        ..sort((a, b) {
+          final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
+          final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
+          return tb.compareTo(ta);
+        });
       _conversations = parsed;
       notifyListeners();
     } catch (e) {
@@ -551,6 +590,16 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
 
     await refreshActiveDiffs();
+    notifyListeners();
+  }
+
+  void startNewDraft() {
+    _backend.stopStream('agent_state');
+    _activeCascadeId = null;
+    _activeSteps.clear();
+    _activeDiffs = const [];
+    _activeRunStatus = '';
+    _activeFullyIdle = true;
     notifyListeners();
   }
 

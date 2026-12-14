@@ -1,8 +1,11 @@
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 import 'markdown_view.dart';
 
+/// Borderless Material 3 Expressive step rendering where shape and surface tone
+/// define hierarchy instead of 1px outlines.
 class ChatStepCard extends StatefulWidget {
   const ChatStepCard({
     super.key,
@@ -38,7 +41,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       ChatStepKind.notifyUser => _buildNotifyCard(context, step),
       ChatStepKind.taskBoundary => _buildTaskBoundary(context, step),
       ChatStepKind.error => _buildErrorCard(context, step),
-      _ => _buildToolRow(context, step),
+      _ => _buildToolPill(context, step),
     };
   }
 
@@ -47,27 +50,24 @@ class _ChatStepCardState extends State<ChatStepCard> {
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: scheme.primaryContainer.withValues(alpha: 0.65),
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(18),
-              topRight: Radius.circular(6),
-              bottomLeft: Radius.circular(18),
-              bottomRight: Radius.circular(18),
-            ),
-            border: Border.all(
-              color: scheme.primary.withValues(alpha: 0.22),
-            ),
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: Material(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(24),
+            topRight: Radius.circular(8),
+            bottomLeft: Radius.circular(24),
+            bottomRight: Radius.circular(24),
           ),
-          child: SelectableText(
-            step.text,
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: scheme.onPrimaryContainer,
-                  height: 1.45,
-                ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+            child: SelectableText(
+              step.text,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurface,
+                    height: 1.5,
+                  ),
+            ),
           ),
         ),
       ),
@@ -86,63 +86,71 @@ class _ChatStepCardState extends State<ChatStepCard> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (hasThinking) ...[
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => setState(() => _thinkingExpanded = !_thinkingExpanded),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: scheme.outlineVariant),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Material(
+              color: scheme.surfaceContainerLow,
+              borderRadius: ExpressiveShape.radius(
+                _thinkingExpanded ? ExpressiveShape.large : ExpressiveShape.full,
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => setState(() => _thinkingExpanded = !_thinkingExpanded),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: _thinkingExpanded ? 12 : 7,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        Icons.psychology_alt_rounded,
-                        size: 16,
-                        color: scheme.onSurfaceVariant,
+                      Row(
+                        mainAxisSize: _thinkingExpanded ? MainAxisSize.max : MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.psychology_alt_rounded,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            step.isRunning ? 'Thinking…' : 'Thought process',
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          if (_thinkingExpanded) const Spacer() else const SizedBox(width: 6),
+                          Icon(
+                            _thinkingExpanded
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        step.isRunning ? 'Thinking...' : 'Thought process',
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                      const Spacer(),
-                      Icon(
-                        _thinkingExpanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: 18,
-                        color: scheme.onSurfaceVariant,
-                      ),
+                      if (_thinkingExpanded) ...[
+                        const SizedBox(height: 10),
+                        SelectableText(
+                          step.thinking,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                height: 1.5,
+                              ),
+                        ),
+                      ],
                     ],
                   ),
-                  if (_thinkingExpanded) ...[
-                    const SizedBox(height: 8),
-                    SelectableText(
-                      step.thinking,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            height: 1.45,
-                          ),
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
           ),
-          if (hasText) const SizedBox(height: 10),
+          if (hasText) const SizedBox(height: 12),
         ],
         if (hasText)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: AgyMarkdownView(
               data: step.text,
               codeFontSize: widget.codeFontSize,
@@ -155,38 +163,39 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildNotifyCard(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: scheme.primary.withValues(alpha: 0.4)),
-      ),
+    return ExpressiveCard(
+      color: scheme.surfaceContainerLow,
+      corner: ExpressiveShape.large,
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.campaign_rounded, size: 16, color: scheme.primary),
-              const SizedBox(width: 8),
+              ExpressiveIconBadge(
+                icon: Icons.campaign_rounded,
+                size: 28,
+                iconSize: 16,
+                accent: ExpressiveAccent.primary,
+              ),
+              const SizedBox(width: 10),
               Text(
                 step.title,
-                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: scheme.primary,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
               ),
             ],
           ),
           if (step.text.isNotEmpty) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             AgyMarkdownView(
               data: step.text,
               codeFontSize: widget.codeFontSize,
             ),
           ],
           if (step.fileUri != null && widget.onOpenFile != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             ActionChip(
               avatar: const Icon(Icons.description_outlined, size: 16),
               label: Text(step.subtitle),
@@ -201,24 +210,26 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildTaskBoundary(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
+    return ExpressiveCard(
+      color: scheme.surfaceContainerLow,
+      corner: ExpressiveShape.large,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
-          Icon(Icons.checklist_rounded, size: 18, color: scheme.primary),
-          const SizedBox(width: 10),
+          ExpressiveIconBadge(
+            icon: Icons.checklist_rounded,
+            size: 32,
+            iconSize: 18,
+            accent: ExpressiveAccent.secondary,
+          ),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   step.title,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
                 ),
@@ -239,84 +250,61 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildErrorCard(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.errorContainer.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.error.withValues(alpha: 0.5)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.error_outline_rounded, size: 18, color: scheme.error),
-          const SizedBox(width: 10),
-          Expanded(
-            child: SelectableText(
-              step.text,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: scheme.onErrorContainer,
-                  ),
-            ),
-          ),
-        ],
-      ),
+    return ExpressiveNotice(
+      color: scheme.error,
+      icon: Icons.error_outline_rounded,
+      text: step.text,
     );
   }
 
-  Widget _buildToolRow(BuildContext context, ChatStep step) {
+  Widget _buildToolPill(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
     final icon = switch (step.kind) {
       ChatStepKind.runCommand => Icons.terminal_rounded,
       ChatStepKind.viewFile => Icons.visibility_outlined,
-      ChatStepKind.codeAction => Icons.edit_document,
+      ChatStepKind.codeAction => Icons.edit_note_rounded,
       ChatStepKind.mcpTool => Icons.extension_rounded,
       ChatStepKind.search => Icons.search_rounded,
-      _ => Icons.build_circle_outlined,
+      _ => Icons.handyman_outlined,
     };
 
     final hasBody = step.codeOrOutput.trim().isNotEmpty ||
         (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: step.waitingForInteraction
-              ? scheme.primary
-              : scheme.outlineVariant,
-        ),
-      ),
+    return Material(
+      color: step.waitingForInteraction
+          ? scheme.primaryContainer.withValues(alpha: 0.45)
+          : scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            borderRadius: BorderRadius.circular(12),
             onTap: hasBody
                 ? () => setState(() => _detailsExpanded = !_detailsExpanded)
                 : (step.fileUri != null && widget.onOpenFile != null
                     ? () => widget.onOpenFile!(step.fileUri!)
                     : null),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Row(
                 children: [
                   if (step.isRunning)
                     SizedBox(
-                      width: 14,
-                      height: 14,
+                      width: 15,
+                      height: 15,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                         color: scheme.primary,
                       ),
                     )
                   else
-                    Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-                  const SizedBox(width: 8),
+                    Icon(icon, size: 17, color: scheme.primary),
+                  const SizedBox(width: 10),
                   Text(
                     step.title,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
                   ),
@@ -337,23 +325,30 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     const Spacer(),
                   if (step.subtitle.isNotEmpty) ...[
                     const SizedBox(width: 8),
-                    Text(
-                      step.subtitle,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        step.subtitle,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                      ),
                     ),
                   ],
                   if (step.exitCode != null) ...[
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
                         color: step.exitCode == 0
                             ? scheme.tertiaryContainer
                             : scheme.errorContainer,
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
                         'exit ${step.exitCode}',
@@ -372,7 +367,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                       _detailsExpanded
                           ? Icons.expand_less_rounded
                           : Icons.expand_more_rounded,
-                      size: 16,
+                      size: 18,
                       color: scheme.onSurfaceVariant,
                     ),
                   ],
@@ -382,25 +377,21 @@ class _ChatStepCardState extends State<ChatStepCard> {
           ),
           if (_detailsExpanded && hasBody)
             Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLowest,
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(11)),
-                border: Border(top: BorderSide(color: scheme.outlineVariant)),
-              ),
+              color: scheme.surfaceContainer,
+              padding: const EdgeInsets.all(12),
               child: SelectableText(
                 step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
                 style: TextStyle(
                   fontFamily: 'Consolas',
                   fontSize: widget.codeFontSize - 0.5,
-                  height: 1.4,
+                  height: 1.45,
                   color: scheme.onSurface,
                 ),
               ),
             ),
           if (step.waitingForInteraction)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
               child: _buildInteractionBar(context, step),
             ),
         ],
@@ -414,22 +405,22 @@ class _ChatStepCardState extends State<ChatStepCard> {
       padding: const EdgeInsets.only(top: 10),
       child: Row(
         children: [
-          Icon(Icons.pending_actions_rounded, size: 16, color: scheme.primary),
-          const SizedBox(width: 6),
+          Icon(Icons.verified_user_outlined, size: 16, color: scheme.primary),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Waiting for confirmation',
+              'Action requires approval',
               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: scheme.primary,
                     fontWeight: FontWeight.w600,
                   ),
             ),
           ),
-          OutlinedButton(
+          TextButton(
             onPressed: widget.onRejectInteraction,
-            child: const Text('Reject'),
+            child: const Text('Deny'),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           FilledButton(
             onPressed: widget.onApproveInteraction,
             child: const Text('Allow'),

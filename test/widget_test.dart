@@ -5,7 +5,7 @@ import 'package:agy_client/core/models.dart';
 import 'package:agy_client/main.dart';
 
 void main() {
-  testWidgets('AgyClient renders navigation shell and switches destinations',
+  testWidgets('AgyClient renders Antigravity 2.0 shell and switches sections',
       (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -20,19 +20,19 @@ void main() {
     await tester.pumpWidget(AgyClientApp(controller: controller));
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text('Chat'), findsOneWidget);
-    expect(find.text('Files'), findsOneWidget);
-    expect(find.text('Terminal'), findsOneWidget);
-    expect(find.text('Tools'), findsOneWidget);
+    expect(find.text('Antigravity'), findsOneWidget);
+    expect(find.text('New conversation'), findsOneWidget);
+    expect(find.text('Inbox'), findsOneWidget);
+    expect(find.text('Tools & MCP'), findsOneWidget);
     expect(find.text('Settings'), findsOneWidget);
 
     await tester.tap(find.text('Settings'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Settings & Diagnostics'), findsOneWidget);
 
-    await tester.tap(find.text('Tools'));
+    await tester.tap(find.text('Tools & MCP'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('MCP Servers'), findsOneWidget);
+    expect(find.text('No MCP servers reported by language_server.'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

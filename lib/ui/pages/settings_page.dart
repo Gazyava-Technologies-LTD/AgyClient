@@ -1,13 +1,23 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../theme.dart';
 
+/// Borderless Material 3 Expressive (`kequi`) settings screen built with
+/// `ExpressiveSectionHeader`, `ExpressiveGroup`, `ExpressiveGroupTile`, and `ExpressiveCard`.
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.controller});
+  const SettingsPage({
+    super.key,
+    required this.controller,
+    required this.sidebarCollapsed,
+    required this.onToggleSidebar,
+  });
 
   final AgyController controller;
+  final bool sidebarCollapsed;
+  final VoidCallback onToggleSidebar;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -43,31 +53,49 @@ class _SettingsPageState extends State<SettingsPage> {
     final auth = ctrl.authStatus;
 
     return ListView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
       children: [
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
+            constraints: const BoxConstraints(maxWidth: 760),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Settings & Diagnostics',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                Row(
+                  children: [
+                    if (widget.sidebarCollapsed) ...[
+                      IconButton(
+                        tooltip: 'Expand sidebar',
+                        onPressed: widget.onToggleSidebar,
+                        icon: const Icon(Icons.menu_open_rounded, size: 20),
                       ),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(
+                      'Settings & Diagnostics',
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.3,
+                          ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 16),
 
-                // Account card
-                _SectionCard(
-                  title: 'Account & Authentication',
+                const ExpressiveSectionHeader(
+                  'Account & Authentication',
                   icon: Icons.account_circle_outlined,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                ),
+                ExpressiveGroup(
+                  children: [
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Row(
                         children: [
+                          const ExpressiveIconBadge(
+                            icon: Icons.person_rounded,
+                            accent: ExpressiveAccent.primary,
+                          ),
+                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -78,7 +106,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                           ? auth.userEmail
                                           : 'Signed in')
                                       : 'Not signed in',
-                                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
                                         fontWeight: FontWeight.w600,
                                       ),
                                 ),
@@ -102,90 +130,115 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           if (auth.hasValidAuth)
-                            OutlinedButton(
-                              onPressed: ctrl.serverStatus.isRunning ? () => ctrl.logout() : null,
+                            FilledButton.tonal(
+                              onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
                               child: const Text('Sign out'),
                             )
                           else
                             FilledButton(
                               onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
-                                  ? () => ctrl.startLogin()
+                                  ? ctrl.startLogin
                                   : null,
                               child: Text(ctrl.loginInProgress ? 'Signing in…' : 'Sign in'),
                             ),
                         ],
                       ),
-                      if (ctrl.loginUrl != null && !auth.hasValidAuth) ...[
-                        const SizedBox(height: 12),
-                        SelectableText(
-                          ctrl.loginUrl!,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontFamily: 'Consolas',
-                                color: scheme.primary,
-                              ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
+                    ),
+                    if (ctrl.loginUrl != null && !auth.hasValidAuth)
+                      ExpressiveGroupTile(
+                        color: scheme.surfaceContainerLow,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _authCodeCtrl,
-                                decoration: InputDecoration(
-                                  hintText: 'Paste OAuth code (if browser callback was manual)',
-                                  isDense: true,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
+                            SelectableText(
+                              ctrl.loginUrl!,
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    fontFamily: 'Consolas',
+                                    color: scheme.primary,
+                                  ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Material(
+                                    color: scheme.surfaceContainer,
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: TextField(
+                                      controller: _authCodeCtrl,
+                                      decoration: const InputDecoration(
+                                        hintText: 'Paste OAuth code…',
+                                        border: InputBorder.none,
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 10,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            FilledButton.tonal(
-                              onPressed: () => ctrl.submitAuthCode(_authCodeCtrl.text),
-                              child: const Text('Submit code'),
+                                const SizedBox(width: 8),
+                                FilledButton.tonal(
+                                  onPressed: () => ctrl.submitAuthCode(_authCodeCtrl.text),
+                                  child: const Text('Submit'),
+                                ),
+                              ],
                             ),
                           ],
                         ),
-                      ],
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 16),
 
-                // Language server card
-                _SectionCard(
-                  title: 'Language Server',
+                const ExpressiveSectionHeader(
+                  'Language Server',
                   icon: Icons.dns_outlined,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                ),
+                ExpressiveGroup(
+                  children: [
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Row(
                         children: [
-                          Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: status.isRunning
-                                  ? scheme.tertiary
-                                  : (status.isError ? scheme.error : scheme.outline),
-                            ),
+                          ExpressiveIconBadge(
+                            icon: status.isRunning
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.power_settings_new_rounded,
+                            accent: status.isRunning
+                                ? ExpressiveAccent.tertiary
+                                : ExpressiveAccent.secondary,
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 14),
                           Expanded(
-                            child: Text(
-                              status.isRunning
-                                  ? 'Running on 127.0.0.1:${status.port} (PID ${status.pid ?? "-"})'
-                                  : 'Status: ${status.state}',
-                              style: Theme.of(context).textTheme.titleSmall,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  status.isRunning
+                                      ? 'Running on 127.0.0.1:${status.port}'
+                                      : 'Status: ${status.state}',
+                                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                                Text(
+                                  status.isRunning
+                                      ? 'PID ${status.pid ?? "-"} • ${ctrl.models.length} models • ${ctrl.conversations.length} chats'
+                                      : 'Official standalone Antigravity backend',
+                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
                             ),
                           ),
                           if (status.isRunning) ...[
-                            OutlinedButton(
+                            TextButton(
                               onPressed: ctrl.stopServer,
                               child: const Text('Stop'),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 4),
                             FilledButton.tonal(
                               onPressed: ctrl.startServer,
                               child: const Text('Restart'),
@@ -197,132 +250,209 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 10),
-                      Row(
+                    ),
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      onTap: _pickLsBinary,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Binary path',
+                                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  settings.languageServerPath ??
+                                      ctrl.discoveredBinaryPath ??
+                                      'Not detected',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                        fontFamily: 'Consolas',
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Browse',
+                            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                                  color: scheme.primary,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Row(
                         children: [
                           Expanded(
                             child: Text(
-                              settings.languageServerPath ??
-                                  ctrl.discoveredBinaryPath ??
-                                  'Binary not detected',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    fontFamily: 'Consolas',
-                                    color: scheme.onSurfaceVariant,
-                                  ),
+                              'Auto-start language_server on launch',
+                              style: Theme.of(context).textTheme.bodyMedium,
                             ),
                           ),
-                          TextButton(
-                            onPressed: _pickLsBinary,
-                            child: const Text('Browse…'),
+                          Switch(
+                            value: settings.autoStartServer,
+                            onChanged: (v) => ctrl.updateClientSettings(
+                              settings.copyWith(autoStartServer: v),
+                            ),
                           ),
                         ],
                       ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Auto-start language_server on launch'),
-                        value: settings.autoStartServer,
-                        onChanged: (v) => ctrl.updateClientSettings(
-                          settings.copyWith(autoStartServer: v),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Appearance MD3 + kequi card
-                _SectionCard(
-                  title: 'Appearance (Material 3 / kequi)',
-                  icon: Icons.palette_outlined,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(value: 'system', label: Text('System')),
-                          ButtonSegment(value: 'light', label: Text('Light')),
-                          ButtonSegment(value: 'dark', label: Text('Dark')),
-                        ],
-                        selected: {settings.themeMode},
-                        onSelectionChanged: (s) => ctrl.updateClientSettings(
-                          settings.copyWith(themeMode: s.first),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Use system dynamic color'),
-                        value: settings.useDynamicColor,
-                        onChanged: (v) => ctrl.updateClientSettings(
-                          settings.copyWith(useDynamicColor: v),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        children: [
-                          for (final argb in kAgySeedPalette)
-                            InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: () => ctrl.updateClientSettings(
-                                settings.copyWith(
-                                  seedColorArgb: argb,
-                                  useDynamicColor: false,
-                                ),
-                              ),
-                              child: Container(
-                                width: 28,
-                                height: 28,
-                                decoration: BoxDecoration(
-                                  color: Color(argb),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: settings.seedColorArgb == argb
-                                        ? scheme.onSurface
-                                        : Colors.transparent,
-                                    width: 2.5,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Show model thinking blocks'),
-                        value: settings.showThinking,
-                        onChanged: (v) => ctrl.updateClientSettings(
-                          settings.copyWith(showThinking: v),
-                        ),
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Show tool execution steps'),
-                        value: settings.showToolSteps,
-                        onChanged: (v) => ctrl.updateClientSettings(
-                          settings.copyWith(showToolSteps: v),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // Live logs
-                _SectionCard(
-                  title: 'Language Server Logs (${ctrl.logs.length})',
-                  icon: Icons.receipt_long_outlined,
-                  child: Container(
-                    height: 220,
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerLowest,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: scheme.outlineVariant),
                     ),
+                  ],
+                ),
+
+                const ExpressiveSectionHeader(
+                  'Appearance',
+                  icon: Icons.palette_outlined,
+                ),
+                ExpressiveGroup(
+                  children: [
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Theme mode',
+                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          const SizedBox(height: 10),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(value: 'system', label: Text('System')),
+                              ButtonSegment(value: 'light', label: Text('Light')),
+                              ButtonSegment(value: 'dark', label: Text('Dark')),
+                            ],
+                            selected: {settings.themeMode},
+                            onSelectionChanged: (s) => ctrl.updateClientSettings(
+                              settings.copyWith(themeMode: s.first),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Use system dynamic color',
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                              ),
+                              Switch(
+                                value: settings.useDynamicColor,
+                                onChanged: (v) => ctrl.updateClientSettings(
+                                  settings.copyWith(useDynamicColor: v),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 10,
+                            children: [
+                              for (final argb in kAgySeedPalette)
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: () => ctrl.updateClientSettings(
+                                    settings.copyWith(
+                                      seedColorArgb: argb,
+                                      useDynamicColor: false,
+                                    ),
+                                  ),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    width: 30,
+                                    height: 30,
+                                    decoration: BoxDecoration(
+                                      color: Color(argb),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: settings.seedColorArgb == argb &&
+                                            !settings.useDynamicColor
+                                        ? const Icon(
+                                            Icons.check_rounded,
+                                            size: 16,
+                                            color: Colors.white,
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Show model thinking blocks',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                          ),
+                          Switch(
+                            value: settings.showThinking,
+                            onChanged: (v) => ctrl.updateClientSettings(
+                              settings.copyWith(showThinking: v),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ExpressiveGroupTile(
+                      color: scheme.surfaceContainerLow,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Show tool execution steps',
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                          ),
+                          Switch(
+                            value: settings.showToolSteps,
+                            onChanged: (v) => ctrl.updateClientSettings(
+                              settings.copyWith(showToolSteps: v),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+
+                ExpressiveSectionHeader(
+                  'Language Server Logs (${ctrl.logs.length})',
+                  icon: Icons.receipt_long_outlined,
+                ),
+                ExpressiveCard(
+                  color: scheme.surfaceContainerLowest,
+                  corner: ExpressiveShape.large,
+                  padding: const EdgeInsets.all(14),
+                  child: SizedBox(
+                    height: 220,
                     child: SingleChildScrollView(
                       reverse: true,
                       child: SelectableText(
@@ -330,7 +460,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         style: TextStyle(
                           fontFamily: 'Consolas',
                           fontSize: 11.5,
-                          height: 1.35,
+                          height: 1.4,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
@@ -342,53 +472,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.title,
-    required this.icon,
-    required this.child,
-  });
-
-  final String title;
-  final IconData icon;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: scheme.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 18, color: scheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            child,
-          ],
-        ),
-      ),
     );
   }
 }

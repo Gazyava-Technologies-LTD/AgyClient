@@ -241,6 +241,78 @@ class ModelOption {
   }
 }
 
+class ProjectItem {
+  const ProjectItem({
+    required this.id,
+    required this.name,
+    this.conversationIds = const [],
+    this.workspaceUris = const [],
+    this.archived = false,
+    this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final List<String> conversationIds;
+  final List<String> workspaceUris;
+  final bool archived;
+  final DateTime? updatedAt;
+
+  factory ProjectItem.fromJson(Map<String, dynamic> json) {
+    final convs = <String>[];
+    final pc = json['projectConversations'] as Map<String, dynamic>?;
+    final rawConvs = pc?['conversations'] as List<dynamic>? ?? const [];
+    for (final c in rawConvs) {
+      if (c is Map<String, dynamic>) {
+        final cid = c['conversationId']?.toString() ?? '';
+        if (cid.isNotEmpty) convs.add(cid);
+      }
+    }
+
+    final ws = <String>[];
+    final resources = json['projectResources'] as Map<String, dynamic>?;
+    if (resources != null) {
+      _collectUris(resources, ws);
+    }
+
+    final rawName = json['name']?.toString().trim() ?? '';
+    final id = json['id']?.toString() ?? '';
+    final displayName = rawName.isNotEmpty
+        ? rawName
+        : (ws.isNotEmpty
+            ? _shortFileName(ws.first)
+            : (id == 'outside-of-project' ? 'General' : id));
+
+    return ProjectItem(
+      id: id,
+      name: displayName,
+      conversationIds: convs,
+      workspaceUris: ws,
+      archived: json['archived'] == true,
+      updatedAt: _parseTimestamp(json['updatedAt']),
+    );
+  }
+}
+
+void _collectUris(Object node, List<String> out) {
+  if (node is Map) {
+    for (final entry in node.entries) {
+      final k = entry.key.toString().toLowerCase();
+      final v = entry.value;
+      if (v is String && (k.contains('uri') || k.contains('path')) && v.isNotEmpty) {
+        final uri = v.startsWith('file://') ? v : pathToFileUri(v);
+        if (!out.contains(uri)) out.add(uri);
+      } else if (v != null) {
+        _collectUris(v, out);
+      }
+    }
+  } else if (node is List) {
+    for (final item in node) {
+      if (item != null) _collectUris(item, out);
+    }
+  }
+}
+
 class ConversationSummary {
   const ConversationSummary({
     required this.cascadeId,

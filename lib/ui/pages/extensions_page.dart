@@ -1,19 +1,29 @@
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 
+/// Borderless Material 3 Expressive (`kequi`) hub for MCP servers, plugins,
+/// skills, rules, workflows, triggers, and sidecars.
 class ExtensionsPage extends StatefulWidget {
-  const ExtensionsPage({super.key, required this.controller});
+  const ExtensionsPage({
+    super.key,
+    required this.controller,
+    required this.sidebarCollapsed,
+    required this.onToggleSidebar,
+  });
 
   final AgyController controller;
+  final bool sidebarCollapsed;
+  final VoidCallback onToggleSidebar;
 
   @override
   State<ExtensionsPage> createState() => _ExtensionsPageState();
 }
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
-  int _tab = 0; // 0=MCP, 1=Plugins, 2=Skills/Rules/Workflows, 3=Triggers/Sidecars
+  int _tab = 0;
 
   @override
   Widget build(BuildContext context) {
@@ -22,146 +32,180 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
 
     return Column(
       children: [
-        Container(
-          height: 56,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: scheme.surface,
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
           child: Row(
             children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SegmentedButton<int>(
-                    segments: [
-                      ButtonSegment(value: 0, label: Text('MCP (${ctrl.mcpServers.length})')),
-                      ButtonSegment(value: 1, label: Text('Plugins (${ctrl.plugins.length})')),
-                      ButtonSegment(
-                        value: 2,
-                        label: Text(
-                          'Customizations (${ctrl.skills.length + ctrl.rules.length + ctrl.workflows.length})',
-                        ),
-                      ),
-                      ButtonSegment(
-                        value: 3,
-                        label: Text('Automation (${ctrl.triggers.length + ctrl.sidecars.length})'),
-                      ),
-                    ],
-                    selected: {_tab},
-                    onSelectionChanged: (s) => setState(() => _tab = s.first),
-                  ),
+              if (widget.sidebarCollapsed) ...[
+                IconButton(
+                  tooltip: 'Expand sidebar',
+                  onPressed: widget.onToggleSidebar,
+                  icon: const Icon(Icons.menu_open_rounded, size: 20),
                 ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                'Tools & MCP',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
+                    ),
               ),
-              const SizedBox(width: 8),
-              IconButton(
-                tooltip: 'Refresh',
+              const Spacer(),
+              FilledButton.tonalIcon(
                 onPressed: ctrl.serverStatus.isRunning
                     ? () {
-                        ctrl.refreshMcpServers();
+                        ctrl.reloadMcpServers();
                         ctrl.refreshPlugins();
                         ctrl.refreshCustomizations();
                         ctrl.refreshTriggersAndSidecars();
                       }
                     : null,
-                icon: const Icon(Icons.refresh_rounded, size: 18),
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: const Text('Refresh'),
               ),
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _pillTab(context, 0, 'MCP Servers (${ctrl.mcpServers.length})'),
+                    _pillTab(context, 1, 'Plugins (${ctrl.plugins.length})'),
+                    _pillTab(
+                      context,
+                      2,
+                      'Customizations (${ctrl.skills.length + ctrl.rules.length + ctrl.workflows.length})',
+                    ),
+                    _pillTab(
+                      context,
+                      3,
+                      'Automation (${ctrl.triggers.length + ctrl.sidecars.length})',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
         Expanded(
-          child: switch (_tab) {
-            0 => _buildMcpList(context, ctrl),
-            1 => _buildPluginsList(context, ctrl),
-            2 => _buildCustomizationsList(context, ctrl),
-            _ => _buildAutomationList(context, ctrl),
-          },
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 860),
+              child: switch (_tab) {
+                0 => _buildMcpList(context, ctrl),
+                1 => _buildPluginsList(context, ctrl),
+                2 => _buildCustomizationsList(context, ctrl),
+                _ => _buildAutomationList(context, ctrl),
+              },
+            ),
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildMcpList(BuildContext context, AgyController ctrl) {
+  Widget _pillTab(BuildContext context, int idx, String label) {
     final scheme = Theme.of(context).colorScheme;
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Row(
-          children: [
-            Text(
-              'MCP Servers',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-            ),
-            const Spacer(),
-            FilledButton.tonalIcon(
-              onPressed: ctrl.serverStatus.isRunning ? () => ctrl.reloadMcpServers() : null,
-              icon: const Icon(Icons.sync_rounded, size: 16),
-              label: const Text('Reload MCP'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        if (ctrl.mcpServers.isEmpty)
-          Text(
-            'No MCP servers reported by language_server.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
+    final selected = _tab == idx;
+    return Material(
+      color: selected ? scheme.secondaryContainer : Colors.transparent,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => setState(() => _tab = idx),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
                 ),
           ),
-        for (final srv in ctrl.mcpServers)
-          Container(
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: scheme.outlineVariant),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMcpList(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    if (ctrl.mcpServers.isEmpty) {
+      return Center(
+        child: Text(
+          'No MCP servers reported by language_server.',
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      children: [
+        const ExpressiveSectionHeader('MCP Servers', icon: Icons.hub_outlined),
+        ExpressiveGroup(
+          children: [
+            for (final srv in ctrl.mcpServers)
+              ExpressiveGroupTile(
+                color: scheme.surfaceContainerLow,
+                child: Row(
                   children: [
-                    Icon(Icons.hub_outlined, size: 18, color: scheme.primary),
-                    const SizedBox(width: 8),
+                    ExpressiveIconBadge(
+                      icon: Icons.hub_outlined,
+                      accent: srv.error.isEmpty
+                          ? ExpressiveAccent.primary
+                          : ExpressiveAccent.tertiary,
+                    ),
+                    const SizedBox(width: 14),
                     Expanded(
-                      child: Text(
-                        srv.name,
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w600,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            srv.name,
+                            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          Text(
+                            '${srv.tools.length} tools • ${srv.status}',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                          ),
+                          if (srv.error.isNotEmpty)
+                            Text(
+                              srv.error,
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: scheme.error,
+                                  ),
                             ),
+                        ],
                       ),
                     ),
-                    Chip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text('${srv.tools.length} tools'),
-                    ),
-                    const SizedBox(width: 8),
                     Switch(
                       value: !srv.disabled,
                       onChanged: (v) => ctrl.toggleMcpServer(srv.name, v),
                     ),
                   ],
                 ),
-                Text(
-                  srv.status,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                ),
-                if (srv.error.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    srv.error,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.error,
-                        ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -171,70 +215,92 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     if (ctrl.plugins.isEmpty) {
       return Center(
         child: Text(
-          'No plugins installed',
+          'No plugins installed.',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
         ),
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.all(20),
-      itemCount: ctrl.plugins.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
-      itemBuilder: (context, i) {
-        final pl = ctrl.plugins[i];
-        return Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.extension_rounded, color: scheme.primary),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      children: [
+        const ExpressiveSectionHeader('Installed Plugins', icon: Icons.extension_rounded),
+        ExpressiveGroup(
+          children: [
+            for (final pl in ctrl.plugins)
+              ExpressiveGroupTile(
+                color: scheme.surfaceContainerLow,
+                child: Row(
                   children: [
-                    Text(
-                      pl.name,
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
+                    const ExpressiveIconBadge(
+                      icon: Icons.extension_rounded,
+                      accent: ExpressiveAccent.secondary,
                     ),
-                    if (pl.description.isNotEmpty)
-                      Text(
-                        pl.description,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            pl.name,
+                            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          if (pl.description.isNotEmpty)
+                            Text(
+                              pl.description,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
                             ),
+                        ],
+                      ),
+                    ),
+                    if (pl.version.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          pl.version,
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
                       ),
                   ],
                 ),
               ),
-              if (pl.version.isNotEmpty)
-                Chip(visualDensity: VisualDensity.compact, label: Text(pl.version)),
-            ],
-          ),
-        );
-      },
+          ],
+        ),
+      ],
     );
   }
 
   Widget _buildCustomizationsList(BuildContext context, AgyController ctrl) {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       children: [
-        _CustomizationGroup(title: 'Skills', items: ctrl.skills),
-        const SizedBox(height: 16),
-        _CustomizationGroup(title: 'Rules', items: ctrl.rules),
-        const SizedBox(height: 16),
-        _CustomizationGroup(title: 'Workflows', items: ctrl.workflows),
+        _CustomizationExpressiveSection(
+          title: 'Skills',
+          icon: Icons.auto_fix_high_rounded,
+          items: ctrl.skills,
+        ),
+        _CustomizationExpressiveSection(
+          title: 'Rules',
+          icon: Icons.rule_rounded,
+          items: ctrl.rules,
+        ),
+        _CustomizationExpressiveSection(
+          title: 'Workflows',
+          icon: Icons.account_tree_outlined,
+          items: ctrl.workflows,
+        ),
       ],
     );
   }
@@ -242,124 +308,159 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Widget _buildAutomationList(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       children: [
-        Text(
+        ExpressiveSectionHeader(
           'Scheduled Triggers (${ctrl.triggers.length})',
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          icon: Icons.schedule_rounded,
         ),
-        const SizedBox(height: 8),
         if (ctrl.triggers.isEmpty)
-          Text(
-            'No scheduled triggers configured.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ExpressiveCard(
+            color: scheme.surfaceContainerLow,
+            child: Text(
+              'No scheduled triggers configured.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+          )
+        else
+          ExpressiveGroup(
+            children: [
+              for (final t in ctrl.triggers)
+                ExpressiveGroupTile(
+                  color: scheme.surfaceContainerLow,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        t['name']?.toString() ?? t['id']?.toString() ?? 'Trigger',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      if ((t['schedule']?.toString() ?? '').isNotEmpty)
+                        Text(
+                          t['schedule'].toString(),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
           ),
-        for (final t in ctrl.triggers)
-          ListTile(
-            title: Text(t['name']?.toString() ?? t['id']?.toString() ?? 'Trigger'),
-            subtitle: Text(t['schedule']?.toString() ?? ''),
-          ),
-        const SizedBox(height: 16),
-        Text(
+        ExpressiveSectionHeader(
           'Sidecars (${ctrl.sidecars.length})',
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          icon: Icons.memory_rounded,
         ),
-        const SizedBox(height: 8),
         if (ctrl.sidecars.isEmpty)
-          Text(
-            'No active sidecars.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-        for (final s in ctrl.sidecars)
-          ListTile(
-            title: Text(s['name']?.toString() ?? s['id']?.toString() ?? 'Sidecar'),
-            subtitle: Text(s['status']?.toString() ?? ''),
+          ExpressiveCard(
+            color: scheme.surfaceContainerLow,
+            child: Text(
+              'No active sidecars.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+          )
+        else
+          ExpressiveGroup(
+            children: [
+              for (final s in ctrl.sidecars)
+                ExpressiveGroupTile(
+                  color: scheme.surfaceContainerLow,
+                  child: Text(
+                    '${s['name'] ?? s['id'] ?? 'Sidecar'} — ${s['status'] ?? ''}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+            ],
           ),
       ],
     );
   }
 }
 
-class _CustomizationGroup extends StatelessWidget {
-  const _CustomizationGroup({required this.title, required this.items});
+class _CustomizationExpressiveSection extends StatelessWidget {
+  const _CustomizationExpressiveSection({
+    required this.title,
+    required this.icon,
+    required this.items,
+  });
 
   final String title;
+  final IconData icon;
   final List<CustomizationItem> items;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '$title (${items.length})',
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 8),
+        ExpressiveSectionHeader('$title (${items.length})', icon: icon),
         if (items.isEmpty)
-          Text(
-            'None discovered.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+          ExpressiveCard(
+            color: scheme.surfaceContainerLow,
+            child: Text(
+              'None discovered.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
           )
         else
-          for (final item in items)
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: scheme.outlineVariant),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          ExpressiveGroup(
+            children: [
+              for (final item in items)
+                ExpressiveGroupTile(
+                  color: scheme.surfaceContainerLow,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          item.name,
-                          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                                fontWeight: FontWeight.w600,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.name,
+                              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ),
+                          if (item.isBuiltin)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Built-in',
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (item.description.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          item.description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
                               ),
                         ),
-                      ),
-                      if (item.isBuiltin)
-                        Chip(
-                          visualDensity: VisualDensity.compact,
-                          label: const Text('Built-in'),
-                        ),
+                      ],
                     ],
                   ),
-                  if (item.description.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      item.description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ],
-                  if (item.path.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      item.path,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            fontFamily: 'Consolas',
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+                ),
+            ],
+          ),
       ],
     );
   }
