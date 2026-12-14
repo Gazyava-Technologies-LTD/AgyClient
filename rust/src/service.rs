@@ -181,7 +181,7 @@ impl AgyService {
             return (None, false);
         };
         let base_override = self.data_dir.lock().ok().and_then(|g| g.clone());
-        let dir = profile_gemini_dir(base_override.as_deref(), profile_id);
+        let dir = profile_gemini_dir(base_override.as_deref(), profile_id).join("home");
         (Some(dir), true)
     }
 
