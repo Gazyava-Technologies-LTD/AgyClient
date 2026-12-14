@@ -89,4 +89,26 @@ void main() {
       ['Low', 'High'],
     );
   });
+
+  test('ChatStep parses thinkingDuration and formats Thought durations', () {
+    final step = ChatStep.fromJson(2, {
+      'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      'status': 'CORTEX_STEP_STATUS_DONE',
+      'plannerResponse': {
+        'thinking': 'Considering options',
+        'response': 'Done.',
+        'thinkingDuration': '3.45s',
+        'messageId': 'msg-1',
+      },
+      'metadata': {
+        'modelInfo': {'displayName': 'Gemini 4 Neon'},
+      },
+    });
+    expect(step.thinkingDuration?.inMilliseconds, 3450);
+    expect(formatThoughtDuration(step.effectiveThinkingDuration!), '3s');
+    expect(formatThoughtDuration(const Duration(milliseconds: 400)), '<1s');
+    expect(formatThoughtDuration(const Duration(seconds: 75)), '1m 15s');
+    expect(step.messageId, 'msg-1');
+    expect(step.modelLabel, 'Gemini 4 Neon');
+  });
 }

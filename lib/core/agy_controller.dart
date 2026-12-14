@@ -29,6 +29,8 @@ class AgyController extends ChangeNotifier {
   String? _loginUrl;
   bool _loginInProgress = false;
   List<ModelOption> _models = const [];
+  List<ModelModeOption> _modelModes = const [];
+  String _plannerMode = 'planning'; // planning | fast
   Map<String, dynamic> _quotaRaw = const {};
   Map<String, dynamic> _userSettingsRaw = const {};
   Map<String, dynamic> _permissionSettingsRaw = const {};
@@ -40,8 +42,10 @@ class AgyController extends ChangeNotifier {
   final Map<int, ChatStep> _activeSteps = {};
   String _activeRunStatus = '';
   bool _activeFullyIdle = true;
+  ContextUsage? _activeContextUsage;
+  String _activeExecutionStatus = '';
   List<FileDiffItem> _activeDiffs = const [];
-  List<String> _slashCommands = const [];
+  List<SlashCommandItem> _slashCommands = const [];
 
   // Workspaces, files & VCS
   List<String> _trackedWorkspaces = const [];
@@ -81,6 +85,8 @@ class AgyController extends ChangeNotifier {
   String? get loginUrl => _loginUrl;
   bool get loginInProgress => _loginInProgress;
   List<ModelOption> get models => _models;
+  List<ModelModeOption> get modelModes => _modelModes;
+  String get plannerMode => _plannerMode;
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
@@ -95,8 +101,10 @@ class AgyController extends ChangeNotifier {
   String get activeRunStatus => _activeRunStatus;
   bool get activeIsRunning =>
       !_activeFullyIdle || _activeRunStatus.contains('RUNNING');
+  ContextUsage? get activeContextUsage => _activeContextUsage;
+  String get activeExecutionStatus => _activeExecutionStatus;
   List<FileDiffItem> get activeDiffs => _activeDiffs;
-  List<String> get slashCommands => _slashCommands;
+  List<SlashCommandItem> get slashCommands => _slashCommands;
   List<String> get trackedWorkspaces => _trackedWorkspaces;
   String? get currentDirUri => _currentDirUri;
   List<WorkspaceEntry> get dirEntries => _dirEntries;
@@ -462,6 +470,11 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(ModelOption.fromJson)
           .toList();
+      final modes = resp['modelModes'] as List<dynamic>? ?? const [];
+      _modelModes = modes
+          .whereType<Map<String, dynamic>>()
+          .map(ModelModeOption.fromJson)
+          .toList();
       notifyListeners();
     } catch (_) {
       try {
@@ -474,6 +487,11 @@ class AgyController extends ChangeNotifier {
         notifyListeners();
       } catch (_) {}
     }
+  }
+
+  void setPlannerMode(String mode) {
+    _plannerMode = mode;
+    notifyListeners();
   }
 
   void selectModel(ModelOption option) {
@@ -562,6 +580,8 @@ class AgyController extends ChangeNotifier {
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;
+    _activeContextUsage = null;
+    _activeExecutionStatus = '';
     notifyListeners();
 
     // Subscribe to live agent state stream.
@@ -600,6 +620,8 @@ class AgyController extends ChangeNotifier {
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;
+    _activeContextUsage = null;
+    _activeExecutionStatus = '';
     notifyListeners();
   }
 
@@ -626,26 +648,34 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  Future<void> sendMessage(String text) async {
+  Future<void> sendMessage(
+    String text, {
+    List<PendingAttachment> attachments = const [],
+  }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || !_serverStatus.isRunning) return;
+    if ((trimmed.isEmpty && attachments.isEmpty) || !_serverStatus.isRunning) return;
 
     var cascadeId = _activeCascadeId;
     cascadeId ??= await createNewConversation();
     if (cascadeId == null) return;
 
     final model = selectedModelOption;
+    final plannerConfig = <String, dynamic>{
+      if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      'conversational': {
+        'agenticMode': _plannerMode != 'fast',
+      },
+    };
     final body = <String, dynamic>{
       'cascadeId': cascadeId,
       'items': [
-        {'text': trimmed},
+        if (trimmed.isNotEmpty) {'text': trimmed},
       ],
-      if (model != null)
-        'cascadeConfig': {
-          'plannerConfig': {
-            'requestedModel': model.toModelOrAliasJson(),
-          },
-        },
+      if (attachments.isNotEmpty)
+        'media': [for (final a in attachments) a.toMediaJson()],
+      'cascadeConfig': {
+        'plannerConfig': plannerConfig,
+      },
     };
 
     try {
@@ -657,6 +687,74 @@ class AgyController extends ChangeNotifier {
       _lastError = e.toString();
       notifyListeners();
     }
+  }
+
+  Future<void> revertToStep(int stepIndex, {bool conversationOnly = false}) async {
+    final id = _activeCascadeId;
+    if (id == null || !_serverStatus.isRunning) return;
+    try {
+      await rpc('RevertToCascadeStep', {
+        'cascadeId': id,
+        'stepIndex': stepIndex,
+        'conversationOnly': conversationOnly,
+      });
+      await selectConversation(id);
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> sendFeedback(String messageId, {required bool positive}) async {
+    if (messageId.isEmpty || !_serverStatus.isRunning) return;
+    try {
+      await rpc('RecordChatFeedback', {
+        'messageId': messageId,
+        'feedback': positive ? 'CHAT_FEEDBACK_TYPE_ACCEPT' : 'CHAT_FEEDBACK_TYPE_REJECT',
+      });
+    } catch (_) {}
+  }
+
+  Future<void> updateConversationAnnotations(
+    String cascadeId, {
+    String? title,
+    bool? pinned,
+    bool? starred,
+    bool? archived,
+  }) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('UpdateConversationAnnotations', {
+        'cascadeId': cascadeId,
+        'mergeAnnotations': true,
+        'annotations': {
+          'title': ?title,
+          'pinned': ?pinned,
+          'starred': ?starred,
+          'archived': ?archived,
+        },
+      });
+      await refreshConversations();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> submitAskQuestion(
+    int stepIndex,
+    List<Map<String, dynamic>> responses, {
+    bool cancelled = false,
+  }) async {
+    await respondToInteraction(
+      stepIndex: stepIndex,
+      interactionPayload: {
+        'askQuestion': {
+          'responses': responses,
+          'cancelled': cancelled,
+        },
+      },
+    );
   }
 
   Future<void> cancelActiveCascade() async {
@@ -777,8 +875,9 @@ class AgyController extends ChangeNotifier {
         final cmds = await rpc('GetSlashCommands');
         final rawCmds = cmds['commands'] as List<dynamic>? ?? const [];
         _slashCommands = rawCmds
-            .map((e) => e is Map ? (e['name']?.toString() ?? '') : e.toString())
-            .where((s) => s.isNotEmpty)
+            .whereType<Map<String, dynamic>>()
+            .map(SlashCommandItem.fromJson)
+            .where((c) => c.name.length > 1)
             .toList();
       } catch (_) {}
       notifyListeners();
@@ -1152,7 +1251,27 @@ class AgyController extends ChangeNotifier {
         _activeRunStatus = update['status'].toString();
       }
       if (update['fullyIdle'] is bool) {
+        final wasRunning = !_activeFullyIdle;
         _activeFullyIdle = update['fullyIdle'] == true;
+        if (wasRunning && _activeFullyIdle) {
+          unawaited(refreshConversations());
+        }
+      }
+      if (update['contextWindowUsage'] is Map<String, dynamic>) {
+        _activeContextUsage = ContextUsage.fromJson(
+          update['contextWindowUsage'] as Map<String, dynamic>,
+        );
+      }
+      if (update['executionStatus'] is Map<String, dynamic>) {
+        final es = update['executionStatus'] as Map<String, dynamic>;
+        final initText = es['initialization']?.toString() ?? '';
+        if (initText.isNotEmpty) {
+          _activeExecutionStatus = initText;
+        } else if (es['modelRequest'] != null) {
+          _activeExecutionStatus = 'Generating response…';
+        }
+      } else if (_activeFullyIdle) {
+        _activeExecutionStatus = '';
       }
 
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;

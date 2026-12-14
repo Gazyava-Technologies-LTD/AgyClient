@@ -409,6 +409,95 @@ void _collectUris(Object node, List<String> out) {
   }
 }
 
+class ModelModeOption {
+  const ModelModeOption({
+    required this.id,
+    required this.displayName,
+    this.description = '',
+    this.defaultModelId = '',
+  });
+
+  final String id;
+  final String displayName;
+  final String description;
+  final String defaultModelId;
+
+  factory ModelModeOption.fromJson(Map<String, dynamic> json) => ModelModeOption(
+        id: json['id']?.toString() ?? '',
+        displayName: json['displayName']?.toString() ?? json['id']?.toString() ?? '',
+        description: json['description']?.toString() ?? '',
+        defaultModelId: json['defaultModelId']?.toString() ?? '',
+      );
+}
+
+class SlashCommandItem {
+  const SlashCommandItem({
+    required this.name,
+    this.title = '',
+    this.description = '',
+  });
+
+  final String name;
+  final String title;
+  final String description;
+
+  factory SlashCommandItem.fromJson(Map<String, dynamic> json) {
+    final info = json['info'] as Map<String, dynamic>?;
+    final rawName = info?['name']?.toString() ??
+        json['name']?.toString() ??
+        json['title']?.toString() ??
+        '';
+    return SlashCommandItem(
+      name: rawName.startsWith('/') ? rawName : '/$rawName',
+      title: json['title']?.toString() ?? rawName,
+      description: json['description']?.toString() ?? info?['description']?.toString() ?? '',
+    );
+  }
+}
+
+class PendingAttachment {
+  const PendingAttachment({
+    required this.name,
+    required this.mimeType,
+    required this.base64Data,
+    this.filePath,
+  });
+
+  final String name;
+  final String mimeType;
+  final String base64Data;
+  final String? filePath;
+
+  bool get isImage => mimeType.startsWith('image/');
+
+  Map<String, dynamic> toMediaJson() => {
+        'mimeType': mimeType,
+        'data': base64Data,
+      };
+}
+
+class ContextUsage {
+  const ContextUsage({
+    this.estimatedTokensUsed = 0,
+    this.maxContextTokens = 0,
+    this.estimatedAfterCompaction = false,
+  });
+
+  final int estimatedTokensUsed;
+  final int maxContextTokens;
+  final bool estimatedAfterCompaction;
+
+  double get fraction => maxContextTokens > 0
+      ? (estimatedTokensUsed / maxContextTokens).clamp(0.0, 1.0)
+      : 0.0;
+
+  factory ContextUsage.fromJson(Map<String, dynamic> json) => ContextUsage(
+        estimatedTokensUsed: (json['estimatedTokensUsed'] as num?)?.toInt() ?? 0,
+        maxContextTokens: (json['maxContextTokens'] as num?)?.toInt() ?? 0,
+        estimatedAfterCompaction: json['estimatedAfterCompaction'] == true,
+      );
+}
+
 class ConversationSummary {
   const ConversationSummary({
     required this.cascadeId,
@@ -423,6 +512,9 @@ class ConversationSummary {
     this.waitingStepCount = 0,
     this.backgroundTaskCount = 0,
     this.hasRunningSubagents = false,
+    this.pinned = false,
+    this.starred = false,
+    this.archived = false,
   });
 
   final String cascadeId;
@@ -437,6 +529,9 @@ class ConversationSummary {
   final int waitingStepCount;
   final int backgroundTaskCount;
   final bool hasRunningSubagents;
+  final bool pinned;
+  final bool starred;
+  final bool archived;
 
   bool get isRunning =>
       status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
@@ -457,11 +552,16 @@ class ConversationSummary {
         }
       }
     }
+    final ann = json['annotations'] as Map<String, dynamic>?;
+    final annTitle = (ann?['title'] as String?)?.trim() ?? '';
     final summary = (json['summary'] as String?)?.trim() ?? '';
+    final effectiveTitle = annTitle.isNotEmpty
+        ? annTitle
+        : (summary.isNotEmpty ? summary : 'New Conversation');
     return ConversationSummary(
       cascadeId: id,
       trajectoryId: json['trajectoryId']?.toString() ?? id,
-      title: summary.isNotEmpty ? summary : 'New Conversation',
+      title: effectiveTitle,
       stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,
       status: json['status']?.toString() ?? '',
       lastModifiedTime: _parseTimestamp(json['lastModifiedTime']),
@@ -471,6 +571,9 @@ class ConversationSummary {
       waitingStepCount: (json['waitingSteps'] as List<dynamic>? ?? const []).length,
       backgroundTaskCount: (json['backgroundTaskCount'] as num?)?.toInt() ?? 0,
       hasRunningSubagents: json['hasRunningSubagents'] == true,
+      pinned: ann?['pinned'] == true,
+      starred: ann?['starred'] == true,
+      archived: ann?['archived'] == true,
     );
   }
 }
@@ -497,6 +600,11 @@ class ChatStep {
     required this.status,
     this.text = '',
     this.thinking = '',
+    this.thinkingDuration,
+    this.startedAt,
+    this.completedAt,
+    this.messageId = '',
+    this.modelLabel = '',
     this.title = '',
     this.subtitle = '',
     this.codeOrOutput = '',
@@ -505,6 +613,7 @@ class ChatStep {
     this.isArtifact = false,
     this.waitingForInteraction = false,
     this.requestedInteraction,
+    this.mediaBase64 = const [],
     this.raw = const {},
   });
 
@@ -514,6 +623,11 @@ class ChatStep {
   final String status;
   final String text;
   final String thinking;
+  final Duration? thinkingDuration;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
+  final String messageId;
+  final String modelLabel;
   final String title;
   final String subtitle;
   final String codeOrOutput;
@@ -522,6 +636,7 @@ class ChatStep {
   final bool isArtifact;
   final bool waitingForInteraction;
   final Map<String, dynamic>? requestedInteraction;
+  final List<PendingAttachment> mediaBase64;
   final Map<String, dynamic> raw;
 
   bool get isRunning =>
@@ -529,12 +644,48 @@ class ChatStep {
       status.contains('GENERATING') ||
       status.contains('PENDING');
 
+  /// Best available duration for thinking/step execution.
+  Duration? get effectiveThinkingDuration {
+    if (thinkingDuration != null) return thinkingDuration;
+    if (startedAt != null && completedAt != null) {
+      final diff = completedAt!.difference(startedAt!);
+      if (!diff.isNegative) return diff;
+    }
+    return null;
+  }
+
   factory ChatStep.fromJson(int index, Map<String, dynamic> json) {
     final rawType = json['type']?.toString() ?? '';
     final status = json['status']?.toString() ?? '';
     final reqInteraction = json['requestedInteraction'] as Map<String, dynamic>?;
     final waiting =
         status.contains('WAITING') || (reqInteraction != null && reqInteraction.isNotEmpty);
+
+    final meta = json['metadata'] as Map<String, dynamic>?;
+    final startedAt = _parseTimestamp(meta?['startedAt']) ??
+        _parseTimestamp(meta?['createdAt']);
+    final completedAt = _parseTimestamp(meta?['finishedGeneratingAt']) ??
+        _parseTimestamp(meta?['completedAt']);
+    final toolSummary = meta?['toolSummary']?.toString() ?? '';
+    final modelInfo = meta?['modelInfo'] as Map<String, dynamic>?;
+    final modelLabel = modelInfo?['displayName']?.toString() ??
+        modelInfo?['label']?.toString() ??
+        '';
+
+    List<PendingAttachment> parseMedia(Object? rawList) {
+      if (rawList is! List) return const [];
+      final out = <PendingAttachment>[];
+      for (final m in rawList) {
+        if (m is Map<String, dynamic>) {
+          final mime = m['mimeType']?.toString() ?? 'application/octet-stream';
+          final data = m['data']?.toString() ?? '';
+          if (data.isNotEmpty) {
+            out.add(PendingAttachment(name: 'attachment', mimeType: mime, base64Data: data));
+          }
+        }
+      }
+      return out;
+    }
 
     if (json['userInput'] is Map<String, dynamic>) {
       final ui = json['userInput'] as Map<String, dynamic>;
@@ -554,7 +705,10 @@ class ChatStep {
         rawType: rawType,
         status: status,
         text: text,
+        startedAt: startedAt,
+        completedAt: completedAt,
         title: 'You',
+        mediaBase64: parseMedia(ui['media']),
         raw: json,
       );
     }
@@ -565,6 +719,7 @@ class ChatStep {
           ? pr['modifiedResponse'] as String
           : (pr['response']?.toString() ?? '');
       final thinking = pr['thinking']?.toString() ?? pr['rawThinking']?.toString() ?? '';
+      final thinkDur = _parseProtoDuration(pr['thinkingDuration']);
       return ChatStep(
         index: index,
         kind: ChatStepKind.plannerResponse,
@@ -572,9 +727,15 @@ class ChatStep {
         status: status,
         text: resp,
         thinking: thinking,
+        thinkingDuration: thinkDur,
+        startedAt: startedAt,
+        completedAt: completedAt,
+        messageId: pr['messageId']?.toString() ?? '',
+        modelLabel: modelLabel,
         title: 'Assistant',
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
+        mediaBase64: parseMedia(pr['media']),
         raw: json,
       );
     }
@@ -590,6 +751,8 @@ class ChatStep {
         rawType: rawType,
         status: status,
         text: nu['notificationContent']?.toString() ?? '',
+        startedAt: startedAt,
+        completedAt: completedAt,
         title: 'Update',
         subtitle: uris.isNotEmpty ? uris.join(', ') : '',
         fileUri: uris.isNotEmpty ? uris.first : null,
@@ -619,10 +782,12 @@ class ChatStep {
         kind: ChatStepKind.runCommand,
         rawType: rawType,
         status: status,
-        title: 'Run Command',
+        title: toolSummary.isNotEmpty ? toolSummary : 'Run Command',
         subtitle: cwd,
         text: cmd,
         codeOrOutput: out,
+        startedAt: startedAt,
+        completedAt: completedAt,
         exitCode: (rc['exitCode'] as num?)?.toInt(),
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
@@ -646,6 +811,8 @@ class ChatStep {
         fileUri: uri,
         text: _shortFileName(uri),
         codeOrOutput: vf['content']?.toString() ?? '',
+        startedAt: startedAt,
+        completedAt: completedAt,
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
         raw: json,
@@ -671,13 +838,53 @@ class ChatStep {
         kind: ChatStepKind.codeAction,
         rawType: rawType,
         status: status,
-        title: ca['isArtifactFile'] == true ? 'Artifact Edit' : 'Edit File',
+        title: ca['isArtifactFile'] == true ? 'Artifact' : 'Edit File',
         subtitle: statStr,
         text: desc.isNotEmpty ? desc : _shortFileName(uri),
         fileUri: uri.isNotEmpty ? uri : null,
         isArtifact: ca['isArtifactFile'] == true,
+        startedAt: startedAt,
+        completedAt: completedAt,
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
+        raw: json,
+      );
+    }
+
+    if (json['writeToFile'] is Map<String, dynamic>) {
+      final wf = json['writeToFile'] as Map<String, dynamic>;
+      final uri = wf['targetFileUri']?.toString() ?? '';
+      return ChatStep(
+        index: index,
+        kind: ChatStepKind.codeAction,
+        rawType: rawType,
+        status: status,
+        title: wf['fileCreated'] == true ? 'Create File' : 'Write File',
+        text: _shortFileName(uri),
+        fileUri: uri.isNotEmpty ? uri : null,
+        startedAt: startedAt,
+        completedAt: completedAt,
+        waitingForInteraction: waiting,
+        requestedInteraction: reqInteraction,
+        raw: json,
+      );
+    }
+
+    if (json['listDirectory'] is Map<String, dynamic>) {
+      final ld = json['listDirectory'] as Map<String, dynamic>;
+      final uri = ld['directoryPathUri']?.toString() ?? '';
+      final count = (ld['results'] as List<dynamic>? ?? ld['children'] as List<dynamic>? ?? const [])
+          .length;
+      return ChatStep(
+        index: index,
+        kind: ChatStepKind.search,
+        rawType: rawType,
+        status: status,
+        title: 'List Directory',
+        text: _shortFileName(uri),
+        subtitle: '$count items',
+        startedAt: startedAt,
+        completedAt: completedAt,
         raw: json,
       );
     }
@@ -692,9 +899,11 @@ class ChatStep {
         kind: ChatStepKind.mcpTool,
         rawType: rawType,
         status: status,
-        title: 'MCP Tool',
+        title: toolSummary.isNotEmpty ? toolSummary : 'MCP Tool',
         text: tool,
         codeOrOutput: mt['resultString']?.toString() ?? '',
+        startedAt: startedAt,
+        completedAt: completedAt,
         waitingForInteraction: waiting,
         requestedInteraction: reqInteraction,
         raw: json,
@@ -711,6 +920,8 @@ class ChatStep {
         title: tb['taskName']?.toString() ?? 'Task',
         subtitle: tb['taskStatus']?.toString() ?? '',
         text: tb['taskSummary']?.toString() ?? '',
+        startedAt: startedAt,
+        completedAt: completedAt,
         raw: json,
       );
     }
@@ -728,6 +939,8 @@ class ChatStep {
         status: status,
         title: 'Error',
         text: msg,
+        startedAt: startedAt,
+        completedAt: completedAt,
         raw: json,
       );
     }
@@ -749,8 +962,10 @@ class ChatStep {
         kind: ChatStepKind.search,
         rawType: rawType,
         status: status,
-        title: _prettyStepType(rawType),
+        title: toolSummary.isNotEmpty ? toolSummary : _prettyStepType(rawType),
         text: query,
+        startedAt: startedAt,
+        completedAt: completedAt,
         raw: json,
       );
     }
@@ -760,7 +975,9 @@ class ChatStep {
       kind: ChatStepKind.other,
       rawType: rawType,
       status: status,
-      title: _prettyStepType(rawType),
+      title: toolSummary.isNotEmpty ? toolSummary : _prettyStepType(rawType),
+      startedAt: startedAt,
+      completedAt: completedAt,
       waitingForInteraction: waiting,
       requestedInteraction: reqInteraction,
       raw: json,
@@ -1072,6 +1289,38 @@ DateTime? _parseTimestamp(Object? value) {
     }
   }
   return null;
+}
+
+/// Parses ProtoJSON `google.protobuf.Duration` (e.g. `"2.415s"`, `"12s"`,
+/// or `{"seconds": "3", "nanos": 500000000}`).
+Duration? _parseProtoDuration(Object? value) {
+  if (value == null) return null;
+  if (value is String) {
+    final trimmed = value.trim();
+    if (trimmed.endsWith('s')) {
+      final secs = double.tryParse(trimmed.substring(0, trimmed.length - 1));
+      if (secs != null && secs >= 0) {
+        return Duration(milliseconds: (secs * 1000).round());
+      }
+    }
+  }
+  if (value is Map<String, dynamic>) {
+    final secs = int.tryParse(value['seconds']?.toString() ?? '0') ?? 0;
+    final nanos = (value['nanos'] as num?)?.toInt() ?? 0;
+    if (secs >= 0) {
+      return Duration(seconds: secs, microseconds: nanos ~/ 1000);
+    }
+  }
+  return null;
+}
+
+String formatThoughtDuration(Duration d) {
+  final totalSeconds = d.inSeconds;
+  if (d.inMilliseconds < 1000) return '<1s';
+  if (totalSeconds < 60) return '${totalSeconds}s';
+  final mins = totalSeconds ~/ 60;
+  final remSecs = totalSeconds % 60;
+  return remSecs == 0 ? '${mins}m' : '${mins}m ${remSecs}s';
 }
 
 String _shortFileName(String uri) {

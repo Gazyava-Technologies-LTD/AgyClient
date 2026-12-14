@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
@@ -11,8 +14,9 @@ import '../widgets/model_picker_popover.dart';
 import 'inspector_panel.dart';
 
 /// Antigravity 2.0 Chat surface in borderless Material 3 Expressive (`kequi`):
-/// centered hero composer for new conversations, airy floating pill composer
-/// when a conversation is active, and quick tonal triggers for the right inspector.
+/// - Centered hero composer for new drafts, floating pill composer in active chats
+/// - Attachments (`+` images/files), Planning/Fast mode toggle, grouped Model picker,
+///   `/` slash-command suggestions, context window usage badge, and live status indicator.
 class ChatPage extends StatefulWidget {
   const ChatPage({
     super.key,
@@ -38,9 +42,28 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+  final List<PendingAttachment> _attachments = [];
+  String _slashQuery = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _inputCtrl.addListener(_onInputChanged);
+  }
+
+  void _onInputChanged() {
+    final text = _inputCtrl.text;
+    final next = text.startsWith('/') && !text.contains(' ') && !text.contains('\n')
+        ? text.toLowerCase()
+        : '';
+    if (next != _slashQuery) {
+      setState(() => _slashQuery = next);
+    }
+  }
 
   @override
   void dispose() {
+    _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -48,9 +71,13 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _submit([String? overrideText]) async {
     final text = (overrideText ?? _inputCtrl.text).trim();
-    if (text.isEmpty) return;
+    final staged = List<PendingAttachment>.from(_attachments);
+    if (text.isEmpty && staged.isEmpty) return;
     if (overrideText == null) _inputCtrl.clear();
-    await widget.controller.sendMessage(text);
+    if (staged.isNotEmpty) {
+      setState(() => _attachments.clear());
+    }
+    await widget.controller.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
@@ -62,11 +89,67 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  Future<void> _pickAttachment() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Attach image or file',
+    );
+    if (files.isEmpty) return;
+    final added = <PendingAttachment>[];
+    for (final f in files) {
+      final path = f.path;
+      if (path == null || path.isEmpty) continue;
+      try {
+        final bytes = await File(path).readAsBytes();
+        if (bytes.length > 15 * 1024 * 1024) continue;
+        added.add(PendingAttachment(
+          name: p.basename(path),
+          mimeType: _guessMime(path),
+          base64Data: base64Encode(bytes),
+          filePath: path,
+        ));
+      } catch (_) {}
+    }
+    if (added.isNotEmpty && mounted) {
+      setState(() => _attachments.addAll(added));
+    }
+  }
+
+  String _guessMime(String path) {
+    final ext = p.extension(path).toLowerCase();
+    return switch (ext) {
+      '.png' => 'image/png',
+      '.jpg' || '.jpeg' => 'image/jpeg',
+      '.webp' => 'image/webp',
+      '.gif' => 'image/gif',
+      '.pdf' => 'application/pdf',
+      '.json' => 'application/json',
+      '.md' => 'text/markdown',
+      _ => 'text/plain',
+    };
+  }
+
   Future<void> _pickWorkspace() async {
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
     if (uri != null) {
       await widget.controller.openWorkspace(uri.toString());
     }
+  }
+
+  List<SlashCommandItem> _matchingSlashCommands(AgyController ctrl) {
+    if (_slashQuery.isEmpty) return const [];
+    final combined = <String, SlashCommandItem>{
+      for (final c in ctrl.slashCommands) c.name.toLowerCase(): c,
+      for (final w in ctrl.workflows)
+        '/${w.name.toLowerCase()}': SlashCommandItem(
+          name: '/${w.name}',
+          title: w.name,
+          description: w.description,
+        ),
+    };
+    return combined.values
+        .where((c) => c.name.toLowerCase().startsWith(_slashQuery))
+        .take(6)
+        .toList();
   }
 
   @override
@@ -99,7 +182,7 @@ class _ChatPageState extends State<ChatPage> {
                       child: Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 820),
-                          child: _buildComposerCard(context, ctrl, isHero: false),
+                          child: _buildComposerArea(context, ctrl, isHero: false),
                         ),
                       ),
                     ),
@@ -117,6 +200,7 @@ class _ChatPageState extends State<ChatPage> {
         .firstOrNull;
     final wsUri = ctrl.settings.activeWorkspaceUri;
     final wsName = wsUri != null ? p.basename(fileUriToPath(wsUri)) : 'Select workspace';
+    final ctxUsage = ctrl.activeContextUsage;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
@@ -170,21 +254,48 @@ class _ChatPageState extends State<ChatPage> {
                     ),
                   ),
                 ),
-                if (ctrl.activeIsRunning) ...[
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: scheme.primary,
+                if (ctxUsage != null && ctxUsage.maxContextTokens > 0) ...[
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message:
+                        'Context window: ${(ctxUsage.estimatedTokensUsed / 1000).toStringAsFixed(1)}k / ${(ctxUsage.maxContextTokens / 1000).toStringAsFixed(0)}k tokens',
+                    child: Material(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 13,
+                              height: 13,
+                              child: CircularProgressIndicator(
+                                value: ctxUsage.fraction,
+                                strokeWidth: 2.2,
+                                backgroundColor: scheme.surfaceContainerHighest,
+                                color: ctxUsage.fraction > 0.85
+                                    ? scheme.error
+                                    : scheme.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '${(ctxUsage.fraction * 100).round()}%',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ],
             ),
           ),
-          // Right tonal triggers for Antigravity 2.0 inspector tabs
           _topActionPill(
             context,
             icon: Icons.folder_copy_outlined,
@@ -301,7 +412,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ExpressiveIconBadge(
+              const ExpressiveIconBadge(
                 icon: Icons.auto_awesome_rounded,
                 size: 52,
                 iconSize: 26,
@@ -323,7 +434,7 @@ class _ChatPageState extends State<ChatPage> {
               const SizedBox(height: 8),
               Text(
                 ctrl.serverStatus.isRunning
-                    ? '${ctrl.models.length} models ready • ${ctrl.conversations.length} conversations'
+                    ? '${ModelFamilyGroup.fromModels(ctrl.models).length} model families ready • ${ctrl.conversations.length} conversations'
                     : 'Start language_server to connect your account, models, and tools.',
                 textAlign: TextAlign.center,
                 style: textTheme.bodyMedium?.copyWith(
@@ -338,7 +449,7 @@ class _ChatPageState extends State<ChatPage> {
                   label: const Text('Start language_server'),
                 )
               else ...[
-                _buildComposerCard(context, ctrl, isHero: true),
+                _buildComposerArea(context, ctrl, isHero: true),
                 const SizedBox(height: 18),
                 Wrap(
                   spacing: 8,
@@ -419,11 +530,49 @@ class _ChatPageState extends State<ChatPage> {
               },
               onApproveInteraction: () => _handleInteraction(ctrl, step, allow: true),
               onRejectInteraction: () => _handleInteraction(ctrl, step, allow: false),
+              onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
+                  ctrl.submitAskQuestion(step.index, responses, cancelled: cancelled),
+              onRevertHere: step.kind == ChatStepKind.userInput ||
+                      step.kind == ChatStepKind.plannerResponse
+                  ? () => _confirmRevert(context, ctrl, step.index)
+                  : null,
+              onFeedback: step.messageId.isNotEmpty
+                  ? (pos) => ctrl.sendFeedback(step.messageId, positive: pos)
+                  : null,
             ),
           ),
         );
       },
     );
+  }
+
+  Future<void> _confirmRevert(
+    BuildContext context,
+    AgyController ctrl,
+    int stepIndex,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Revert conversation?'),
+        content: const Text(
+          'This reverts the conversation back to this message.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Revert'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ctrl.revertToStep(stepIndex);
+    }
   }
 
   void _handleInteraction(AgyController ctrl, ChatStep step, {required bool allow}) {
@@ -441,6 +590,87 @@ class _ChatPageState extends State<ChatPage> {
     ctrl.respondToInteraction(stepIndex: step.index, interactionPayload: payload);
   }
 
+  Widget _buildComposerArea(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool isHero,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final slashMatches = _matchingSlashCommands(ctrl);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!isHero && ctrl.activeIsRunning)
+          Padding(
+            padding: const EdgeInsets.only(left: 14, bottom: 8),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  ctrl.activeExecutionStatus.isNotEmpty
+                      ? ctrl.activeExecutionStatus
+                      : 'Working…',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+          ),
+        if (slashMatches.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final cmd in slashMatches)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(Icons.bolt_rounded, size: 17, color: scheme.primary),
+                      title: Text(
+                        cmd.name,
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              fontFamily: 'Consolas',
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      subtitle: cmd.description.isNotEmpty
+                          ? Text(
+                              cmd.description,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : null,
+                      onTap: () {
+                        _inputCtrl.text = '${cmd.name} ';
+                        _inputCtrl.selection = TextSelection.collapsed(
+                          offset: _inputCtrl.text.length,
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ),
+        _buildComposerCard(context, ctrl, isHero: isHero),
+      ],
+    );
+  }
+
   Widget _buildComposerCard(
     BuildContext context,
     AgyController ctrl, {
@@ -448,16 +678,31 @@ class _ChatPageState extends State<ChatPage> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final selectedModel = ctrl.selectedModelOption;
+    final isPlanning = ctrl.plannerMode != 'fast';
 
     return Material(
       color: scheme.surfaceContainerLow,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(18, isHero ? 16 : 12, 12, 12),
+        padding: EdgeInsets.fromLTRB(16, isHero ? 16 : 12, 12, 12),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (_attachments.isNotEmpty) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (var i = 0; i < _attachments.length; i++)
+                    _attachmentChip(context, _attachments[i], () {
+                      setState(() => _attachments.removeAt(i));
+                    }),
+                ],
+              ),
+              const SizedBox(height: 10),
+            ],
             CallbackShortcuts(
               bindings: {
                 const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
@@ -469,7 +714,7 @@ class _ChatPageState extends State<ChatPage> {
                 enabled: ctrl.serverStatus.isRunning,
                 style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
                 decoration: InputDecoration(
-                  hintText: 'Ask anything, @mention files, or describe a task…',
+                  hintText: 'Ask anything, type / for commands, or attach files…',
                   hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -486,6 +731,58 @@ class _ChatPageState extends State<ChatPage> {
             const SizedBox(height: 12),
             Row(
               children: [
+                // Attach file / image button (`+` like Antigravity 2.0)
+                Tooltip(
+                  message: 'Attach image or file',
+                  child: Material(
+                    color: scheme.surfaceContainerHigh,
+                    shape: const CircleBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: ctrl.serverStatus.isRunning ? _pickAttachment : null,
+                      child: const Padding(
+                        padding: EdgeInsets.all(7),
+                        child: Icon(Icons.add_rounded, size: 17),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // Planning / Fast mode pill (Antigravity 2.0)
+                Tooltip(
+                  message: isPlanning
+                      ? 'Planning mode (agentic). Tap to switch to Fast.'
+                      : 'Fast mode. Tap to switch to Planning.',
+                  child: Material(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(999),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => ctrl.setPlannerMode(isPlanning ? 'fast' : 'planning'),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isPlanning ? Icons.layers_outlined : Icons.bolt_rounded,
+                              size: 15,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              isPlanning ? 'Planning' : 'Fast',
+                              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
                 ModelPickerButton(
                   models: ctrl.models,
                   selected: selectedModel,
@@ -516,6 +813,55 @@ class _ChatPageState extends State<ChatPage> {
                     child: const Icon(Icons.arrow_upward_rounded, size: 20),
                   ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _attachmentChip(
+    BuildContext context,
+    PendingAttachment att,
+    VoidCallback onRemove,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(6, 5, 8, 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (att.isImage)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(
+                  base64Decode(att.base64Data),
+                  width: 24,
+                  height: 24,
+                  fit: BoxFit.cover,
+                ),
+              )
+            else
+              Icon(Icons.attach_file_rounded, size: 16, color: scheme.primary),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 140),
+              child: Text(
+                att.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+            const SizedBox(width: 4),
+            InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onRemove,
+              child: Icon(Icons.close_rounded, size: 14, color: scheme.onSurfaceVariant),
             ),
           ],
         ),

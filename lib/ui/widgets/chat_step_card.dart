@@ -1,11 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 import 'markdown_view.dart';
 
-/// Borderless Material 3 Expressive step rendering where shape and surface tone
-/// define hierarchy instead of 1px outlines.
+/// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
+/// Antigravity 2.0 features: live `Thinking for Ns…` / `Thought for Ns` timer,
+/// message action bar (Copy, Feedback, Revert), inline media previews,
+/// tool execution durations, and interactive `AskQuestion` / approval cards.
 class ChatStepCard extends StatefulWidget {
   const ChatStepCard({
     super.key,
@@ -15,6 +21,9 @@ class ChatStepCard extends StatefulWidget {
     this.onOpenFile,
     this.onApproveInteraction,
     this.onRejectInteraction,
+    this.onSubmitAskQuestion,
+    this.onFeedback,
+    this.onRevertHere,
   });
 
   final ChatStep step;
@@ -23,6 +32,10 @@ class ChatStepCard extends StatefulWidget {
   final ValueChanged<String>? onOpenFile;
   final VoidCallback? onApproveInteraction;
   final VoidCallback? onRejectInteraction;
+  final void Function(List<Map<String, dynamic>> responses, {bool cancelled})?
+      onSubmitAskQuestion;
+  final ValueChanged<bool>? onFeedback;
+  final VoidCallback? onRevertHere;
 
   @override
   State<ChatStepCard> createState() => _ChatStepCardState();
@@ -31,6 +44,83 @@ class ChatStepCard extends StatefulWidget {
 class _ChatStepCardState extends State<ChatStepCard> {
   bool _thinkingExpanded = false;
   bool _detailsExpanded = false;
+  bool _hovered = false;
+  bool _copied = false;
+  bool? _feedbackGiven; // true = up, false = down
+  Timer? _liveTimer;
+  DateTime? _localStart;
+  Duration? _localCapturedDuration;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncLiveTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatStepCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncLiveTimer();
+  }
+
+  void _syncLiveTimer() {
+    final step = widget.step;
+    final activelyThinking =
+        step.kind == ChatStepKind.plannerResponse &&
+        step.isRunning &&
+        step.thinking.isNotEmpty &&
+        step.text.isEmpty;
+
+    if (activelyThinking) {
+      _localStart ??= step.startedAt ?? DateTime.now();
+      _liveTimer ??= Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      if (_liveTimer != null) {
+        _liveTimer?.cancel();
+        _liveTimer = null;
+        if (_localStart != null && _localCapturedDuration == null) {
+          final diff = DateTime.now().difference(_localStart!);
+          if (!diff.isNegative) _localCapturedDuration = diff;
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _liveTimer?.cancel();
+    super.dispose();
+  }
+
+  String _thinkingLabel(ChatStep step) {
+    final activelyThinking =
+        step.isRunning && step.thinking.isNotEmpty && step.text.isEmpty;
+    if (activelyThinking) {
+      final start = step.startedAt ?? _localStart;
+      if (start != null) {
+        final elapsed = DateTime.now().difference(start);
+        final secs = elapsed.inSeconds < 1 ? 1 : elapsed.inSeconds;
+        return 'Thinking for ${secs}s…';
+      }
+      return 'Thinking…';
+    }
+    final dur = step.effectiveThinkingDuration ?? _localCapturedDuration;
+    if (dur != null) {
+      return 'Thought for ${formatThoughtDuration(dur)}';
+    }
+    return 'Thought process';
+  }
+
+  Future<void> _copyText(String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,29 +137,78 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildUserBubble(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    return Align(
-      alignment: Alignment.centerRight,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
-        child: Material(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(24),
-            topRight: Radius.circular(8),
-            bottomLeft: Radius.circular(24),
-            bottomRight: Radius.circular(24),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-            child: SelectableText(
-              step.text,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurface,
-                    height: 1.5,
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (step.mediaBase64.isNotEmpty) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.end,
+              children: [
+                for (final att in step.mediaBase64)
+                  if (att.isImage) _buildImageThumb(context, att.base64Data),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
+          if (step.text.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Material(
+                  color: scheme.surfaceContainerHigh,
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(24),
+                    topRight: Radius.circular(8),
+                    bottomLeft: Radius.circular(24),
+                    bottomRight: Radius.circular(24),
                   ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                    child: SelectableText(
+                      step.text,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurface,
+                            height: 1.5,
+                          ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          AnimatedOpacity(
+            duration: const Duration(milliseconds: 140),
+            opacity: _hovered ? 1.0 : 0.0,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 4, right: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _miniAction(
+                    context,
+                    icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+                    tooltip: 'Copy message',
+                    onTap: () => _copyText(step.text),
+                  ),
+                  if (widget.onRevertHere != null) ...[
+                    const SizedBox(width: 2),
+                    _miniAction(
+                      context,
+                      icon: Icons.history_rounded,
+                      tooltip: 'Revert to here',
+                      onTap: widget.onRevertHere!,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -78,7 +217,13 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     final hasThinking = widget.showThinking && step.thinking.trim().isNotEmpty;
     final hasText = step.text.trim().isNotEmpty;
-    if (!hasThinking && !hasText && !step.waitingForInteraction) {
+    final activelyThinking =
+        step.isRunning && step.thinking.isNotEmpty && step.text.isEmpty;
+
+    if (!hasThinking &&
+        !hasText &&
+        step.mediaBase64.isEmpty &&
+        !step.waitingForInteraction) {
       return const SizedBox.shrink();
     }
 
@@ -105,22 +250,37 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        mainAxisSize: _thinkingExpanded ? MainAxisSize.max : MainAxisSize.min,
+                        mainAxisSize:
+                            _thinkingExpanded ? MainAxisSize.max : MainAxisSize.min,
                         children: [
-                          Icon(
-                            Icons.psychology_alt_rounded,
-                            size: 16,
-                            color: scheme.primary,
-                          ),
+                          if (activelyThinking)
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: scheme.primary,
+                              ),
+                            )
+                          else
+                            Icon(
+                              Icons.psychology_alt_rounded,
+                              size: 16,
+                              color: scheme.primary,
+                            ),
                           const SizedBox(width: 8),
                           Text(
-                            step.isRunning ? 'Thinking…' : 'Thought process',
+                            _thinkingLabel(step),
                             style: Theme.of(context).textTheme.labelMedium?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                   fontWeight: FontWeight.w600,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
                                 ),
                           ),
-                          if (_thinkingExpanded) const Spacer() else const SizedBox(width: 6),
+                          if (_thinkingExpanded)
+                            const Spacer()
+                          else
+                            const SizedBox(width: 6),
                           Icon(
                             _thinkingExpanded
                                 ? Icons.expand_less_rounded
@@ -146,9 +306,20 @@ class _ChatStepCardState extends State<ChatStepCard> {
               ),
             ),
           ),
-          if (hasText) const SizedBox(height: 12),
+          if (hasText || step.mediaBase64.isNotEmpty) const SizedBox(height: 12),
         ],
-        if (hasText)
+        if (step.mediaBase64.isNotEmpty) ...[
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final att in step.mediaBase64)
+                if (att.isImage) _buildImageThumb(context, att.base64Data, size: 180),
+            ],
+          ),
+          if (hasText) const SizedBox(height: 10),
+        ],
+        if (hasText) ...[
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: AgyMarkdownView(
@@ -156,9 +327,116 @@ class _ChatStepCardState extends State<ChatStepCard> {
               codeFontSize: widget.codeFontSize,
             ),
           ),
-        if (step.waitingForInteraction) _buildInteractionBar(context, step),
+          if (!step.isRunning) _buildAssistantActionBar(context, step),
+        ],
+        if (step.waitingForInteraction) _buildInteractionSection(context, step),
       ],
     );
+  }
+
+  Widget _buildAssistantActionBar(BuildContext context, ChatStep step) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
+          _miniAction(
+            context,
+            icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+            tooltip: 'Copy response',
+            onTap: () => _copyText(step.text),
+          ),
+          if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
+            const SizedBox(width: 2),
+            _miniAction(
+              context,
+              icon: _feedbackGiven == true
+                  ? Icons.thumb_up_rounded
+                  : Icons.thumb_up_outlined,
+              tooltip: 'Good response',
+              active: _feedbackGiven == true,
+              onTap: () {
+                setState(() => _feedbackGiven = true);
+                widget.onFeedback!(true);
+              },
+            ),
+            const SizedBox(width: 2),
+            _miniAction(
+              context,
+              icon: _feedbackGiven == false
+                  ? Icons.thumb_down_rounded
+                  : Icons.thumb_down_outlined,
+              tooltip: 'Bad response',
+              active: _feedbackGiven == false,
+              onTap: () {
+                setState(() => _feedbackGiven = false);
+                widget.onFeedback!(false);
+              },
+            ),
+          ],
+          if (widget.onRevertHere != null) ...[
+            const SizedBox(width: 2),
+            _miniAction(
+              context,
+              icon: Icons.history_rounded,
+              tooltip: 'Revert to this step',
+              onTap: widget.onRevertHere!,
+            ),
+          ],
+          if (step.modelLabel.isNotEmpty) ...[
+            const SizedBox(width: 10),
+            Text(
+              step.modelLabel,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                  ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _miniAction(
+    BuildContext context, {
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Icon(
+            icon,
+            size: 15,
+            color: active ? scheme.primary : scheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageThumb(BuildContext context, String b64, {double size = 120}) {
+    try {
+      final bytes = base64Decode(b64);
+      return ClipRRect(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        child: Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+        ),
+      );
+    } catch (_) {
+      return const SizedBox.shrink();
+    }
   }
 
   Widget _buildNotifyCard(BuildContext context, ChatStep step) {
@@ -172,7 +450,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
         children: [
           Row(
             children: [
-              ExpressiveIconBadge(
+              const ExpressiveIconBadge(
                 icon: Icons.campaign_rounded,
                 size: 28,
                 iconSize: 16,
@@ -202,7 +480,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
               onPressed: () => widget.onOpenFile!(step.fileUri!),
             ),
           ],
-          if (step.waitingForInteraction) _buildInteractionBar(context, step),
+          if (step.waitingForInteraction) _buildInteractionSection(context, step),
         ],
       ),
     );
@@ -216,7 +494,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
-          ExpressiveIconBadge(
+          const ExpressiveIconBadge(
             icon: Icons.checklist_rounded,
             size: 32,
             iconSize: 18,
@@ -270,6 +548,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
     final hasBody = step.codeOrOutput.trim().isNotEmpty ||
         (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty);
+    final stepDur = step.effectiveThinkingDuration;
 
     return Material(
       color: step.waitingForInteraction
@@ -323,6 +602,16 @@ class _ChatStepCardState extends State<ChatStepCard> {
                     ),
                   ] else
                     const Spacer(),
+                  if (stepDur != null && !step.isRunning) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      formatThoughtDuration(stepDur),
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
+                  ],
                   if (step.subtitle.isNotEmpty) ...[
                     const SizedBox(width: 8),
                     Container(
@@ -392,14 +681,25 @@ class _ChatStepCardState extends State<ChatStepCard> {
           if (step.waitingForInteraction)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-              child: _buildInteractionBar(context, step),
+              child: _buildInteractionSection(context, step),
             ),
         ],
       ),
     );
   }
 
-  Widget _buildInteractionBar(BuildContext context, ChatStep step) {
+  Widget _buildInteractionSection(BuildContext context, ChatStep step) {
+    final askSpec = step.requestedInteraction?['askQuestion'] as Map<String, dynamic>?;
+    if (askSpec != null && widget.onSubmitAskQuestion != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: _AskQuestionCard(
+          spec: askSpec,
+          onSubmit: widget.onSubmitAskQuestion!,
+        ),
+      );
+    }
+
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
@@ -424,6 +724,143 @@ class _ChatStepCardState extends State<ChatStepCard> {
           FilledButton(
             onPressed: widget.onApproveInteraction,
             child: const Text('Allow'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AskQuestionCard extends StatefulWidget {
+  const _AskQuestionCard({
+    required this.spec,
+    required this.onSubmit,
+  });
+
+  final Map<String, dynamic> spec;
+  final void Function(List<Map<String, dynamic>> responses, {bool cancelled}) onSubmit;
+
+  @override
+  State<_AskQuestionCard> createState() => _AskQuestionCardState();
+}
+
+class _AskQuestionCardState extends State<_AskQuestionCard> {
+  final Map<int, Set<String>> _selected = {};
+  final Map<int, TextEditingController> _writeIns = {};
+
+  List<Map<String, dynamic>> get _questions =>
+      (widget.spec['questions'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList();
+
+  @override
+  void dispose() {
+    for (final c in _writeIns.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void _submit({bool cancelled = false}) {
+    final qs = _questions;
+    final responses = <Map<String, dynamic>>[];
+    for (var i = 0; i < qs.length; i++) {
+      final q = qs[i];
+      final sel = (_selected[i] ?? const <String>{}).toList();
+      final custom = _writeIns[i]?.text.trim() ?? '';
+      responses.add({
+        'question': q['question']?.toString() ?? '',
+        'selectedOptionIds': sel,
+        if (custom.isNotEmpty) 'writeInResponse': custom,
+        'skipped': cancelled || (sel.isEmpty && custom.isEmpty),
+      });
+    }
+    widget.onSubmit(responses, cancelled: cancelled);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final qs = _questions;
+    return ExpressiveCard(
+      color: scheme.surfaceContainer,
+      corner: ExpressiveShape.large,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var qi = 0; qi < qs.length; qi++) ...[
+            if (qi > 0) const SizedBox(height: 14),
+            Text(
+              qs[qi]['question']?.toString() ?? '',
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final rawOpt in (qs[qi]['options'] as List<dynamic>? ?? const []))
+                  if (rawOpt is Map<String, dynamic>)
+                    () {
+                      final oid = rawOpt['id']?.toString() ??
+                          rawOpt['label']?.toString() ??
+                          rawOpt['text']?.toString() ??
+                          '';
+                      final label = rawOpt['label']?.toString() ??
+                          rawOpt['text']?.toString() ??
+                          oid;
+                      final multi = qs[qi]['isMultiSelect'] == true;
+                      final isSel = (_selected[qi] ?? const <String>{}).contains(oid);
+                      return FilterChip(
+                        selected: isSel,
+                        label: Text(label),
+                        onSelected: (v) {
+                          setState(() {
+                            final set = _selected.putIfAbsent(qi, () => <String>{});
+                            if (!multi) set.clear();
+                            if (v) {
+                              set.add(oid);
+                            } else {
+                              set.remove(oid);
+                            }
+                          });
+                        },
+                      );
+                    }(),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Material(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+              child: TextField(
+                controller: _writeIns.putIfAbsent(qi, () => TextEditingController()),
+                style: Theme.of(context).textTheme.bodySmall,
+                decoration: const InputDecoration(
+                  hintText: 'Other (optional)…',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => _submit(cancelled: true),
+                child: const Text('Skip'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () => _submit(),
+                child: const Text('Submit'),
+              ),
+            ],
           ),
         ],
       ),

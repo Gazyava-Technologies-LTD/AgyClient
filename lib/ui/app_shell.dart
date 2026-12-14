@@ -164,8 +164,12 @@ class _AgyAppShellState extends State<AgyAppShell> {
     for (final p in ctrl.projects) {
       assignedIds.addAll(p.conversationIds);
     }
+    final pinnedConvs = ctrl.conversations
+        .where((c) => c.pinned && !c.archived)
+        .where((c) => query.isEmpty || c.title.toLowerCase().contains(query))
+        .toList();
     final unassignedConvs = ctrl.conversations
-        .where((c) => !assignedIds.contains(c.cascadeId))
+        .where((c) => !c.pinned && !c.archived && !assignedIds.contains(c.cascadeId))
         .where((c) => query.isEmpty || c.title.toLowerCase().contains(query))
         .toList();
 
@@ -315,6 +319,34 @@ class _AgyAppShellState extends State<AgyAppShell> {
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             children: [
+              if (pinnedConvs.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                  child: Text(
+                    'Pinned',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+                for (final c in pinnedConvs)
+                  _SidebarConversationTile(
+                    item: c,
+                    selected:
+                        _section == _ShellSection.chat && c.cascadeId == ctrl.activeCascadeId,
+                    onTap: () {
+                      setState(() => _section = _ShellSection.chat);
+                      ctrl.selectConversation(c.cascadeId);
+                    },
+                    onTogglePin: () => ctrl.updateConversationAnnotations(
+                      c.cascadeId,
+                      pinned: !c.pinned,
+                    ),
+                    onRename: () => _promptRename(context, ctrl, c),
+                    onDelete: () => ctrl.deleteConversation(c.cascadeId),
+                  ),
+              ],
               if (ctrl.projects.isNotEmpty) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
@@ -349,6 +381,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
                       setState(() => _section = _ShellSection.chat);
                       ctrl.selectConversation(c.cascadeId);
                     },
+                    onTogglePin: () => ctrl.updateConversationAnnotations(
+                      c.cascadeId,
+                      pinned: !c.pinned,
+                    ),
+                    onRename: () => _promptRename(context, ctrl, c),
                     onDelete: () => ctrl.deleteConversation(c.cascadeId),
                   ),
               ],
@@ -544,6 +581,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 setState(() => _section = _ShellSection.chat);
                 ctrl.selectConversation(c.cascadeId);
               },
+              onTogglePin: () => ctrl.updateConversationAnnotations(
+                c.cascadeId,
+                pinned: !c.pinned,
+              ),
+              onRename: () => _promptRename(context, ctrl, c),
               onDelete: () => ctrl.deleteConversation(c.cascadeId),
             ),
           ),
@@ -601,6 +643,47 @@ class _AgyAppShellState extends State<AgyAppShell> {
     );
   }
 
+  Future<void> _promptRename(
+    BuildContext context,
+    AgyController ctrl,
+    ConversationSummary item,
+  ) async {
+    final textCtrl = TextEditingController(text: item.title);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename conversation'),
+        content: Material(
+          color: Theme.of(ctx).colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(14),
+          child: TextField(
+            controller: textCtrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'Title',
+              contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            ),
+            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(textCtrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    textCtrl.dispose();
+    if (result != null && result.isNotEmpty) {
+      await ctrl.updateConversationAnnotations(item.cascadeId, title: result);
+    }
+  }
+
   String _initials(AuthStatus auth) {
     final src = auth.userName.isNotEmpty
         ? auth.userName
@@ -614,12 +697,16 @@ class _SidebarConversationTile extends StatefulWidget {
     required this.item,
     required this.selected,
     required this.onTap,
+    required this.onTogglePin,
+    required this.onRename,
     required this.onDelete,
   });
 
   final ConversationSummary item;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback onTogglePin;
+  final VoidCallback onRename;
   final VoidCallback onDelete;
 
   @override
@@ -659,6 +746,13 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                  ] else if (widget.item.pinned) ...[
+                    Icon(
+                      Icons.push_pin_rounded,
+                      size: 13,
+                      color: scheme.primary,
+                    ),
+                    const SizedBox(width: 6),
                   ],
                   Expanded(
                     child: Text(
@@ -675,14 +769,28 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                     ),
                   ),
                   if (_hovered)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: widget.onDelete,
+                    PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      iconSize: 15,
+                      tooltip: 'More',
+                      onSelected: (v) {
+                        if (v == 'pin') widget.onTogglePin();
+                        if (v == 'rename') widget.onRename();
+                        if (v == 'delete') widget.onDelete();
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'pin',
+                          child: Text(widget.item.pinned ? 'Unpin' : 'Pin'),
+                        ),
+                        const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                        const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                      ],
                       child: Padding(
                         padding: const EdgeInsets.all(2),
                         child: Icon(
-                          Icons.close_rounded,
-                          size: 14,
+                          Icons.more_horiz_rounded,
+                          size: 15,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
