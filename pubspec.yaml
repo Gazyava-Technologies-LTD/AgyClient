@@ -1,0 +1,29 @@
+name: agy_client
+description: "AgyClient — native Rust + Flutter Material 3 Expressive (kequi) desktop client for Antigravity."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.13.0
+  kequi:
+    path: packages/kequi
+  dynamic_color: ^2.1.0
+  ffi: ^2.1.3
+  path: ^1.9.1
+  path_provider: ^2.1.5
+  file_picker: ^13.6.3
+  url_launcher: ^6.3.1
+  window_manager: ^0.6.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

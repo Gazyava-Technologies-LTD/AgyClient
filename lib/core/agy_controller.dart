@@ -1,0 +1,1214 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'agy_ffi.dart';
+import 'models.dart';
+
+class AgyController extends ChangeNotifier {
+  AgyController({AgyCoreBackend? backend})
+      : _backend = backend ?? AgyCoreFfi.loadOrMock();
+
+  final AgyCoreBackend _backend;
+
+  Timer? _pollTimer;
+  Timer? _followupTimer;
+  bool _disposed = false;
+  int _rpcSeq = 0;
+  final Map<String, Completer<Map<String, dynamic>>> _pendingRpcs = {};
+
+  // Server & settings
+  ServerStatus _serverStatus = const ServerStatus();
+  ClientSettings _settings = const ClientSettings();
+  String? _discoveredBinaryPath;
+  final List<String> _logs = [];
+
+  // Auth, profile & models
+  AuthStatus _authStatus = const AuthStatus();
+  String? _loginUrl;
+  bool _loginInProgress = false;
+  List<ModelOption> _models = const [];
+  Map<String, dynamic> _quotaRaw = const {};
+  Map<String, dynamic> _userSettingsRaw = const {};
+  Map<String, dynamic> _permissionSettingsRaw = const {};
+
+  // Conversations & active trajectory
+  List<ConversationSummary> _conversations = const [];
+  String? _activeCascadeId;
+  final Map<int, ChatStep> _activeSteps = {};
+  String _activeRunStatus = '';
+  bool _activeFullyIdle = true;
+  List<FileDiffItem> _activeDiffs = const [];
+  List<String> _slashCommands = const [];
+
+  // Workspaces, files & VCS
+  List<String> _trackedWorkspaces = const [];
+  String? _currentDirUri;
+  List<WorkspaceEntry> _dirEntries = const [];
+  String? _openedFileUri;
+  String _openedFileContent = '';
+  bool _openedFileDirty = false;
+  List<String> _searchResults = const [];
+  VcsState _vcsState = const VcsState();
+
+  // Terminals
+  final Map<String, TerminalSession> _terminals = {};
+  String? _activeTerminalId;
+
+  // MCP, Customizations & Plugins
+  List<McpServerItem> _mcpServers = const [];
+  List<CustomizationItem> _skills = const [];
+  List<CustomizationItem> _rules = const [];
+  List<CustomizationItem> _workflows = const [];
+  List<PluginItem> _plugins = const [];
+  List<Map<String, dynamic>> _triggers = const [];
+  List<Map<String, dynamic>> _sidecars = const [];
+
+  // UI feedback
+  String? _lastError;
+  bool _busy = false;
+
+  // Getters
+  bool get isNativeLoaded => _backend.isNativeLoaded;
+  String? get nativeLoadError => _backend.loadError;
+  ServerStatus get serverStatus => _serverStatus;
+  ClientSettings get settings => _settings;
+  String? get discoveredBinaryPath => _discoveredBinaryPath;
+  List<String> get logs => List.unmodifiable(_logs);
+  AuthStatus get authStatus => _authStatus;
+  String? get loginUrl => _loginUrl;
+  bool get loginInProgress => _loginInProgress;
+  List<ModelOption> get models => _models;
+  Map<String, dynamic> get quotaRaw => _quotaRaw;
+  Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
+  Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
+  List<ConversationSummary> get conversations => _conversations;
+  String? get activeCascadeId => _activeCascadeId;
+  List<ChatStep> get activeSteps {
+    final keys = _activeSteps.keys.toList()..sort();
+    return [for (final k in keys) _activeSteps[k]!];
+  }
+
+  String get activeRunStatus => _activeRunStatus;
+  bool get activeIsRunning =>
+      !_activeFullyIdle || _activeRunStatus.contains('RUNNING');
+  List<FileDiffItem> get activeDiffs => _activeDiffs;
+  List<String> get slashCommands => _slashCommands;
+  List<String> get trackedWorkspaces => _trackedWorkspaces;
+  String? get currentDirUri => _currentDirUri;
+  List<WorkspaceEntry> get dirEntries => _dirEntries;
+  String? get openedFileUri => _openedFileUri;
+  String get openedFileContent => _openedFileContent;
+  bool get openedFileDirty => _openedFileDirty;
+  List<String> get searchResults => _searchResults;
+  VcsState get vcsState => _vcsState;
+  List<TerminalSession> get terminals => _terminals.values.toList();
+  String? get activeTerminalId => _activeTerminalId;
+  TerminalSession? get activeTerminal =>
+      _activeTerminalId == null ? null : _terminals[_activeTerminalId];
+  List<McpServerItem> get mcpServers => _mcpServers;
+  List<CustomizationItem> get skills => _skills;
+  List<CustomizationItem> get rules => _rules;
+  List<CustomizationItem> get workflows => _workflows;
+  List<PluginItem> get plugins => _plugins;
+  List<Map<String, dynamic>> get triggers => _triggers;
+  List<Map<String, dynamic>> get sidecars => _sidecars;
+  String? get lastError => _lastError;
+  bool get busy => _busy;
+
+  ModelOption? get selectedModelOption {
+    if (_models.isEmpty) return null;
+    final sel = _settings.selectedModel;
+    if (sel != null && sel.isNotEmpty) {
+      for (final m in _models) {
+        if (m.id == sel || m.label == sel) return m;
+      }
+    }
+    for (final m in _models) {
+      if (m.isRecommended && !m.disabled) return m;
+    }
+    return _models.firstWhere((m) => !m.disabled, orElse: () => _models.first);
+  }
+
+  void clearError() {
+    _lastError = null;
+    notifyListeners();
+  }
+
+  Future<void> initialize({String? dataDir}) async {
+    try {
+      _settings = _backend.init(dataDir: dataDir);
+      _discoveredBinaryPath = _backend.discoverBinary();
+      _serverStatus = _backend.getServerStatus();
+      _logs
+        ..clear()
+        ..addAll(_backend.getServerLogs());
+    } catch (e) {
+      _lastError = e.toString();
+    }
+
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(
+      const Duration(milliseconds: 33),
+      (_) => _pollEvents(),
+    );
+    notifyListeners();
+
+    if (_backend.isNativeLoaded && _settings.autoStartServer && !_serverStatus.isRunning) {
+      startServer();
+    } else if (_serverStatus.isRunning) {
+      unawaited(_bootstrapAfterConnect());
+    }
+  }
+
+  void startServer({String? binaryPath}) {
+    _lastError = null;
+    try {
+      _backend.startServerAsync(
+        binaryPath: binaryPath ?? _settings.languageServerPath,
+      );
+      _serverStatus = _backend.getServerStatus();
+    } catch (e) {
+      _lastError = e.toString();
+    }
+    notifyListeners();
+  }
+
+  void stopServer() {
+    try {
+      _serverStatus = _backend.stopServer();
+      _clearPendingRpcs('Server stopped');
+    } catch (e) {
+      _lastError = e.toString();
+    }
+    notifyListeners();
+  }
+
+  void updateClientSettings(ClientSettings next) {
+    try {
+      _settings = _backend.saveClientSettings(next);
+      _discoveredBinaryPath = _backend.discoverBinary();
+    } catch (e) {
+      _lastError = e.toString();
+    }
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> rpc(
+    String method, [
+    Map<String, dynamic> body = const {},
+    String service = kLanguageServerService,
+    Duration timeout = const Duration(seconds: 60),
+  ]) {
+    final rid = 'req_${++_rpcSeq}';
+    final completer = Completer<Map<String, dynamic>>();
+    _pendingRpcs[rid] = completer;
+
+    try {
+      _backend.rpcAsync(rid, service, method, body);
+    } catch (e) {
+      _pendingRpcs.remove(rid);
+      completer.completeError(e);
+      return completer.future;
+    }
+
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () {
+        _pendingRpcs.remove(rid);
+        throw TimeoutException('RPC $method timed out');
+      },
+    );
+  }
+
+  void _pollEvents() {
+    final events = _backend.pollEvents();
+    if (events.isEmpty) return;
+
+    var shouldNotify = false;
+    for (final ev in events) {
+      switch (ev.type) {
+        case 'serverStatus':
+          final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
+          final prevRunning = _serverStatus.isRunning;
+          _serverStatus = ServerStatus.fromJson(rawStatus);
+          if (_serverStatus.lastError != null && _serverStatus.lastError!.isNotEmpty) {
+            _lastError = _serverStatus.lastError;
+          }
+          if (!prevRunning && _serverStatus.isRunning) {
+            unawaited(_bootstrapAfterConnect());
+          }
+          shouldNotify = true;
+
+        case 'rpcResult':
+          final rid = ev.raw['requestId']?.toString() ?? '';
+          final completer = _pendingRpcs.remove(rid);
+          if (completer != null && !completer.isCompleted) {
+            if (ev.raw['ok'] == true) {
+              final data = ev.raw['data'];
+              completer.complete(
+                data is Map<String, dynamic> ? data : <String, dynamic>{'value': data},
+              );
+            } else {
+              completer.completeError(
+                StateError(ev.raw['error']?.toString() ?? 'RPC failed'),
+              );
+            }
+          }
+
+        case 'streamMessage':
+          final streamId = ev.raw['streamId']?.toString() ?? '';
+          final payload = ev.raw['payload'];
+          if (payload is Map<String, dynamic>) {
+            _handleStreamMessage(streamId, payload);
+            shouldNotify = true;
+          }
+
+        case 'streamClosed':
+          final streamId = ev.raw['streamId']?.toString() ?? '';
+          final err = ev.raw['error']?.toString();
+          if (err != null && err.isNotEmpty && streamId == 'agent_state') {
+            _lastError = 'Stream $streamId closed: $err';
+            shouldNotify = true;
+          }
+
+        case 'openExternalUrl':
+          final url = ev.raw['url']?.toString() ?? '';
+          if (url.isNotEmpty) {
+            _loginUrl = url;
+            unawaited(_launchExternalUrl(url));
+            shouldNotify = true;
+          }
+
+        case 'logLine':
+          final line = ev.raw['line']?.toString() ?? '';
+          if (line.isNotEmpty) {
+            if (_logs.length >= 600) {
+              _logs.removeAt(0);
+            }
+            _logs.add(line);
+            shouldNotify = true;
+          }
+      }
+    }
+
+    if (shouldNotify) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _launchExternalUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _bootstrapAfterConnect() async {
+    _busy = true;
+    notifyListeners();
+    try {
+      await Future.wait([
+        refreshAuthAndProfile(),
+        refreshModels(),
+        refreshConversations(),
+        refreshWorkspaces(),
+        refreshMcpServers(),
+        refreshCustomizations(),
+        refreshPlugins(),
+        refreshTerminals(),
+        refreshTriggersAndSidecars(),
+        refreshServerSettings(),
+      ]);
+
+      // Start live subscriptions for MCP and plugins.
+      _backend.startStream('mcp_states', kLanguageServerService, 'SubscribeToMcpServerStates', {});
+      _backend.startStream('plugins', kLanguageServerService, 'SubscribeToPlugins', {});
+
+      // Follow-up refresh after cold-start background hydration in language_server.
+      _followupTimer?.cancel();
+      _followupTimer = Timer(const Duration(seconds: 3), () {
+        if (!_disposed && _serverStatus.isRunning) {
+          unawaited(refreshConversations());
+          unawaited(refreshMcpServers());
+          unawaited(refreshCustomizations());
+          unawaited(refreshPlugins());
+        }
+      });
+
+      // Open active workspace if available.
+      final ws = _settings.activeWorkspaceUri ??
+          (_trackedWorkspaces.isNotEmpty ? _trackedWorkspaces.first : null);
+      if (ws != null && ws.isNotEmpty) {
+        unawaited(openWorkspace(ws));
+      }
+
+      // Select latest conversation if none active yet.
+      if (_activeCascadeId == null && _conversations.isNotEmpty) {
+        unawaited(selectConversation(_conversations.first.cascadeId));
+      }
+    } catch (e) {
+      _lastError = e.toString();
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Auth, Profile & Quotas
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshAuthAndProfile() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final authResp = await rpc('GetAuthStatus');
+      String email = '';
+      String name = '';
+      String plan = '';
+      try {
+        final userResp = await rpc('GetUserStatus');
+        final us = userResp['userStatus'] as Map<String, dynamic>?;
+        email = us?['email']?.toString() ?? '';
+        name = us?['name']?.toString() ?? '';
+        plan = us?['planStatus']?['planInfo']?['planName']?.toString() ?? '';
+      } catch (_) {}
+      _authStatus = AuthStatus.fromAuthResult(
+        authResp,
+        userEmail: email,
+        userName: name,
+        planName: plan,
+      );
+      try {
+        _quotaRaw = await rpc('RetrieveUserQuotaSummary');
+      } catch (_) {}
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> startLogin() async {
+    if (!_serverStatus.isRunning) return;
+    _loginInProgress = true;
+    _lastError = null;
+    notifyListeners();
+    try {
+      unawaited(
+        rpc('Login', {'unified': true}).then((resp) {
+          _authStatus = AuthStatus.fromAuthResult(resp);
+          _loginInProgress = false;
+          unawaited(refreshAuthAndProfile());
+          unawaited(refreshModels());
+          notifyListeners();
+        }).catchError((Object e) {
+          _loginInProgress = false;
+          _lastError = e.toString();
+          notifyListeners();
+        }),
+      );
+
+      // Poll GetLoginSession briefly to capture the auth URL if emitted via RPC.
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (!_loginInProgress) break;
+        try {
+          final sess = await rpc('GetLoginSession');
+          final url = sess['authUrl']?.toString() ?? '';
+          if (url.isNotEmpty) {
+            _loginUrl = url;
+            notifyListeners();
+            break;
+          }
+        } catch (_) {}
+      }
+    } catch (e) {
+      _loginInProgress = false;
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> submitAuthCode(String code) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('SubmitLoginAuthCode', {'authCode': code.trim()});
+      await refreshAuthAndProfile();
+      await refreshModels();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> logout() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('AuthLogout');
+      _authStatus = const AuthStatus();
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Models
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshModels() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('GetCascadeModelConfigData');
+      final list = resp['clientModelConfigs'] as List<dynamic>? ?? const [];
+      _models = list
+          .whereType<Map<String, dynamic>>()
+          .map(ModelOption.fromJson)
+          .toList();
+      notifyListeners();
+    } catch (_) {
+      try {
+        final fallback = await rpc('GetCascadeModelConfigs');
+        final list = fallback['clientModelConfigs'] as List<dynamic>? ?? const [];
+        _models = list
+            .whereType<Map<String, dynamic>>()
+            .map(ModelOption.fromJson)
+            .toList();
+        notifyListeners();
+      } catch (_) {}
+    }
+  }
+
+  void selectModel(ModelOption option) {
+    updateClientSettings(_settings.copyWith(selectedModel: option.id));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Conversations & Live Cascade Streaming
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshConversations() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc(
+        'GetAllCascadeTrajectories',
+        {'excludeSubtrajectories': true},
+      );
+      final summaries = resp['trajectorySummaries'];
+      final parsed = <ConversationSummary>[];
+      if (summaries is Map<String, dynamic>) {
+        summaries.forEach((id, val) {
+          if (val is Map<String, dynamic>) {
+            parsed.add(ConversationSummary.fromMapEntry(id, val));
+          }
+        });
+      }
+      parsed.sort((a, b) {
+        final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
+        final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
+        return tb.compareTo(ta);
+      });
+      _conversations = parsed;
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> selectConversation(String cascadeId) async {
+    if (!_serverStatus.isRunning) return;
+    _activeCascadeId = cascadeId;
+    _activeSteps.clear();
+    _activeDiffs = const [];
+    _activeRunStatus = '';
+    _activeFullyIdle = true;
+    notifyListeners();
+
+    // Subscribe to live agent state stream.
+    _backend.startStream(
+      'agent_state',
+      kLanguageServerService,
+      'StreamAgentStateUpdates',
+      {
+        'conversationId': cascadeId,
+        'subscriberId': 'agy_client_flutter',
+      },
+    );
+
+    // Also fetch steps and file diffs explicitly for immediate hydration.
+    try {
+      final stepsResp = await rpc('GetCascadeTrajectorySteps', {
+        'cascadeId': cascadeId,
+      });
+      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic>) {
+          _activeSteps[i] = ChatStep.fromJson(i, item);
+        }
+      }
+    } catch (_) {}
+
+    await refreshActiveDiffs();
+    notifyListeners();
+  }
+
+  Future<String?> createNewConversation({String? workspaceUri}) async {
+    if (!_serverStatus.isRunning) return null;
+    try {
+      final ws = workspaceUri ?? _settings.activeWorkspaceUri;
+      final body = <String, dynamic>{
+        if (ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
+      };
+      final resp = await rpc('StartCascade', body);
+      final id = resp['cascadeId']?.toString();
+      if (id != null && id.isNotEmpty) {
+        await refreshConversations();
+        await selectConversation(id);
+      }
+      return id;
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<void> sendMessage(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || !_serverStatus.isRunning) return;
+
+    var cascadeId = _activeCascadeId;
+    cascadeId ??= await createNewConversation();
+    if (cascadeId == null) return;
+
+    final model = selectedModelOption;
+    final body = <String, dynamic>{
+      'cascadeId': cascadeId,
+      'items': [
+        {'text': trimmed},
+      ],
+      if (model != null)
+        'cascadeConfig': {
+          'plannerConfig': {
+            'requestedModel': model.toModelOrAliasJson(),
+          },
+        },
+    };
+
+    try {
+      _activeFullyIdle = false;
+      notifyListeners();
+      await rpc('SendUserCascadeMessage', body);
+      unawaited(refreshConversations());
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancelActiveCascade() async {
+    final id = _activeCascadeId;
+    if (id == null || !_serverStatus.isRunning) return;
+    try {
+      await rpc('CancelCascadeInvocation', {'cascadeId': id});
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteConversation(String cascadeId) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
+      if (_activeCascadeId == cascadeId) {
+        _backend.stopStream('agent_state');
+        _activeCascadeId = null;
+        _activeSteps.clear();
+        _activeDiffs = const [];
+      }
+      await refreshConversations();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> forkActiveConversation() async {
+    final id = _activeCascadeId;
+    if (id == null || !_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('ForkConversation', {'cascadeId': id});
+      final newId = resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
+      await refreshConversations();
+      if (newId != null && newId.isNotEmpty) {
+        await selectConversation(newId);
+      }
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<String?> exportActiveMarkdown() async {
+    final id = _activeCascadeId;
+    if (id == null || !_serverStatus.isRunning) return null;
+    try {
+      final resp = await rpc('ConvertTrajectoryToMarkdown', {'cascadeId': id});
+      return resp['markdown']?.toString();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<void> respondToInteraction({
+    required int stepIndex,
+    required Map<String, dynamic> interactionPayload,
+  }) async {
+    final id = _activeCascadeId;
+    if (id == null || !_serverStatus.isRunning) return;
+    try {
+      await rpc('HandleCascadeUserInteraction', {
+        'cascadeId': id,
+        'interaction': {
+          'trajectoryId': id,
+          'stepIndex': stepIndex,
+          ...interactionPayload,
+        },
+      });
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshActiveDiffs() async {
+    final id = _activeCascadeId;
+    if (id == null || !_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('GetTrajectoryFileDiffs', {'conversationId': id});
+      final raw = resp['diffs'] as List<dynamic>? ?? const [];
+      _activeDiffs = raw
+          .whereType<Map<String, dynamic>>()
+          .map(FileDiffItem.fromJson)
+          .where((d) => !d.isNoop)
+          .toList();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Workspaces, Files & VCS
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshWorkspaces() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('GetWorkspaceInfos');
+      final infos = resp['workspaceInfos'] as List<dynamic>? ?? const [];
+      final uris = <String>[];
+      for (final info in infos) {
+        if (info is Map<String, dynamic>) {
+          final uri = info['workspaceUri']?.toString() ?? '';
+          if (uri.isNotEmpty) uris.add(uri);
+        }
+      }
+      for (final r in _settings.recentWorkspaces) {
+        if (!uris.contains(r)) uris.add(r);
+      }
+      _trackedWorkspaces = uris;
+
+      try {
+        final cmds = await rpc('GetSlashCommands');
+        final rawCmds = cmds['commands'] as List<dynamic>? ?? const [];
+        _slashCommands = rawCmds
+            .map((e) => e is Map ? (e['name']?.toString() ?? '') : e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList();
+      } catch (_) {}
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> openWorkspace(String fsPathOrUri) async {
+    final uri = pathToFileUri(fsPathOrUri);
+    final recent = [
+      uri,
+      ..._settings.recentWorkspaces.where((w) => w != uri),
+    ].take(12).toList();
+    updateClientSettings(
+      _settings.copyWith(activeWorkspaceUri: uri, recentWorkspaces: recent),
+    );
+    if (!_trackedWorkspaces.contains(uri)) {
+      _trackedWorkspaces = [uri, ..._trackedWorkspaces];
+    }
+
+    if (_serverStatus.isRunning) {
+      unawaited(
+        rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((_) => <String, dynamic>{}),
+      );
+      await loadDirectory(uri);
+      _backend.startStream(
+        'vcs_state',
+        kLanguageServerService,
+        'WatchVersionControlState',
+        {'workspaceUri': uri},
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> loadDirectory(String dirUri) async {
+    if (!_serverStatus.isRunning) return;
+    _currentDirUri = dirUri;
+    try {
+      final resp = await rpc('ReadDir', {
+        'uri': dirUri,
+        'userInitiated': true,
+      });
+      final entries = (resp['entries'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(WorkspaceEntry.fromJson)
+          .toList()
+        ..sort((a, b) {
+          if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        });
+      _dirEntries = entries;
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> openFile(String fileUri) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('ReadFile', {
+        'uri': fileUri,
+        'userInitiated': true,
+      });
+      final rawContent = resp['content']?.toString() ?? '';
+      _openedFileUri = fileUri;
+      _openedFileContent = decodeBase64Utf8(rawContent);
+      _openedFileDirty = false;
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void updateOpenedFileContent(String next) {
+    _openedFileContent = next;
+    _openedFileDirty = true;
+    notifyListeners();
+  }
+
+  Future<void> saveOpenedFile() async {
+    final uri = _openedFileUri;
+    if (uri == null || !_serverStatus.isRunning) return;
+    try {
+      await rpc('WriteFile', {
+        'uri': uri,
+        'content': _openedFileContent,
+      });
+      _openedFileDirty = false;
+      notifyListeners();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> searchFilesInWorkspace(String query) async {
+    final ws = _settings.activeWorkspaceUri;
+    if (ws == null || query.trim().isEmpty || !_serverStatus.isRunning) {
+      _searchResults = const [];
+      notifyListeners();
+      return;
+    }
+    try {
+      final resp = await rpc('SearchFiles', {
+        'workspaceUri': ws,
+        'query': query.trim(),
+      });
+      final raw = (resp['files'] ?? resp['uris'] ?? resp['results']) as List<dynamic>? ?? const [];
+      _searchResults = raw
+          .map((e) => e is Map ? (e['uri'] ?? e['path'] ?? '').toString() : e.toString())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> gitStage(String path) async {
+    final ws = _settings.activeWorkspaceUri;
+    if (ws == null || !_serverStatus.isRunning) return;
+    await rpc('GitStage', {
+      'workspaceUri': ws,
+      'paths': [path],
+    });
+  }
+
+  Future<void> gitUnstage(String path) async {
+    final ws = _settings.activeWorkspaceUri;
+    if (ws == null || !_serverStatus.isRunning) return;
+    await rpc('GitUnstage', {
+      'workspaceUri': ws,
+      'paths': [path],
+    });
+  }
+
+  Future<void> gitCommit(String message) async {
+    final ws = _settings.activeWorkspaceUri;
+    if (ws == null || message.trim().isEmpty || !_serverStatus.isRunning) return;
+    await rpc('GitCommit', {
+      'workspaceUri': ws,
+      'message': message.trim(),
+    });
+  }
+
+  Future<String?> generateCommitMessage() async {
+    final ws = _settings.activeWorkspaceUri;
+    if (ws == null || !_serverStatus.isRunning) return null;
+    try {
+      final resp = await rpc('GenerateCommitMessage', {'workspaceUri': ws});
+      return resp['message']?.toString() ?? resp['commitMessage']?.toString();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Built-in Terminal (PTY via language_server)
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshTerminals() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('ListTerminals');
+      final list = resp['terminals'] as List<dynamic>? ?? const [];
+      for (final raw in list) {
+        if (raw is Map<String, dynamic>) {
+          final t = TerminalSession.fromJson(raw);
+          if (t.terminalId.isNotEmpty) {
+            _terminals.putIfAbsent(t.terminalId, () => t);
+          }
+        }
+      }
+      if (_activeTerminalId == null && _terminals.isNotEmpty) {
+        _activeTerminalId = _terminals.keys.first;
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> createTerminal() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('CreateTerminal', {
+        if (_settings.activeWorkspaceUri != null)
+          'workspaceUri': _settings.activeWorkspaceUri,
+        if (_activeCascadeId != null) 'conversationId': _activeCascadeId,
+      });
+      final info = resp['terminal'] as Map<String, dynamic>?;
+      if (info != null) {
+        final session = TerminalSession.fromJson(info);
+        if (session.terminalId.isNotEmpty) {
+          _terminals[session.terminalId] = session;
+          _activeTerminalId = session.terminalId;
+          _backend.startStream(
+            'term_${session.terminalId}',
+            kLanguageServerService,
+            'StreamTerminalOutput',
+            {'terminalId': session.terminalId},
+          );
+          notifyListeners();
+        }
+      }
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  void selectTerminal(String terminalId) {
+    _activeTerminalId = terminalId;
+    _backend.startStream(
+      'term_$terminalId',
+      kLanguageServerService,
+      'StreamTerminalOutput',
+      {'terminalId': terminalId},
+    );
+    notifyListeners();
+  }
+
+  Future<void> sendTerminalInput(String terminalId, String input) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('SendTerminalInput', {
+        'terminalId': terminalId,
+        'input': input,
+      });
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> closeTerminal(String terminalId) async {
+    if (!_serverStatus.isRunning) return;
+    _backend.stopStream('term_$terminalId');
+    try {
+      await rpc('CloseTerminal', {'terminalId': terminalId, 'force': true});
+    } catch (_) {}
+    _terminals.remove(terminalId);
+    if (_activeTerminalId == terminalId) {
+      _activeTerminalId = _terminals.isEmpty ? null : _terminals.keys.first;
+    }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // MCP, Skills, Rules, Workflows, Plugins, Triggers, Sidecars & Settings
+  // ---------------------------------------------------------------------------
+
+  Future<void> refreshMcpServers() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('GetMcpServerStates');
+      final states = resp['states'] as List<dynamic>? ?? const [];
+      _mcpServers = states
+          .whereType<Map<String, dynamic>>()
+          .map(McpServerItem.fromJson)
+          .toList();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> reloadMcpServers() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('RefreshMcpServers');
+      await refreshMcpServers();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> toggleMcpServer(String serverName, bool enable) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc('ToggleMcpServer', {
+        'serverName': serverName,
+        'enable': enable,
+      });
+      await refreshMcpServers();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshCustomizations() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final sResp = await rpc('GetAllSkills');
+      _skills = (sResp['skills'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((e) => CustomizationItem.fromWorkflowSpec('skill', e))
+          .toList();
+    } catch (_) {}
+    try {
+      final rResp = await rpc('GetAllRules');
+      _rules = (rResp['memories'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CustomizationItem.fromRule)
+          .toList();
+    } catch (_) {}
+    try {
+      final wResp = await rpc('GetAllWorkflows');
+      _workflows = (wResp['workflows'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((e) => CustomizationItem.fromWorkflowSpec('workflow', e))
+          .toList();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> refreshPlugins() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc('GetAllPlugins');
+      _plugins = (resp['plugins'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(PluginItem.fromJson)
+          .toList();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> refreshTriggersAndSidecars() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final tResp = await rpc('ListTriggers');
+      _triggers = (tResp['triggers'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList();
+    } catch (_) {}
+    try {
+      final sResp = await rpc('GetSidecars');
+      _sidecars = (sResp['sidecars'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .toList();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> refreshServerSettings() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      _userSettingsRaw = await rpc('GetUserSettings');
+    } catch (_) {}
+    try {
+      _permissionSettingsRaw = await rpc('GetPermissionSettings');
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stream Message Handlers
+  // ---------------------------------------------------------------------------
+
+  void _handleStreamMessage(String streamId, Map<String, dynamic> payload) {
+    if (streamId == 'agent_state') {
+      final update = payload['update'] as Map<String, dynamic>?;
+      if (update == null) return;
+      final cid = update['conversationId']?.toString();
+      if (cid != null && _activeCascadeId != null && cid != _activeCascadeId) {
+        return;
+      }
+      if (update['status'] != null) {
+        _activeRunStatus = update['status'].toString();
+      }
+      if (update['fullyIdle'] is bool) {
+        _activeFullyIdle = update['fullyIdle'] == true;
+      }
+
+      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      if (mainUpd != null) {
+        if (mainUpd['status'] != null) {
+          _activeRunStatus = mainUpd['status'].toString();
+        }
+        if (mainUpd['fullyIdle'] is bool) {
+          _activeFullyIdle = mainUpd['fullyIdle'] == true;
+        }
+        final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
+        if (stepsUpd != null) {
+          final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
+              .map((e) => (e as num).toInt())
+              .toList();
+          final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
+          for (var i = 0; i < steps.length; i++) {
+            final stepMap = steps[i];
+            if (stepMap is Map<String, dynamic>) {
+              final stepIdx = i < indices.length ? indices[i] : i;
+              _activeSteps[stepIdx] = ChatStep.fromJson(stepIdx, stepMap);
+            }
+          }
+        }
+      }
+
+      final diffsUpd = update['trajectoryFileDiffsUpdate'] as Map<String, dynamic>?;
+      if (diffsUpd != null && diffsUpd['diffs'] is List) {
+        _activeDiffs = (diffsUpd['diffs'] as List<dynamic>)
+            .whereType<Map<String, dynamic>>()
+            .map(FileDiffItem.fromJson)
+            .where((d) => !d.isNoop)
+            .toList();
+      }
+      return;
+    }
+
+    if (streamId == 'vcs_state') {
+      _vcsState = VcsState.fromJson(payload);
+      return;
+    }
+
+    if (streamId == 'mcp_states') {
+      final states = payload['states'] as List<dynamic>?;
+      if (states != null) {
+        _mcpServers = states
+            .whereType<Map<String, dynamic>>()
+            .map(McpServerItem.fromJson)
+            .toList();
+      }
+      return;
+    }
+
+    if (streamId == 'plugins') {
+      final list = payload['plugins'] as List<dynamic>?;
+      if (list != null) {
+        _plugins = list
+            .whereType<Map<String, dynamic>>()
+            .map(PluginItem.fromJson)
+            .toList();
+      }
+      return;
+    }
+
+    if (streamId.startsWith('term_')) {
+      final tid = streamId.substring(5);
+      final existing = _terminals[tid];
+      if (existing == null) return;
+      var next = existing;
+      if (payload['output'] is String) {
+        final decoded = decodeBase64Utf8(payload['output'] as String);
+        final combined = next.output + decoded;
+        next = next.copyWith(
+          output: combined.length > 100000
+              ? combined.substring(combined.length - 80000)
+              : combined,
+        );
+      }
+      if (payload['title'] is String && (payload['title'] as String).isNotEmpty) {
+        next = next.copyWith(title: payload['title'] as String);
+      }
+      if (payload['cwd'] is String && (payload['cwd'] as String).isNotEmpty) {
+        next = next.copyWith(cwd: payload['cwd'] as String);
+      }
+      if (payload['exitCode'] is num) {
+        next = next.copyWith(exitCode: (payload['exitCode'] as num).toInt());
+      }
+      _terminals[tid] = next;
+    }
+  }
+
+  void _clearPendingRpcs(String reason) {
+    for (final c in _pendingRpcs.values) {
+      if (!c.isCompleted) {
+        c.completeError(StateError(reason));
+      }
+    }
+    _pendingRpcs.clear();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _pollTimer?.cancel();
+    _followupTimer?.cancel();
+    _clearPendingRpcs('Controller disposed');
+    _backend.shutdown();
+    super.dispose();
+  }
+}

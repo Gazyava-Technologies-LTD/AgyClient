@@ -1,0 +1,299 @@
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use once_cell::sync::Lazy;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::oneshot;
+
+use crate::config::{
+    build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE,
+};
+use crate::connect::ConnectClient;
+use crate::error::{CoreError, CoreResult};
+
+const MAX_LOG_LINES: usize = 600;
+const STARTUP_TIMEOUT_SECS: u64 = 60;
+const READY_WAIT_TIMEOUT_SECS: u64 = 30;
+
+static PORT_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)listening on \w+ port at (\d+) for HTTP(S)?\b").expect("valid port regex")
+});
+
+static OPEN_URL_REGEX: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"ANTIGRAVITY_OPEN_URL:\s*(\S+)").expect("valid open url regex"));
+
+static OAUTH_URL_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"https://accounts\.google\.com/o/oauth2/auth\S+").expect("valid oauth url regex")
+});
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatus {
+    pub state: String, // "stopped" | "starting" | "running" | "error"
+    pub port: u16,
+    pub pid: Option<u32>,
+    pub binary_path: Option<String>,
+    pub base_url: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl Default for ServerStatus {
+    fn default() -> Self {
+        Self {
+            state: "stopped".to_string(),
+            port: 0,
+            pid: None,
+            binary_path: None,
+            base_url: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ServerEvent {
+    StatusChanged(ServerStatus),
+    OpenExternalUrl(String),
+    LogLine(String),
+}
+
+pub fn parse_listening_port(line: &str) -> Option<u16> {
+    let caps = PORT_REGEX.captures(line)?;
+    caps.get(1)?.as_str().parse::<u16>().ok()
+}
+
+pub fn extract_open_url(line: &str) -> Option<String> {
+    if let Some(caps) = OPEN_URL_REGEX.captures(line) {
+        let candidate = caps.get(1)?.as_str();
+        if candidate.starts_with("https://") || candidate.starts_with("http://") {
+            return Some(candidate.to_string());
+        }
+    }
+    if let Some(m) = OAUTH_URL_REGEX.find(line) {
+        return Some(m.as_str().to_string());
+    }
+    None
+}
+
+pub struct RunningServer {
+    pub child: Child,
+    pub pid: Option<u32>,
+    pub port: u16,
+    pub csrf_token: String,
+    pub binary_path: PathBuf,
+    pub client: ConnectClient,
+}
+
+impl RunningServer {
+    pub async fn terminate(&mut self) {
+        if let Some(pid) = self.pid {
+            #[cfg(target_os = "windows")]
+            {
+                let mut cmd = Command::new("taskkill");
+                cmd.args(["/pid", &pid.to_string(), "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = self.child.start_kill();
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
+    }
+}
+
+pub async fn spawn_language_server<F>(
+    binary_path: PathBuf,
+    app_data_dir: Option<String>,
+    logs: Arc<Mutex<VecDeque<String>>>,
+    on_event: Arc<F>,
+) -> CoreResult<RunningServer>
+where
+    F: Fn(ServerEvent) + Send + Sync + 'static,
+{
+    if !binary_path.is_file() {
+        return Err(CoreError::BinaryNotFound(
+            binary_path.to_string_lossy().to_string(),
+        ));
+    }
+
+    let csrf_token = uuid::Uuid::new_v4().to_string();
+    let data_dir_name = app_data_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_APP_DATA_DIR_NAME.to_string());
+    let args = build_ls_args(DEFAULT_IDE_VERSION, 0, &data_dir_name);
+
+    let mut cmd = Command::new(&binary_path);
+    cmd.args(&args)
+        .env("ANTIGRAVITY_SERVER_CSRF_TOKEN", &csrf_token)
+        .env("AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        CoreError::Transport(format!(
+            "failed to spawn {}: {e}",
+            binary_path.to_string_lossy()
+        ))
+    })?;
+
+    let pid = child.id();
+
+    // Desktop local mode: close stdin immediately so language_server does not block waiting for stdin metadata.
+    drop(child.stdin.take());
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| CoreError::Transport("failed to capture stdout".to_string()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| CoreError::Transport("failed to capture stderr".to_string()))?;
+
+    let (port_tx, port_rx) = oneshot::channel::<u16>();
+    let port_tx = Arc::new(Mutex::new(Some(port_tx)));
+
+    let spawn_reader = |reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+                        logs: Arc<Mutex<VecDeque<String>>>,
+                        port_tx: Arc<Mutex<Option<oneshot::Sender<u16>>>>,
+                        on_event: Arc<F>| {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(p) = parse_listening_port(&line) {
+                    if let Ok(mut guard) = port_tx.lock() {
+                        if let Some(tx) = guard.take() {
+                            let _ = tx.send(p);
+                        }
+                    }
+                }
+                if let Some(url) = extract_open_url(&line) {
+                    on_event(ServerEvent::OpenExternalUrl(url));
+                }
+                {
+                    if let Ok(mut buf) = logs.lock() {
+                        if buf.len() >= MAX_LOG_LINES {
+                            buf.pop_front();
+                        }
+                        buf.push_back(line.clone());
+                    }
+                }
+                on_event(ServerEvent::LogLine(line));
+            }
+        });
+    };
+
+    spawn_reader(
+        Box::new(stdout),
+        Arc::clone(&logs),
+        Arc::clone(&port_tx),
+        Arc::clone(&on_event),
+    );
+    spawn_reader(
+        Box::new(stderr),
+        Arc::clone(&logs),
+        Arc::clone(&port_tx),
+        Arc::clone(&on_event),
+    );
+
+    let port = match tokio::time::timeout(Duration::from_secs(STARTUP_TIMEOUT_SECS), port_rx).await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err(_)) => {
+            let status = child.try_wait().ok().flatten();
+            return Err(CoreError::ProcessExited(format!(
+                "exited before reporting port ({status:?})"
+            )));
+        }
+        Err(_) => {
+            let _ = child.start_kill();
+            return Err(CoreError::StartupTimeout(STARTUP_TIMEOUT_SECS));
+        }
+    };
+
+    let client = ConnectClient::new(port, csrf_token.clone())?;
+
+    // Wait until HTTPS listener actually accepts ConnectRPC calls (bridges the gap between
+    // port binding and SQLite/plugin startup migrations).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(READY_WAIT_TIMEOUT_SECS);
+    loop {
+        match client
+            .call_unary(LS_SERVICE, "GetStatus", &serde_json::json!({}))
+            .await
+        {
+            Ok(_) => break,
+            Err(CoreError::Rpc { .. }) => {
+                // Server responded over HTTPS/Connect even if status payload returned an RPC code.
+                break;
+            }
+            Err(_) => {
+                if let Ok(Some(exit)) = child.try_wait() {
+                    return Err(CoreError::ProcessExited(format!(
+                        "language_server exited during startup ({exit})"
+                    )));
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+
+    Ok(RunningServer {
+        child,
+        pid,
+        port,
+        csrf_token,
+        binary_path,
+        client,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ls_listening_port_lines() {
+        assert_eq!(
+            parse_listening_port("I1214 00:10:00 listening on tcp port at 54321 for HTTPS"),
+            Some(54321)
+        );
+        assert_eq!(
+            parse_listening_port("listening on random port at 49152 for HTTP"),
+            Some(49152)
+        );
+        assert_eq!(parse_listening_port("unrelated log line"), None);
+    }
+
+    #[test]
+    fn extracts_open_and_oauth_urls() {
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: https://example.com/auth?x=1"),
+            Some("https://example.com/auth?x=1".to_string())
+        );
+        assert_eq!(
+            extract_open_url("Visit https://accounts.google.com/o/oauth2/auth?client_id=abc"),
+            Some("https://accounts.google.com/o/oauth2/auth?client_id=abc".to_string())
+        );
+        assert_eq!(extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"), None);
+    }
+}

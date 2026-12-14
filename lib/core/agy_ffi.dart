@@ -1,0 +1,361 @@
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
+
+import 'models.dart';
+
+const String kLanguageServerService = 'exa.language_server_pb.LanguageServerService';
+const String kConversationService = 'jetski.product.v1.ConversationService';
+const String kCascadePluginsService = 'exa.cascade_plugins_pb.CascadePluginsService';
+
+abstract class AgyCoreBackend {
+  bool get isNativeLoaded;
+  String? get loadError;
+
+  ClientSettings init({String? dataDir});
+  String? discoverBinary();
+  void startServerAsync({String? binaryPath, String? appDataDir});
+  ServerStatus stopServer();
+  ServerStatus getServerStatus();
+  List<String> getServerLogs();
+  ClientSettings getClientSettings();
+  ClientSettings saveClientSettings(ClientSettings settings);
+  void rpcAsync(String requestId, String service, String method, Map<String, dynamic> body);
+  void startStream(String streamId, String service, String method, Map<String, dynamic> body);
+  void stopStream(String streamId);
+  List<CoreEvent> pollEvents();
+  void shutdown();
+}
+
+typedef _FreeStrNative = Void Function(Pointer<Utf8>);
+typedef _FreeStrDart = void Function(Pointer<Utf8>);
+
+typedef _NoArgNative = Pointer<Utf8> Function();
+typedef _NoArgDart = Pointer<Utf8> Function();
+
+typedef _Str1Native = Pointer<Utf8> Function(Pointer<Utf8>);
+typedef _Str1Dart = Pointer<Utf8> Function(Pointer<Utf8>);
+
+typedef _Str4Native = Pointer<Utf8> Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+);
+typedef _Str4Dart = Pointer<Utf8> Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+);
+
+class AgyCoreFfi implements AgyCoreBackend {
+  AgyCoreFfi._(this._lib) {
+    _freeStr = _lib.lookupFunction<_FreeStrNative, _FreeStrDart>('agy_core_free_string');
+    _init = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_init');
+    _discoverBinary = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_discover_binary');
+    _startServerAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_start_server_async');
+    _stopServer = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_stop_server');
+    _serverStatus = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_status');
+    _serverLogs = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_logs');
+    _getSettings = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_client_settings');
+    _saveSettings = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_save_client_settings');
+    _rpcAsync = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_rpc_async');
+    _streamStart = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_stream_start');
+    _streamStop = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_stream_stop');
+    _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
+    _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
+  }
+
+  final DynamicLibrary _lib;
+  late final _FreeStrDart _freeStr;
+  late final _Str1Dart _init;
+  late final _NoArgDart _discoverBinary;
+  late final _Str1Dart _startServerAsync;
+  late final _NoArgDart _stopServer;
+  late final _NoArgDart _serverStatus;
+  late final _NoArgDart _serverLogs;
+  late final _NoArgDart _getSettings;
+  late final _Str1Dart _saveSettings;
+  late final _Str4Dart _rpcAsync;
+  late final _Str4Dart _streamStart;
+  late final _Str1Dart _streamStop;
+  late final _NoArgDart _pollEvents;
+  late final _NoArgDart _shutdown;
+
+  @override
+  bool get isNativeLoaded => true;
+
+  @override
+  String? get loadError => null;
+
+  static AgyCoreBackend loadOrMock() {
+    final candidates = _libraryCandidates();
+    final errors = <String>[];
+    for (final candidate in candidates) {
+      if (!File(candidate).existsSync() && candidate.contains(Platform.pathSeparator)) {
+        continue;
+      }
+      try {
+        final lib = DynamicLibrary.open(candidate);
+        return AgyCoreFfi._(lib);
+      } catch (e) {
+        errors.add('$candidate: $e');
+      }
+    }
+    return MockAgyCoreBackend(
+      loadError: errors.isEmpty
+          ? 'agy_core native library not found'
+          : errors.join('\n'),
+    );
+  }
+
+  static List<String> _libraryCandidates() {
+    final fileName = switch (Platform.operatingSystem) {
+      'windows' => 'agy_core.dll',
+      'macos' => 'libagy_core.dylib',
+      _ => 'libagy_core.so',
+    };
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final cwd = Directory.current.path;
+    return [
+      p.join(exeDir, fileName),
+      p.join(exeDir, 'lib', fileName),
+      p.join(cwd, 'rust', 'target', 'release', fileName),
+      p.join(cwd, 'rust', 'target', 'debug', fileName),
+      fileName,
+    ];
+  }
+
+  dynamic _consume(Pointer<Utf8> ptr) {
+    try {
+      final raw = ptr.toDartString();
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      if (decoded['ok'] != true) {
+        throw StateError(decoded['error']?.toString() ?? 'Unknown native error');
+      }
+      return decoded['data'];
+    } finally {
+      _freeStr(ptr);
+    }
+  }
+
+  dynamic _call1(_Str1Dart fn, String arg) {
+    final p1 = arg.toNativeUtf8();
+    try {
+      return _consume(fn(p1));
+    } finally {
+      malloc.free(p1);
+    }
+  }
+
+  dynamic _call4(_Str4Dart fn, String a, String b, String c, String d) {
+    final pa = a.toNativeUtf8();
+    final pb = b.toNativeUtf8();
+    final pc = c.toNativeUtf8();
+    final pd = d.toNativeUtf8();
+    try {
+      return _consume(fn(pa, pb, pc, pd));
+    } finally {
+      malloc.free(pa);
+      malloc.free(pb);
+      malloc.free(pc);
+      malloc.free(pd);
+    }
+  }
+
+  @override
+  ClientSettings init({String? dataDir}) {
+    final data = _call1(_init, jsonEncode({'dataDir': dataDir}));
+    return ClientSettings.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  String? discoverBinary() {
+    final data = _consume(_discoverBinary());
+    return data is String && data.isNotEmpty ? data : null;
+  }
+
+  @override
+  void startServerAsync({String? binaryPath, String? appDataDir}) {
+    _call1(
+      _startServerAsync,
+      jsonEncode({
+        'binaryPath': ?binaryPath,
+        'appDataDir': ?appDataDir,
+      }),
+    );
+  }
+
+  @override
+  ServerStatus stopServer() {
+    final data = _consume(_stopServer());
+    return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  ServerStatus getServerStatus() {
+    final data = _consume(_serverStatus());
+    return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  List<String> getServerLogs() {
+    final data = _consume(_serverLogs());
+    return (data as List<dynamic>? ?? const []).map((e) => e.toString()).toList();
+  }
+
+  @override
+  ClientSettings getClientSettings() {
+    final data = _consume(_getSettings());
+    return ClientSettings.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  ClientSettings saveClientSettings(ClientSettings settings) {
+    final data = _call1(_saveSettings, jsonEncode(settings.toJson()));
+    return ClientSettings.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    _call4(_rpcAsync, requestId, service, method, jsonEncode(body));
+  }
+
+  @override
+  void startStream(
+    String streamId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    _call4(_streamStart, streamId, service, method, jsonEncode(body));
+  }
+
+  @override
+  void stopStream(String streamId) {
+    _call1(_streamStop, streamId);
+  }
+
+  @override
+  List<CoreEvent> pollEvents() {
+    final data = _consume(_pollEvents());
+    return (data as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(CoreEvent.fromJson)
+        .toList();
+  }
+
+  @override
+  void shutdown() {
+    _consume(_shutdown());
+  }
+}
+
+/// Offline mock backend used in widget tests or when `agy_core` DLL is absent.
+class MockAgyCoreBackend implements AgyCoreBackend {
+  MockAgyCoreBackend({this.loadError});
+
+  @override
+  bool get isNativeLoaded => false;
+
+  @override
+  final String? loadError;
+
+  ClientSettings _settings = const ClientSettings(autoStartServer: false);
+  ServerStatus _status = const ServerStatus(state: 'stopped');
+  final List<CoreEvent> _queue = [];
+
+  @override
+  ClientSettings init({String? dataDir}) => _settings;
+
+  @override
+  String? discoverBinary() => null;
+
+  @override
+  void startServerAsync({String? binaryPath, String? appDataDir}) {
+    _status = ServerStatus(
+      state: 'error',
+      lastError: loadError ?? 'Native agy_core library is not loaded',
+    );
+    _queue.add(CoreEvent(
+      type: 'serverStatus',
+      raw: {
+        'type': 'serverStatus',
+        'status': {
+          'state': _status.state,
+          'port': 0,
+          'lastError': _status.lastError,
+        },
+      },
+    ));
+  }
+
+  @override
+  ServerStatus stopServer() {
+    _status = const ServerStatus(state: 'stopped');
+    return _status;
+  }
+
+  @override
+  ServerStatus getServerStatus() => _status;
+
+  @override
+  List<String> getServerLogs() => const ['[Mock] agy_core native library not loaded'];
+
+  @override
+  ClientSettings getClientSettings() => _settings;
+
+  @override
+  ClientSettings saveClientSettings(ClientSettings settings) {
+    _settings = settings;
+    return _settings;
+  }
+
+  @override
+  void rpcAsync(
+    String requestId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    _queue.add(CoreEvent(
+      type: 'rpcResult',
+      raw: {
+        'type': 'rpcResult',
+        'requestId': requestId,
+        'ok': false,
+        'error': loadError ?? 'Native agy_core library not loaded',
+      },
+    ));
+  }
+
+  @override
+  void startStream(
+    String streamId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {}
+
+  @override
+  void stopStream(String streamId) {}
+
+  @override
+  List<CoreEvent> pollEvents() {
+    final copy = List<CoreEvent>.from(_queue);
+    _queue.clear();
+    return copy;
+  }
+
+  @override
+  void shutdown() {}
+}
