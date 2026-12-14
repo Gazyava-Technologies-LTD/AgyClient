@@ -130,7 +130,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                     ModelProviderGlyph(
                       familyName: sel.familyName,
                       provider: sel.provider,
-                      size: 15,
+                      size: 16,
                     ),
                     const SizedBox(width: 7),
                   ] else ...[
@@ -399,12 +399,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   child: Row(
                     children: [
                       SizedBox(
-                        width: 18,
+                        width: 20,
                         child: Center(
                           child: ModelProviderGlyph(
                             familyName: group.familyName,
                             provider: group.provider,
-                            size: 14.5,
+                            size: 16.5,
                           ),
                         ),
                       ),
@@ -743,20 +743,20 @@ class ModelProviderGlyph extends StatelessWidget {
 
     if (lower.contains('claude') || prov.contains('anthropic')) {
       return CustomPaint(
-        size: Size.square(size),
+        size: Size.square(size * 0.94),
         painter: _ClaudeStarburstPainter(),
       );
     }
     if (lower.contains('gemini') || prov.contains('google')) {
       return CustomPaint(
-        size: Size.square(size),
+        size: Size.square(size * 1.08),
         painter: _GeminiSparkPainter(),
       );
     }
     if (lower.contains('orchestrator')) {
       return Icon(
         Icons.hub_outlined,
-        size: size,
+        size: size * 0.96,
         color: Theme.of(context).colorScheme.onSurfaceVariant,
       );
     }
@@ -771,37 +771,56 @@ class ModelProviderGlyph extends StatelessWidget {
 class _GeminiSparkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final cx = size.width / 2;
-    final cy = size.height / 2;
-    final r = size.width * 0.49;
-    final inner = r * 0.24;
+    final w = size.width;
+    final h = size.height;
+    final cx = w / 2;
+    final cy = h / 2;
+    final r = w * 0.50;
+    // Official Google Gemini 4-point sparkle geometry (4 tangent quarter-arcs:
+    // cubic control offset = 0.5523 * r from tip, i.e. 0.4477 * r from center).
+    final c = r * 0.4477;
 
     final path = Path()
       ..moveTo(cx, cy - r)
-      ..cubicTo(cx, cy - inner, cx + inner, cy, cx + r, cy)
-      ..cubicTo(cx + inner, cy, cx, cy + inner, cx, cy + r)
-      ..cubicTo(cx, cy + inner, cx - inner, cy, cx - r, cy)
-      ..cubicTo(cx - inner, cy, cx, cy - inner, cx, cy - r)
+      ..cubicTo(cx, cy - c, cx + c, cy, cx + r, cy)
+      ..cubicTo(cx + c, cy, cx, cy + c, cx, cy + r)
+      ..cubicTo(cx, cy + c, cx - c, cy, cx - r, cy)
+      ..cubicTo(cx - c, cy, cx, cy - c, cx, cy - r)
       ..close();
 
-    // Google 4-color Gemini sparkle: Blue (right), Green (bottom),
-    // Yellow (left), Red (top) using a smooth sweep gradient around the center.
-    final paint = Paint()
-      ..shader = const SweepGradient(
-        center: Alignment.center,
-        startAngle: 0,
-        endAngle: math.pi * 2,
-        colors: [
-          Color(0xFF4285F4), // right: Blue
-          Color(0xFF34A853), // bottom: Green
-          Color(0xFFFBBC05), // left: Yellow
-          Color(0xFFEA4335), // top: Red
-          Color(0xFF4285F4), // wrap to Blue
-        ],
-        stops: [0.0, 0.25, 0.5, 0.75, 1.0],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
-      ..isAntiAlias = true;
-    canvas.drawPath(path, paint);
+    canvas.save();
+    canvas.clipPath(path);
+
+    // Official Google Gemini 4-color palette:
+    // Vibrant Google Blue core & right point, with smooth radial blooms for
+    // Red (top), Yellow (left), and Green (bottom).
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()
+        ..color = const Color(0xFF3186FF)
+        ..isAntiAlias = true,
+    );
+
+    void drawBloom(Offset center, double radius, Color color, double solidStop) {
+      final paint = Paint()
+        ..shader = RadialGradient(
+          colors: [color, color, color.withValues(alpha: 0.0)],
+          stops: [0.0, solidStop, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: radius))
+        ..isAntiAlias = true;
+      canvas.drawCircle(center, radius, paint);
+    }
+
+    // Bottom: Google Green
+    drawBloom(Offset(cx, h), r * 0.98, const Color(0xFF34A853), 0.30);
+    // Left: Google Yellow
+    drawBloom(Offset(0, cy), r * 1.04, const Color(0xFFFBBC04), 0.32);
+    // Top: Google Red
+    drawBloom(Offset(cx, 0), r * 0.98, const Color(0xFFEA4335), 0.30);
+    // Right & center-right: official Gemini Blue
+    drawBloom(Offset(w, cy), r * 1.12, const Color(0xFF4285F4), 0.34);
+
+    canvas.restore();
   }
 
   @override
@@ -813,20 +832,24 @@ class _ClaudeStarburstPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final r = size.width * 0.46;
+    const color = Color(0xFFD97757);
     final paint = Paint()
-      ..color = const Color(0xFFD97757)
-      ..strokeWidth = size.width * 0.11
+      ..color = color
+      ..strokeWidth = size.width * 0.105
       ..strokeCap = StrokeCap.round;
 
-    const rays = 10;
+    // 12 slightly varied rays + solid core matching official Claude sunburst weight
+    const rays = 12;
     for (var i = 0; i < rays; i++) {
-      final angle = (i * math.pi * 2) / rays;
+      final angle = (i * math.pi * 2) / rays - math.pi / 12;
+      final len = i.isEven ? r : r * 0.84;
       final end = Offset(
-        center.dx + math.cos(angle) * r,
-        center.dy + math.sin(angle) * r,
+        center.dx + math.cos(angle) * len,
+        center.dy + math.sin(angle) * len,
       );
       canvas.drawLine(center, end, paint);
     }
+    canvas.drawCircle(center, r * 0.28, Paint()..color = color);
   }
 
   @override
