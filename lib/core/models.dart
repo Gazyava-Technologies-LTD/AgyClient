@@ -498,11 +498,80 @@ class ContextUsage {
       );
 }
 
+class QuotaBucketInfo {
+  const QuotaBucketInfo({
+    required this.bucketId,
+    required this.window,
+    required this.displayName,
+    required this.remainingFraction,
+    this.resetTime,
+    this.description = '',
+  });
+
+  final String bucketId;
+  final String window; // "weekly" | "5h"
+  final String displayName;
+  final double remainingFraction;
+  final DateTime? resetTime;
+  final String description;
+
+  String get shortWindowLabel => switch (window.toLowerCase()) {
+        'weekly' => 'Weekly limit',
+        '5h' => '5h limit',
+        _ => displayName.isNotEmpty ? displayName : window,
+      };
+
+  String get resetRelativeLabel {
+    final rt = resetTime;
+    if (rt == null) return '';
+    final diff = rt.toUtc().difference(DateTime.now().toUtc());
+    if (diff.isNegative) return 'Resets soon';
+    final days = diff.inDays;
+    final hours = diff.inHours % 24;
+    final mins = diff.inMinutes % 60;
+    if (days > 0) return 'Resets in ${days}d ${hours}h';
+    if (hours > 0) return 'Resets in ${hours}h ${mins}m';
+    return 'Resets in ${mins}m';
+  }
+
+  factory QuotaBucketInfo.fromJson(Map<String, dynamic> json) => QuotaBucketInfo(
+        bucketId: json['bucketId']?.toString() ?? '',
+        window: json['window']?.toString() ?? '',
+        displayName: json['displayName']?.toString() ?? '',
+        remainingFraction: (json['remainingFraction'] as num?)?.toDouble() ?? 0.0,
+        resetTime: _parseTimestamp(json['resetTime']),
+        description: json['description']?.toString() ?? '',
+      );
+}
+
+class QuotaSummaryGroup {
+  const QuotaSummaryGroup({
+    required this.displayName,
+    required this.buckets,
+    this.description = '',
+  });
+
+  final String displayName;
+  final List<QuotaBucketInfo> buckets;
+  final String description;
+
+  factory QuotaSummaryGroup.fromJson(Map<String, dynamic> json) => QuotaSummaryGroup(
+        displayName: json['displayName']?.toString() ?? 'Models',
+        description: json['description']?.toString() ?? '',
+        buckets: (json['buckets'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(QuotaBucketInfo.fromJson)
+            .toList(),
+      );
+}
+
 class ConversationSummary {
   const ConversationSummary({
     required this.cascadeId,
     required this.trajectoryId,
     required this.title,
+    this.snippet = '',
+    this.workspaceName = '',
     this.stepCount = 0,
     this.status = '',
     this.lastModifiedTime,
@@ -520,6 +589,8 @@ class ConversationSummary {
   final String cascadeId;
   final String trajectoryId;
   final String title;
+  final String snippet;
+  final String workspaceName;
   final int stepCount;
   final String status;
   final DateTime? lastModifiedTime;
@@ -538,6 +609,22 @@ class ConversationSummary {
 
   bool get isWaitingForUser =>
       status.contains('WAITING') || waitingStepCount > 0;
+
+  factory ConversationSummary.fromSearchResult(Map<String, dynamic> json) {
+    final id = json['cascadeId']?.toString() ?? '';
+    final rawTitle = (json['title'] as String?)?.trim() ?? '';
+    final snippet = (json['snippet'] as String?)?.trim() ?? '';
+    return ConversationSummary(
+      cascadeId: id,
+      trajectoryId: id,
+      title: rawTitle.isNotEmpty
+          ? rawTitle
+          : (snippet.isNotEmpty ? snippet : 'Conversation'),
+      snippet: snippet,
+      workspaceName: (json['workspaceName'] as String?)?.trim() ?? '',
+      lastModifiedTime: _parseTimestamp(json['lastModifiedTime']),
+    );
+  }
 
   factory ConversationSummary.fromMapEntry(String id, Map<String, dynamic> json) {
     final workspaces = <String>[];
@@ -558,10 +645,12 @@ class ConversationSummary {
     final effectiveTitle = annTitle.isNotEmpty
         ? annTitle
         : (summary.isNotEmpty ? summary : 'New Conversation');
+    final wsName = workspaces.isNotEmpty ? _shortFileName(workspaces.first) : '';
     return ConversationSummary(
       cascadeId: id,
       trajectoryId: json['trajectoryId']?.toString() ?? id,
       title: effectiveTitle,
+      workspaceName: wsName,
       stepCount: (json['stepCount'] as num?)?.toInt() ?? 0,
       status: json['status']?.toString() ?? '',
       lastModifiedTime: _parseTimestamp(json['lastModifiedTime']),

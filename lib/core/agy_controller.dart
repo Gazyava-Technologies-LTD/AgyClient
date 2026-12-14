@@ -32,6 +32,7 @@ class AgyController extends ChangeNotifier {
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
   Map<String, dynamic> _quotaRaw = const {};
+  List<QuotaSummaryGroup> _quotaGroups = const [];
   Map<String, dynamic> _userSettingsRaw = const {};
   Map<String, dynamic> _permissionSettingsRaw = const {};
 
@@ -88,6 +89,7 @@ class AgyController extends ChangeNotifier {
   List<ModelModeOption> get modelModes => _modelModes;
   String get plannerMode => _plannerMode;
   Map<String, dynamic> get quotaRaw => _quotaRaw;
+  List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
   Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
   List<ProjectItem> get projects => _projects;
@@ -387,6 +389,12 @@ class AgyController extends ChangeNotifier {
       );
       try {
         _quotaRaw = await rpc('RetrieveUserQuotaSummary');
+        final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
+        final rawGroups = inner['groups'] as List<dynamic>? ?? const [];
+        _quotaGroups = rawGroups
+            .whereType<Map<String, dynamic>>()
+            .map(QuotaSummaryGroup.fromJson)
+            .toList();
       } catch (_) {}
       notifyListeners();
     } catch (_) {}
@@ -519,7 +527,44 @@ class AgyController extends ChangeNotifier {
         });
       }
 
-      // Also load projects from Antigravity 2.0 Hub so conversations grouped by project appear.
+      // Load full conversation index (all historical on-disk conversations + workspaceName).
+      try {
+        final searchResp = await rpc('SearchConversations', {
+          'query': '',
+          'limit': 200,
+        });
+        final results = searchResp['results'] as List<dynamic>? ?? const [];
+        for (final r in results.whereType<Map<String, dynamic>>()) {
+          final item = ConversationSummary.fromSearchResult(r);
+          if (item.cascadeId.isEmpty) continue;
+          final existing = byId[item.cascadeId];
+          if (existing == null) {
+            byId[item.cascadeId] = item;
+          } else if (existing.workspaceName.isEmpty && item.workspaceName.isNotEmpty) {
+            byId[item.cascadeId] = ConversationSummary(
+              cascadeId: existing.cascadeId,
+              trajectoryId: existing.trajectoryId,
+              title: existing.title != 'New Conversation' ? existing.title : item.title,
+              snippet: item.snippet,
+              workspaceName: item.workspaceName,
+              stepCount: existing.stepCount,
+              status: existing.status,
+              lastModifiedTime: existing.lastModifiedTime ?? item.lastModifiedTime,
+              createdTime: existing.createdTime,
+              workspaceUris: existing.workspaceUris,
+              notFullyIdle: existing.notFullyIdle,
+              waitingStepCount: existing.waitingStepCount,
+              backgroundTaskCount: existing.backgroundTaskCount,
+              hasRunningSubagents: existing.hasRunningSubagents,
+              pinned: existing.pinned,
+              starred: existing.starred,
+              archived: existing.archived,
+            );
+          }
+        }
+      } catch (_) {}
+
+      // Also load projects from Antigravity 2.0 Hub and link conversations by workspaceName.
       try {
         final listResp = await rpc('ListProjects');
         final ids = (listResp['projectIds'] as List<dynamic>? ?? const [])
@@ -529,33 +574,52 @@ class AgyController extends ChangeNotifier {
         if (ids.isNotEmpty) {
           final readResp = await rpc('ReadProjects', {'ids': ids});
           final rawProjects = readResp['projects'] as List<dynamic>? ?? const [];
-          final parsedProjects = rawProjects
-              .whereType<Map<String, dynamic>>()
-              .map(ProjectItem.fromJson)
-              .where((p) => !p.archived)
-              .toList()
-            ..sort((a, b) {
-              final ta = a.updatedAt ?? DateTime(1970);
-              final tb = b.updatedAt ?? DateTime(1970);
+          final parsedProjects = <ProjectItem>[];
+          for (final raw in rawProjects.whereType<Map<String, dynamic>>()) {
+            final proj = ProjectItem.fromJson(raw);
+            if (proj.archived) continue;
+            final matchedIds = <String>[...proj.conversationIds];
+            final projKeys = <String>{
+              proj.name.toLowerCase(),
+              for (final u in proj.workspaceUris)
+                Uri.decodeFull(u)
+                    .replaceAll('\\', '/')
+                    .split('/')
+                    .where((s) => s.isNotEmpty)
+                    .last
+                    .toLowerCase(),
+            };
+            for (final conv in byId.values) {
+              final wn = conv.workspaceName.toLowerCase();
+              if (wn.isNotEmpty &&
+                  projKeys.contains(wn) &&
+                  !matchedIds.contains(conv.cascadeId)) {
+                matchedIds.add(conv.cascadeId);
+              }
+            }
+            // Sort conversations within each project by recency.
+            matchedIds.sort((a, b) {
+              final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
+              final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
               return tb.compareTo(ta);
             });
-          _projects = parsedProjects;
-
-          // Ensure conversations listed inside projects exist in the summary map.
-          for (final proj in parsedProjects) {
-            for (final cid in proj.conversationIds) {
-              byId.putIfAbsent(
-                cid,
-                () => ConversationSummary(
-                  cascadeId: cid,
-                  trajectoryId: cid,
-                  title: 'Conversation ${cid.substring(0, cid.length > 8 ? 8 : cid.length)}',
-                  workspaceUris: proj.workspaceUris,
-                  lastModifiedTime: proj.updatedAt,
-                ),
-              );
-            }
+            parsedProjects.add(ProjectItem(
+              id: proj.id,
+              name: proj.name,
+              conversationIds: matchedIds,
+              workspaceUris: proj.workspaceUris,
+              archived: proj.archived,
+              updatedAt: matchedIds.isNotEmpty
+                  ? (byId[matchedIds.first]?.lastModifiedTime ?? proj.updatedAt)
+                  : proj.updatedAt,
+            ));
           }
+          parsedProjects.sort((a, b) {
+            final ta = a.updatedAt ?? DateTime(1970);
+            final tb = b.updatedAt ?? DateTime(1970);
+            return tb.compareTo(ta);
+          });
+          _projects = parsedProjects;
         }
       } catch (_) {}
 
@@ -595,12 +659,21 @@ class AgyController extends ChangeNotifier {
       },
     );
 
-    // Also fetch steps and file diffs explicitly for immediate hydration.
+    // Hydrate historical conversation via LoadTrajectory if not yet in LS memory.
     try {
-      final stepsResp = await rpc('GetCascadeTrajectorySteps', {
+      var stepsResp = await rpc('GetCascadeTrajectorySteps', {
         'cascadeId': cascadeId,
       });
-      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      var rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      if (rawSteps.isEmpty) {
+        try {
+          await rpc('LoadTrajectory', {'cascadeId': cascadeId});
+          stepsResp = await rpc('GetCascadeTrajectorySteps', {
+            'cascadeId': cascadeId,
+          });
+          rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+        } catch (_) {}
+      }
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
         if (item is Map<String, dynamic>) {

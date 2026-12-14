@@ -786,6 +786,8 @@ class _ChatPageState extends State<ChatPage> {
                 ModelPickerButton(
                   models: ctrl.models,
                   selected: selectedModel,
+                  quotaGroups: ctrl.quotaGroups,
+                  planName: ctrl.authStatus.planName,
                   onSelected: ctrl.selectModel,
                 ),
                 const Spacer(),

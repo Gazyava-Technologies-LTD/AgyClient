@@ -32,7 +32,8 @@ class _AgyAppShellState extends State<AgyAppShell> {
   bool _inspectorOpen = false;
   InspectorTab _inspectorTab = InspectorTab.files;
   String _searchQuery = '';
-  final Set<String> _collapsedProjects = {};
+  final Set<String> _expandedProjects = {};
+  bool _initializedProjectExpansion = false;
 
   @override
   void dispose() {
@@ -512,7 +513,17 @@ class _AgyAppShellState extends State<AgyAppShell> {
       return const [];
     }
 
-    final collapsed = _collapsedProjects.contains(proj.id);
+    if (!_initializedProjectExpansion && ctrl.projects.isNotEmpty) {
+      _initializedProjectExpansion = true;
+      for (final p in ctrl.projects.take(3)) {
+        if (p.conversationIds.isNotEmpty) {
+          _expandedProjects.add(p.id);
+        }
+      }
+    }
+
+    final expanded =
+        query.isNotEmpty || _expandedProjects.contains(proj.id);
 
     return [
       Material(
@@ -522,10 +533,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
         child: InkWell(
           onTap: () {
             setState(() {
-              if (collapsed) {
-                _collapsedProjects.remove(proj.id);
+              if (_expandedProjects.contains(proj.id)) {
+                _expandedProjects.remove(proj.id);
               } else {
-                _collapsedProjects.add(proj.id);
+                _expandedProjects.add(proj.id);
               }
             });
             if (proj.workspaceUris.isNotEmpty) {
@@ -537,14 +548,18 @@ class _AgyAppShellState extends State<AgyAppShell> {
             child: Row(
               children: [
                 Icon(
-                  collapsed
-                      ? Icons.chevron_right_rounded
-                      : Icons.keyboard_arrow_down_rounded,
+                  expanded
+                      ? Icons.keyboard_arrow_down_rounded
+                      : Icons.chevron_right_rounded,
                   size: 16,
                   color: scheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 6),
-                Icon(Icons.folder_outlined, size: 15, color: scheme.primary),
+                Icon(
+                  expanded ? Icons.folder_open_rounded : Icons.folder_outlined,
+                  size: 15,
+                  color: matchingConvs.isNotEmpty ? scheme.tertiary : scheme.onSurfaceVariant,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -557,20 +572,63 @@ class _AgyAppShellState extends State<AgyAppShell> {
                   ),
                 ),
                 if (matchingConvs.isNotEmpty)
-                  Text(
-                    '${matchingConvs.length}',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${matchingConvs.length}',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
                   ),
               ],
             ),
           ),
         ),
       ),
-      if (!collapsed)
-        for (final c in matchingConvs.take(12))
+      if (expanded && matchingConvs.isEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(34, 2, 10, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'No conversations',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  setState(() => _section = _ShellSection.chat);
+                  if (proj.workspaceUris.isNotEmpty) {
+                    ctrl.openWorkspace(proj.workspaceUris.first);
+                  }
+                  ctrl.startNewDraft();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    '+ New',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      if (expanded)
+        for (final c in matchingConvs.take(15))
           Padding(
             padding: const EdgeInsets.only(left: 14),
             child: _SidebarConversationTile(

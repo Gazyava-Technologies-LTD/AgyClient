@@ -5,18 +5,24 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 
-/// Compact Antigravity 2.0 model selector pill that opens a grouped MD3 Expressive
-/// popover (family rows with expandable effort tier pills + View Usage dialog).
+/// Antigravity 2.0 grouped model picker bound to its trigger button via
+/// [OverlayPortal] + [CompositedTransformTarget]/[CompositedTransformFollower]
+/// so resizing or maximizing the window keeps the popover anchored to the button.
+/// Hovering or tapping `View Usage >` opens the Usage flyout side-by-side.
 class ModelPickerButton extends StatefulWidget {
   const ModelPickerButton({
     super.key,
     required this.models,
     required this.selected,
+    required this.quotaGroups,
+    this.planName = '',
     required this.onSelected,
   });
 
   final List<ModelOption> models;
   final ModelOption? selected;
+  final List<QuotaSummaryGroup> quotaGroups;
+  final String planName;
   final ValueChanged<ModelOption> onSelected;
 
   @override
@@ -24,184 +30,32 @@ class ModelPickerButton extends StatefulWidget {
 }
 
 class _ModelPickerButtonState extends State<ModelPickerButton> {
-  final GlobalKey _anchorKey = GlobalKey();
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _portalCtrl = OverlayPortalController();
 
-  void _openPopover() {
+  String? _expandedFamily;
+  bool _usageFlyoutOpen = false;
+
+  void _togglePopover() {
     if (widget.models.isEmpty) return;
-    final box = _anchorKey.currentContext?.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final origin = box.localToGlobal(Offset.zero);
-    final size = box.size;
-    final groups = ModelFamilyGroup.fromModels(widget.models);
-
-    showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Dismiss model picker',
-      barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 140),
-      transitionBuilder: (context, anim, _, child) {
-        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
-            alignment: Alignment.bottomLeft,
-            child: child,
-          ),
-        );
-      },
-      pageBuilder: (dialogCtx, _, _) {
-        return _PositionedModelPopover(
-          anchorOrigin: origin,
-          anchorSize: size,
-          groups: groups,
-          selected: widget.selected,
-          onSelect: (opt) {
-            Navigator.of(dialogCtx).pop();
-            widget.onSelected(opt);
-          },
-          onViewUsage: () {
-            Navigator.of(dialogCtx).pop();
-            _showUsageDialog(context, groups);
-          },
-        );
-      },
-    );
+    if (_portalCtrl.isShowing) {
+      _closePopover();
+    } else {
+      setState(() {
+        _expandedFamily = widget.selected?.familyName;
+        _usageFlyoutOpen = false;
+      });
+      _portalCtrl.show();
+    }
   }
 
-  void _showUsageDialog(BuildContext context, List<ModelFamilyGroup> groups) {
-    final scheme = Theme.of(context).colorScheme;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: scheme.surfaceContainerHigh,
-        shape: RoundedRectangleBorder(
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440, maxHeight: 520),
-          child: Padding(
-            padding: const EdgeInsets.all(22),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const ExpressiveIconBadge(
-                      icon: Icons.speed_rounded,
-                      size: 36,
-                      iconSize: 18,
-                      accent: ExpressiveAccent.primary,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        'Model Usage & Quotas',
-                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 18),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: ExpressiveGroup(
-                      outerCorner: ExpressiveShape.large,
-                      children: [
-                        for (final g in groups)
-                          ExpressiveGroupTile(
-                            color: scheme.surfaceContainerLow,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    ModelProviderGlyph(
-                                      familyName: g.familyName,
-                                      provider: g.provider,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Text(
-                                        g.familyName,
-                                        style: Theme.of(ctx)
-                                            .textTheme
-                                            .labelLarge
-                                            ?.copyWith(fontWeight: FontWeight.w600),
-                                      ),
-                                    ),
-                                    Text(
-                                      g.quotaRemainingFraction != null
-                                          ? '${(g.quotaRemainingFraction! * 100).round()}%'
-                                          : '—',
-                                      style: Theme.of(ctx)
-                                          .textTheme
-                                          .labelLarge
-                                          ?.copyWith(
-                                            color: scheme.primary,
-                                            fontWeight: FontWeight.w700,
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                                if (g.quotaRemainingFraction != null) ...[
-                                  const SizedBox(height: 8),
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(999),
-                                    child: LinearProgressIndicator(
-                                      value: g.quotaRemainingFraction!.clamp(0.0, 1.0),
-                                      minHeight: 6,
-                                      backgroundColor: scheme.surfaceContainerHighest,
-                                    ),
-                                  ),
-                                ],
-                                if (g.quotaResetTime != null &&
-                                    g.quotaResetTime!.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'Resets: ${_formatReset(g.quotaResetTime!)}',
-                                    style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  String _formatReset(String iso) {
-    final dt = DateTime.tryParse(iso)?.toLocal();
-    if (dt == null) return iso;
-    final hh = dt.hour.toString().padLeft(2, '0');
-    final mm = dt.minute.toString().padLeft(2, '0');
-    return '${dt.day}.${dt.month.toString().padLeft(2, '0')} $hh:$mm';
+  void _closePopover() {
+    if (_portalCtrl.isShowing) {
+      _portalCtrl.hide();
+    }
+    if (_usageFlyoutOpen) {
+      setState(() => _usageFlyoutOpen = false);
+    }
   }
 
   @override
@@ -211,193 +65,208 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final family = sel?.familyName ?? 'Loading models…';
     final variant = sel?.variantLabel ?? '';
 
-    return Material(
-      key: _anchorKey,
-      color: scheme.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: widget.models.isEmpty ? null : _openPopover,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (sel != null) ...[
-                ModelProviderGlyph(
-                  familyName: sel.familyName,
-                  provider: sel.provider,
-                  size: 15,
-                ),
-                const SizedBox(width: 7),
-              ] else ...[
-                Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                family,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurface,
-                    ),
-              ),
-              if (variant.isNotEmpty) ...[
-                const SizedBox(width: 5),
-                Text(
-                  variant,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                ),
-              ],
-              const SizedBox(width: 3),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 16,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PositionedModelPopover extends StatefulWidget {
-  const _PositionedModelPopover({
-    required this.anchorOrigin,
-    required this.anchorSize,
-    required this.groups,
-    required this.selected,
-    required this.onSelect,
-    required this.onViewUsage,
-  });
-
-  final Offset anchorOrigin;
-  final Size anchorSize;
-  final List<ModelFamilyGroup> groups;
-  final ModelOption? selected;
-  final ValueChanged<ModelOption> onSelect;
-  final VoidCallback onViewUsage;
-
-  @override
-  State<_PositionedModelPopover> createState() => _PositionedModelPopoverState();
-}
-
-class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
-  String? _expandedFamily;
-
-  @override
-  void initState() {
-    super.initState();
-    _expandedFamily = widget.selected?.familyName;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context);
-    final scheme = Theme.of(context).colorScheme;
-    const popoverWidth = 368.0;
-    final left = widget.anchorOrigin.dx
-        .clamp(12.0, math.max(12.0, screen.width - popoverWidth - 12.0))
-        .toDouble();
-    final spaceAbove = widget.anchorOrigin.dy - 16;
-    final spaceBelow = screen.height - (widget.anchorOrigin.dy + widget.anchorSize.height) - 16;
-    final openAbove = spaceAbove > spaceBelow && spaceAbove > 240;
-
-    return Stack(
-      children: [
-        Positioned(
-          left: left,
-          top: openAbove ? null : widget.anchorOrigin.dy + widget.anchorSize.height + 8,
-          bottom: openAbove ? screen.height - widget.anchorOrigin.dy + 8 : null,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: popoverWidth,
-              minWidth: popoverWidth,
-              maxHeight: math
-                  .min(480.0, math.max(spaceAbove, spaceBelow).clamp(220.0, 480.0))
-                  .toDouble(),
-            ),
-            child: Material(
-              color: scheme.surfaceContainerHigh,
-              elevation: 10,
-              shadowColor: Colors.black.withValues(alpha: 0.35),
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
+    return OverlayPortal(
+      controller: _portalCtrl,
+      overlayChildBuilder: (overlayCtx) => _buildOverlay(overlayCtx),
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: Material(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.models.isEmpty ? null : _togglePopover,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
-                    child: Text(
-                      'Model',
+                  if (sel != null) ...[
+                    ModelProviderGlyph(
+                      familyName: sel.familyName,
+                      provider: sel.provider,
+                      size: 15,
+                    ),
+                    const SizedBox(width: 7),
+                  ] else ...[
+                    Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
+                    const SizedBox(width: 6),
+                  ],
+                  Text(
+                    family,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
+                  ),
+                  if (variant.isNotEmpty) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      variant,
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
                           ),
                     ),
-                  ),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final group in widget.groups)
-                            _buildFamilyRow(context, group),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-                    child: Material(
-                      color: scheme.surfaceContainer,
-                      borderRadius: BorderRadius.circular(16),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: widget.onViewUsage,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.speed_rounded,
-                                size: 17,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'View Usage',
-                                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                ),
-                              ),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 18,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+                  ],
+                  const SizedBox(width: 3),
+                  Icon(
+                    _portalCtrl.isShowing
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ],
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildOverlay(BuildContext context) {
+    final groups = ModelFamilyGroup.fromModels(widget.models);
+
+    return Stack(
+      children: [
+        // Dismiss barrier
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _closePopover,
+          ),
+        ),
+        // Popover + side Usage flyout locked to the trigger button via LayerLink
+        CompositedTransformFollower(
+          link: _layerLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topLeft,
+          followerAnchor: Alignment.bottomLeft,
+          offset: const Offset(0, -10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _buildModelMenuCard(context, groups),
+              if (_usageFlyoutOpen) ...[
+                const SizedBox(width: 10),
+                _buildUsageFlyoutCard(context, groups),
+              ],
+            ],
+          ),
+        ),
       ],
+    );
+  }
+
+  Widget _buildModelMenuCard(
+    BuildContext context,
+    List<ModelFamilyGroup> groups,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    const width = 356.0;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(
+        minWidth: width,
+        maxWidth: width,
+        maxHeight: 460,
+      ),
+      child: Material(
+        color: scheme.surfaceContainerHigh,
+        elevation: 12,
+        shadowColor: Colors.black.withValues(alpha: 0.4),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+              child: Text(
+                'Model',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final g in groups) _buildFamilyRow(context, g),
+                  ],
+                ),
+              ),
+            ),
+            // View Usage flyout trigger (hover or tap opens side card)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              child: MouseRegion(
+                onEnter: (_) => setState(() => _usageFlyoutOpen = true),
+                child: Material(
+                  color: _usageFlyoutOpen
+                      ? scheme.secondaryContainer
+                      : scheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => setState(() => _usageFlyoutOpen = !_usageFlyoutOpen),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.speed_rounded,
+                            size: 17,
+                            color: _usageFlyoutOpen
+                                ? scheme.onSecondaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'View Usage',
+                              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: _usageFlyoutOpen
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onSurface,
+                                  ),
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: _usageFlyoutOpen
+                                ? scheme.onSecondaryContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (widget.planName.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  widget.planName,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -405,14 +274,13 @@ class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
     final scheme = Theme.of(context).colorScheme;
     final isSelectedFamily = widget.selected?.familyName == group.familyName;
     final isExpanded = _expandedFamily == group.familyName && group.variants.length > 1;
-    final activeVariant =
-        isSelectedFamily ? widget.selected! : group.defaultVariant;
+    final activeVariant = isSelectedFamily ? widget.selected! : group.defaultVariant;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1.5),
       child: Material(
         color: isSelectedFamily
-            ? scheme.secondaryContainer.withValues(alpha: 0.65)
+            ? scheme.secondaryContainer.withValues(alpha: 0.72)
             : Colors.transparent,
         borderRadius: BorderRadius.circular(16),
         clipBehavior: Clip.antiAlias,
@@ -422,7 +290,8 @@ class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
             InkWell(
               onTap: () {
                 if (group.variants.length <= 1) {
-                  widget.onSelect(group.variants.first);
+                  _closePopover();
+                  widget.onSelected(group.variants.first);
                 } else {
                   setState(() {
                     _expandedFamily =
@@ -480,15 +349,15 @@ class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: scheme.surfaceContainerHighest,
+                                color: scheme.tertiaryContainer,
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Text(
                                 group.tagTitle,
                                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                       fontSize: 10.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: scheme.onSurface,
+                                      fontWeight: FontWeight.w700,
+                                      color: scheme.onTertiaryContainer,
                                     ),
                               ),
                             ),
@@ -508,11 +377,7 @@ class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
                       ),
                     ),
                     if (isSelectedFamily) ...[
-                      Icon(
-                        Icons.check_rounded,
-                        size: 16,
-                        color: scheme.primary,
-                      ),
+                      Icon(Icons.check_rounded, size: 16, color: scheme.primary),
                       const SizedBox(width: 4),
                     ],
                     if (group.variants.length > 1)
@@ -539,7 +404,12 @@ class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
                         context,
                         option: v,
                         selected: widget.selected?.id == v.id,
-                        onTap: v.disabled ? null : () => widget.onSelect(v),
+                        onTap: v.disabled
+                            ? null
+                            : () {
+                                _closePopover();
+                                widget.onSelected(v);
+                              },
                       ),
                   ],
                 ),
@@ -576,6 +446,167 @@ class _PositionedModelPopoverState extends State<_PositionedModelPopover> {
         ),
       ),
     );
+  }
+
+  /// Side-by-side Usage flyout panel matching Antigravity 2.0 (Weekly + 5h limits
+  /// with color-coded progress rings per quota group).
+  Widget _buildUsageFlyoutCard(
+    BuildContext context,
+    List<ModelFamilyGroup> fallbackGroups,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final quotaGroups = widget.quotaGroups;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(
+        minWidth: 300,
+        maxWidth: 320,
+        maxHeight: 420,
+      ),
+      child: Material(
+        color: scheme.surfaceContainerHigh,
+        elevation: 12,
+        shadowColor: Colors.black.withValues(alpha: 0.4),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+        clipBehavior: Clip.antiAlias,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Usage',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const SizedBox(height: 12),
+              if (quotaGroups.isNotEmpty)
+                for (var i = 0; i < quotaGroups.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 16),
+                  Text(
+                    quotaGroups[i].displayName,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 10),
+                  for (var bi = 0; bi < quotaGroups[i].buckets.length; bi++) ...[
+                    if (bi > 0) const SizedBox(height: 12),
+                    _quotaBucketRow(context, quotaGroups[i].buckets[bi]),
+                  ],
+                ]
+              else
+                for (final g in fallbackGroups)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _fallbackQuotaRow(context, g),
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _quotaBucketRow(BuildContext context, QuotaBucketInfo bucket) {
+    final scheme = Theme.of(context).colorScheme;
+    final pct = (bucket.remainingFraction * 100).round().clamp(0, 100);
+    final ringColor = _quotaColor(context, bucket.remainingFraction);
+    final resetLabel = bucket.resetRelativeLabel;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                bucket.shortWindowLabel,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w500,
+                    ),
+              ),
+              if (resetLabel.isNotEmpty)
+                Text(
+                  resetLabel,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          '$pct% left',
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: bucket.remainingFraction < 0.15
+                    ? ringColor
+                    : scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(
+            value: bucket.remainingFraction.clamp(0.0, 1.0),
+            strokeWidth: 2.4,
+            backgroundColor: scheme.surfaceContainerHighest,
+            color: ringColor,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _fallbackQuotaRow(BuildContext context, ModelFamilyGroup group) {
+    final scheme = Theme.of(context).colorScheme;
+    final frac = group.quotaRemainingFraction ?? 1.0;
+    final pct = (frac * 100).round().clamp(0, 100);
+    final ringColor = _quotaColor(context, frac);
+
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            group.familyName,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        Text(
+          '$pct% left',
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 15,
+          height: 15,
+          child: CircularProgressIndicator(
+            value: frac.clamp(0.0, 1.0),
+            strokeWidth: 2.2,
+            backgroundColor: scheme.surfaceContainerHighest,
+            color: ringColor,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Color _quotaColor(BuildContext context, double fraction) {
+    if (fraction < 0.12) return Theme.of(context).colorScheme.error;
+    if (fraction < 0.30) return AppTheme.orange(context);
+    return AppTheme.green(context);
   }
 }
 
