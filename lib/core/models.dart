@@ -151,18 +151,22 @@ class AuthStatus {
     String planName = '',
   }) {
     final ar = (raw['authResult'] as Map<String, dynamic>?) ?? raw;
+    final valid = ar['hasValidAuth'] == true;
     String? failure;
-    if (ar['generalError'] is Map) {
-      failure = (ar['generalError']['message'] ?? ar['generalError']).toString();
-    } else if (ar['ineligible'] is Map) {
-      failure = (ar['ineligible']['message'] ?? 'Account ineligible').toString();
-    } else if (ar['tosViolation'] is Map) {
-      failure = (ar['tosViolation']['message'] ?? 'Terms of Service required').toString();
-    } else if (ar['verificationRequired'] is Map) {
-      failure = 'Account verification required';
+    if (!valid) {
+      if (ar['generalError'] is Map && (ar['generalError'] as Map).isNotEmpty) {
+        failure = (ar['generalError']['message'] ?? ar['generalError']).toString();
+      } else if (ar['ineligible'] is Map && (ar['ineligible'] as Map).isNotEmpty) {
+        failure = (ar['ineligible']['message'] ?? 'Account ineligible').toString();
+      } else if (ar['tosViolation'] is Map && (ar['tosViolation'] as Map).isNotEmpty) {
+        failure = (ar['tosViolation']['message'] ?? 'Terms of Service required').toString();
+      } else if (ar['verificationRequired'] is Map &&
+          (ar['verificationRequired'] as Map).isNotEmpty) {
+        failure = 'Account verification required';
+      }
     }
     return AuthStatus(
-      hasValidAuth: ar['hasValidAuth'] == true,
+      hasValidAuth: valid,
       uiMessage: ar['uiMessage']?.toString() ?? '',
       projectId: ar['projectId']?.toString() ?? '',
       organizationName: ar['organizationName']?.toString() ?? '',
