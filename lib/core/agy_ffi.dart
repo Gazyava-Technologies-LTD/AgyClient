@@ -17,7 +17,12 @@ abstract class AgyCoreBackend {
 
   ClientSettings init({String? dataDir});
   String? discoverBinary();
-  void startServerAsync({String? binaryPath, String? appDataDir});
+  void startServerAsync({
+    String? binaryPath,
+    String? appDataDir,
+    String? profileId,
+    bool isolated = false,
+  });
   ServerStatus stopServer();
   ServerStatus getServerStatus();
   List<String> getServerLogs();
@@ -180,12 +185,19 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
-  void startServerAsync({String? binaryPath, String? appDataDir}) {
+  void startServerAsync({
+    String? binaryPath,
+    String? appDataDir,
+    String? profileId,
+    bool isolated = false,
+  }) {
     _call1(
       _startServerAsync,
       jsonEncode({
         'binaryPath': ?binaryPath,
         'appDataDir': ?appDataDir,
+        'profileId': ?profileId,
+        'isolated': isolated,
       }),
     );
   }
@@ -281,7 +293,12 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   String? discoverBinary() => null;
 
   @override
-  void startServerAsync({String? binaryPath, String? appDataDir}) {
+  void startServerAsync({
+    String? binaryPath,
+    String? appDataDir,
+    String? profileId,
+    bool isolated = false,
+  }) {
     _status = ServerStatus(
       state: 'error',
       lastError: loadError ?? 'Native agy_core library is not loaded',

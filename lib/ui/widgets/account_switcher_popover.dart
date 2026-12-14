@@ -132,7 +132,9 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                               ? 'Waiting for browser sign-in…'
                               : (status.isRunning
                                   ? 'LS :${status.port}'
-                                  : 'LS ${status.state}'),
+                                  : (status.isStarting
+                                      ? 'Switching profile…'
+                                      : 'LS ${status.state}')),
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                 color: ctrl.loginInProgress
                                     ? scheme.primary
@@ -308,7 +310,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                       _actionRow(
                         context,
                         icon: Icons.person_add_outlined,
-                        label: 'Switch / Add Google account',
+                        label: 'Add account (Pro / Google)',
                         onTap: () {
                           _close();
                           ctrl.addAccount();

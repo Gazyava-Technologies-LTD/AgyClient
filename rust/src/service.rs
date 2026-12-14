@@ -8,7 +8,8 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::config::{
-    discover_language_server_binary, load_settings, save_settings, ClientSettings,
+    discover_language_server_binary, load_settings, profile_gemini_dir, save_settings,
+    ClientSettings,
 };
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
@@ -57,6 +58,9 @@ pub struct InitOptions {
 pub struct StartServerOptions {
     pub binary_path: Option<String>,
     pub app_data_dir: Option<String>,
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub isolated: bool,
 }
 
 pub struct AgyService {
@@ -162,6 +166,25 @@ impl AgyService {
             .map(|p| p.to_string_lossy().to_string())
     }
 
+    fn resolve_profile_isolation(
+        &self,
+        profile_id: Option<&str>,
+        isolated: bool,
+    ) -> (Option<PathBuf>, bool) {
+        if !isolated {
+            return (None, false);
+        }
+        let pid = profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "default");
+        let Some(profile_id) = pid else {
+            return (None, false);
+        };
+        let base_override = self.data_dir.lock().ok().and_then(|g| g.clone());
+        let dir = profile_gemini_dir(base_override.as_deref(), profile_id);
+        (Some(dir), true)
+    }
+
     pub fn start_server(&self, opts: StartServerOptions) -> CoreResult<ServerStatus> {
         // Stop any existing server first.
         let _ = self.stop_server();
@@ -208,9 +231,13 @@ impl AgyService {
             }
         });
 
+        let (gemini_dir, force_file_storage) =
+            self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
         let spawned = self.rt.block_on(spawn_language_server(
             binary_path.clone(),
             opts.app_data_dir,
+            gemini_dir,
+            force_file_storage,
             logs,
             on_event,
         ));
@@ -385,7 +412,9 @@ impl AgyService {
         let status_arc = Arc::clone(&self.status);
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
-        let app_data_dir = opts.app_data_dir;
+        let app_data_dir = opts.app_data_dir.clone();
+        let (gemini_dir, force_file_storage) =
+            self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
 
         self.rt.spawn(async move {
             {
@@ -411,7 +440,16 @@ impl AgyService {
                 }
             });
 
-            match spawn_language_server(binary_path.clone(), app_data_dir, logs, on_event).await {
+            match spawn_language_server(
+                binary_path.clone(),
+                app_data_dir,
+                gemini_dir,
+                force_file_storage,
+                logs,
+                on_event,
+            )
+            .await
+            {
                 Ok(srv) => {
                     let next = ServerStatus {
                         state: "running".to_string(),

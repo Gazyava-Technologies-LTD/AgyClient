@@ -114,6 +114,8 @@ impl RunningServer {
 pub async fn spawn_language_server<F>(
     binary_path: PathBuf,
     app_data_dir: Option<String>,
+    gemini_dir: Option<PathBuf>,
+    force_file_token_storage: bool,
     logs: Arc<Mutex<VecDeque<String>>>,
     on_event: Arc<F>,
 ) -> CoreResult<RunningServer>
@@ -130,7 +132,18 @@ where
     let data_dir_name = app_data_dir
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_APP_DATA_DIR_NAME.to_string());
-    let args = build_ls_args(DEFAULT_IDE_VERSION, 0, &data_dir_name);
+    let gemini_dir_str = if let Some(dir) = gemini_dir {
+        std::fs::create_dir_all(&dir)?;
+        Some(dir.to_string_lossy().to_string())
+    } else {
+        None
+    };
+    let args = build_ls_args(
+        DEFAULT_IDE_VERSION,
+        0,
+        &data_dir_name,
+        gemini_dir_str.as_deref(),
+    );
 
     let mut cmd = Command::new(&binary_path);
     cmd.args(&args)
@@ -140,6 +153,9 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if force_file_token_storage {
+        cmd.env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+    }
 
     #[cfg(target_os = "windows")]
     {

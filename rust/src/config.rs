@@ -24,6 +24,8 @@ pub struct AccountProfile {
     pub is_pro: bool,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub isolated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,9 +223,30 @@ fn platform_default_candidates() -> Vec<PathBuf> {
     out
 }
 
+pub fn profile_gemini_dir(override_dir: Option<&Path>, profile_id: &str) -> PathBuf {
+    let base = override_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(client_data_dir);
+    let safe_id: String = profile_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let folder = if safe_id.is_empty() {
+        "profile".to_string()
+    } else {
+        safe_id
+    };
+    base.join("profiles").join(folder)
+}
+
 /// Builds the exact base CLI arguments expected by standalone `language_server`.
-pub fn build_ls_args(ide_version: &str, https_port: u16, app_data_dir: &str) -> Vec<String> {
-    vec![
+pub fn build_ls_args(
+    ide_version: &str,
+    https_port: u16,
+    app_data_dir: &str,
+    gemini_dir: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
         "--standalone".to_string(),
         "--override_ide_name".to_string(),
         "antigravity".to_string(),
@@ -242,7 +265,12 @@ pub fn build_ls_args(ide_version: &str, https_port: u16, app_data_dir: &str) -> 
         "--cloud_code_endpoint".to_string(),
         LS_CLOUD_CODE_ENDPOINT.to_string(),
         "--enable_sidecars".to_string(),
-    ]
+    ];
+    if let Some(dir) = gemini_dir.filter(|s| !s.trim().is_empty()) {
+        args.push("--gemini_dir".to_string());
+        args.push(dir.to_string());
+    }
+    args
 }
 
 #[cfg(test)]
@@ -251,14 +279,19 @@ mod tests {
 
     #[test]
     fn builds_expected_standalone_args() {
-        let args = build_ls_args("2.39.0", 0, "antigravity");
+        let args = build_ls_args("2.39.0", 0, "antigravity", None);
         assert!(args.contains(&"--standalone".to_string()));
         assert!(args.contains(&"--enable_sidecars".to_string()));
+        assert!(!args.contains(&"--gemini_dir".to_string()));
         let idx = args
             .iter()
             .position(|a| a == "--https_server_port")
             .unwrap();
         assert_eq!(args[idx + 1], "0");
+
+        let iso = build_ls_args("2.39.0", 0, "antigravity", Some("C:/profiles/p1"));
+        let gidx = iso.iter().position(|a| a == "--gemini_dir").unwrap();
+        assert_eq!(iso[gidx + 1], "C:/profiles/p1");
     }
 
     #[test]

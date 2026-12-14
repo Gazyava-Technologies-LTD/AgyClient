@@ -40,6 +40,7 @@ class AccountProfile {
     this.planName = '',
     this.isPro = false,
     this.label = '',
+    this.isolated = false,
   });
 
   final String id;
@@ -49,6 +50,7 @@ class AccountProfile {
   final String planName;
   final bool isPro;
   final String label;
+  final bool isolated;
 
   String get displayTitle {
     if (email.isNotEmpty) return email;
@@ -73,6 +75,7 @@ class AccountProfile {
     String? planName,
     bool? isPro,
     String? label,
+    bool? isolated,
   }) =>
       AccountProfile(
         id: id,
@@ -82,6 +85,7 @@ class AccountProfile {
         planName: planName ?? this.planName,
         isPro: isPro ?? this.isPro,
         label: label ?? this.label,
+        isolated: isolated ?? this.isolated,
       );
 
   factory AccountProfile.fromJson(Map<String, dynamic> json) => AccountProfile(
@@ -92,6 +96,7 @@ class AccountProfile {
         planName: json['planName'] as String? ?? '',
         isPro: json['isPro'] as bool? ?? false,
         label: json['label'] as String? ?? '',
+        isolated: json['isolated'] as bool? ?? false,
       );
 
   Map<String, dynamic> toJson() => {
@@ -102,6 +107,7 @@ class AccountProfile {
         'planName': planName,
         'isPro': isPro,
         'label': label,
+        'isolated': isolated,
       };
 }
 

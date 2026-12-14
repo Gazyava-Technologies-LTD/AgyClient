@@ -30,6 +30,7 @@ class AgyController extends ChangeNotifier {
   String? _loginUrl;
   bool _loginInProgress = false;
   bool _loginCancelledByUser = false;
+  String? _autoLoginProfileId;
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
@@ -91,40 +92,44 @@ class AgyController extends ChangeNotifier {
   bool get loginInProgress => _loginInProgress;
 
   List<AccountProfile> get accounts {
-    final seen = <String>{};
-    final cleaned = <AccountProfile>[];
+    AccountProfile? defaultProfile;
+    final isolatedProfiles = <AccountProfile>[];
+    final seenIds = <String>{};
+
     for (final a in _settings.accounts) {
-      final key = a.email.trim().toLowerCase();
-      if (key.isNotEmpty) {
-        if (seen.contains(key)) continue;
-        seen.add(key);
-        cleaned.add(a);
-      }
-    }
-    if (cleaned.isEmpty) {
-      return [
-        AccountProfile(
+      if (a.id == 'default' || !a.isolated) {
+        // Keep a single default profile backed by the native ~/.gemini store.
+        defaultProfile ??= AccountProfile(
           id: 'default',
           appDataDir: 'antigravity',
-          email: _authStatus.userEmail,
-          userName: _authStatus.userName,
-          planName: _authStatus.planName,
-          isPro: _authStatus.isPro,
-          label: 'Default',
-        ),
-      ];
+          email: a.email,
+          userName: a.userName,
+          planName: a.planName,
+          isPro: a.isPro,
+          label: a.label.isNotEmpty ? a.label : 'Default',
+          isolated: false,
+        );
+      } else if (a.isolated && seenIds.add(a.id)) {
+        isolatedProfiles.add(a);
+      }
     }
-    return cleaned;
+
+    defaultProfile ??= AccountProfile(
+      id: 'default',
+      appDataDir: 'antigravity',
+      email: _settings.activeAccountId == 'default' ? _authStatus.userEmail : '',
+      userName: _settings.activeAccountId == 'default' ? _authStatus.userName : '',
+      planName: _settings.activeAccountId == 'default' ? _authStatus.planName : '',
+      isPro: _settings.activeAccountId == 'default' ? _authStatus.isPro : false,
+      label: 'Default',
+      isolated: false,
+    );
+
+    return [defaultProfile, ...isolatedProfiles];
   }
 
   AccountProfile get activeAccount {
     final list = accounts;
-    final currentEmail = _authStatus.userEmail.trim().toLowerCase();
-    if (currentEmail.isNotEmpty) {
-      for (final a in list) {
-        if (a.email.trim().toLowerCase() == currentEmail) return a;
-      }
-    }
     for (final a in list) {
       if (a.id == _settings.activeAccountId) return a;
     }
@@ -133,10 +138,11 @@ class AgyController extends ChangeNotifier {
 
   List<AccountProfile> get sortedAccounts {
     final copy = List<AccountProfile>.from(accounts);
+    final activeId = activeAccount.id;
     copy.sort((a, b) {
       if (a.isPro != b.isPro) return a.isPro ? -1 : 1;
-      if (a.id == activeAccount.id) return -1;
-      if (b.id == activeAccount.id) return 1;
+      if (a.id == activeId) return -1;
+      if (b.id == activeId) return 1;
       return a.displayTitle.toLowerCase().compareTo(b.displayTitle.toLowerCase());
     });
     return copy;
@@ -238,10 +244,13 @@ class AgyController extends ChangeNotifier {
 
   void startServer({String? binaryPath}) {
     _lastError = null;
+    final active = activeAccount;
     try {
       _backend.startServerAsync(
         binaryPath: binaryPath ?? _settings.languageServerPath,
         appDataDir: 'antigravity',
+        profileId: active.id,
+        isolated: active.isolated,
       );
       _serverStatus = _backend.getServerStatus();
     } catch (e) {
@@ -490,111 +499,143 @@ class AgyController extends ChangeNotifier {
             .toList();
       } catch (_) {}
       notifyListeners();
+
+      if (_autoLoginProfileId == activeAccount.id) {
+        _autoLoginProfileId = null;
+        if (!_authStatus.hasValidAuth && !_loginInProgress) {
+          unawaited(startLogin());
+        }
+      }
     } catch (_) {}
   }
 
   void _syncActiveAccountProfile() {
-    final email = _authStatus.userEmail.trim();
-    if (email.isEmpty) return;
-    final key = email.toLowerCase();
+    if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
+    final list = List<AccountProfile>.from(accounts);
+    final activeId = activeAccount.id;
+    final idx = list.indexWhere((a) => a.id == activeId);
+    if (idx < 0) return;
 
-    // Deduplicate any legacy duplicate entries by email.
-    final deduped = <AccountProfile>[];
-    final seen = <String>{};
-    for (final a in _settings.accounts) {
-      final aKey = a.email.trim().toLowerCase();
-      if (aKey.isEmpty || seen.contains(aKey)) continue;
-      seen.add(aKey);
-      deduped.add(a);
-    }
-
-    final idx = deduped.indexWhere((a) => a.email.trim().toLowerCase() == key);
-    final targetId = idx >= 0 ? deduped[idx].id : 'acct_${key.hashCode.abs()}';
-    final updated = AccountProfile(
-      id: targetId,
-      appDataDir: 'antigravity',
-      email: email,
-      userName: _authStatus.userName,
-      planName: _authStatus.planName,
+    final existing = list[idx];
+    final updated = existing.copyWith(
+      email: _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email,
+      userName: _authStatus.userName.isNotEmpty ? _authStatus.userName : existing.userName,
+      planName: _authStatus.planName.isNotEmpty ? _authStatus.planName : existing.planName,
       isPro: _authStatus.isPro,
-      label: idx >= 0 ? deduped[idx].label : '',
     );
+    list[idx] = updated;
 
-    if (idx >= 0) {
-      deduped[idx] = updated;
-    } else {
-      deduped.add(updated);
-    }
+    final changed = list.length != _settings.accounts.length ||
+        _settings.activeAccountId != activeId ||
+        updated.email != existing.email ||
+        updated.userName != existing.userName ||
+        updated.planName != existing.planName ||
+        updated.isPro != existing.isPro;
 
-    final sameLength = deduped.length == _settings.accounts.length;
-    final sameActive = _settings.activeAccountId == targetId;
-    var identical = sameLength && sameActive;
-    if (identical) {
-      for (var i = 0; i < deduped.length; i++) {
-        final a = deduped[i];
-        final b = _settings.accounts[i];
-        if (a.id != b.id ||
-            a.email != b.email ||
-            a.userName != b.userName ||
-            a.planName != b.planName ||
-            a.isPro != b.isPro) {
-          identical = false;
-          break;
-        }
-      }
-    }
-
-    if (!identical) {
+    if (changed) {
       try {
         _settings = _backend.saveClientSettings(
           _settings.copyWith(
-            activeAccountId: targetId,
-            accounts: deduped,
+            activeAccountId: activeId,
+            accounts: list,
           ),
         );
       } catch (_) {}
     }
   }
 
+  /// Locally switches to a saved account profile without reopening the browser
+  /// (each non-default profile stores its own isolated OAuth token file via
+  /// `--gemini_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
   Future<void> switchAccount(String accountId) async {
-    final target = accounts.where((a) => a.id == accountId).firstOrNull;
+    final list = List<AccountProfile>.from(accounts);
+    final target = list.where((a) => a.id == accountId).firstOrNull;
     if (target == null) return;
-    final targetEmail = target.email.trim();
-    if (targetEmail.isNotEmpty &&
-        targetEmail.toLowerCase() == _authStatus.userEmail.trim().toLowerCase() &&
-        _authStatus.hasValidAuth) {
+    if (target.id == activeAccount.id &&
+        _serverStatus.isRunning &&
+        _autoLoginProfileId != target.id) {
       return;
     }
-    await startLogin(loginHintEmail: targetEmail.isNotEmpty ? targetEmail : null);
+
+    _backend.stopStream('agent_state');
+    _backend.stopStream('mcp_states');
+    _backend.stopStream('plugins');
+    _backend.stopStream('vcs_state');
+    _clearPendingRpcs('Switching account');
+
+    _authStatus = const AuthStatus();
+    _loginUrl = null;
+    _loginInProgress = false;
+    _models = const [];
+    _quotaGroups = const [];
+    _quotaRaw = const {};
+    _projects = const [];
+    _conversations = const [];
+    _activeCascadeId = null;
+    _activeSteps.clear();
+    _activeDiffs = const [];
+    _activeContextUsage = null;
+    _activeExecutionStatus = '';
+    _localPermissionPreset = null;
+
+    updateClientSettings(
+      _settings.copyWith(
+        activeAccountId: target.id,
+        accounts: list,
+      ),
+    );
+    startServer();
   }
 
+  /// Creates a new isolated local account profile and opens Google OAuth once
+  /// so future switches to/from this account happen locally in 1 click.
   Future<void> addAccount({String label = ''}) async {
-    await startLogin();
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final id = 'profile_$ts';
+    final profile = AccountProfile(
+      id: id,
+      appDataDir: 'antigravity',
+      label: label.isNotEmpty ? label : 'Account ${accounts.length + 1}',
+      isolated: true,
+    );
+    final nextList = [...accounts, profile];
+    _autoLoginProfileId = id;
+    updateClientSettings(
+      _settings.copyWith(
+        activeAccountId: id,
+        accounts: nextList,
+      ),
+    );
+    await switchAccount(id);
   }
 
   Future<void> switchToProAccount() async {
-    final currentEmail = _authStatus.userEmail.trim().toLowerCase();
     final otherPro = proAccounts
-        .where((a) => a.email.trim().toLowerCase() != currentEmail)
+        .where((a) => a.id != activeAccount.id)
         .firstOrNull;
     if (otherPro != null) {
       await switchAccount(otherPro.id);
-    } else {
-      await startLogin();
+    } else if (!activeAccount.isPro && !_authStatus.isPro) {
+      await addAccount(label: 'Pro');
     }
   }
 
   Future<void> removeAccount(String accountId) async {
+    if (accountId == 'default') return;
+    final wasActive = activeAccount.id == accountId;
     final nextList = accounts.where((a) => a.id != accountId).toList();
-    final nextActive = nextList.isNotEmpty ? nextList.first.id : 'default';
+    final nextActive = wasActive
+        ? (nextList.isNotEmpty ? nextList.first.id : 'default')
+        : activeAccount.id;
     updateClientSettings(
       _settings.copyWith(
-        activeAccountId: _settings.activeAccountId == accountId
-            ? nextActive
-            : _settings.activeAccountId,
+        activeAccountId: nextActive,
         accounts: nextList,
       ),
     );
+    if (wasActive) {
+      await switchAccount(nextActive);
+    }
   }
 
   Future<void> startLogin({String? loginHintEmail}) async {
@@ -687,6 +728,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> cancelLogin() async {
     _loginCancelledByUser = true;
+    _autoLoginProfileId = null;
     _loginInProgress = false;
     _loginUrl = null;
     notifyListeners();
@@ -694,6 +736,10 @@ class AgyController extends ChangeNotifier {
       try {
         await rpc('CancelLogin');
       } catch (_) {}
+    }
+    final active = activeAccount;
+    if (active.isolated && active.email.isEmpty && !_authStatus.hasValidAuth) {
+      await removeAccount(active.id);
     }
   }
 
