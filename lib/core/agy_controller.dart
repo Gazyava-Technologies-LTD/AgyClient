@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -28,7 +29,6 @@ class AgyController extends ChangeNotifier {
   AuthStatus _authStatus = const AuthStatus();
   String? _loginUrl;
   bool _loginInProgress = false;
-  bool _pendingAutoLogin = false;
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
@@ -90,20 +90,40 @@ class AgyController extends ChangeNotifier {
   bool get loginInProgress => _loginInProgress;
 
   List<AccountProfile> get accounts {
-    if (_settings.accounts.isEmpty) {
-      return const [
+    final seen = <String>{};
+    final cleaned = <AccountProfile>[];
+    for (final a in _settings.accounts) {
+      final key = a.email.trim().toLowerCase();
+      if (key.isNotEmpty) {
+        if (seen.contains(key)) continue;
+        seen.add(key);
+        cleaned.add(a);
+      }
+    }
+    if (cleaned.isEmpty) {
+      return [
         AccountProfile(
           id: 'default',
           appDataDir: 'antigravity',
+          email: _authStatus.userEmail,
+          userName: _authStatus.userName,
+          planName: _authStatus.planName,
+          isPro: _authStatus.isPro,
           label: 'Default',
         ),
       ];
     }
-    return _settings.accounts;
+    return cleaned;
   }
 
   AccountProfile get activeAccount {
     final list = accounts;
+    final currentEmail = _authStatus.userEmail.trim().toLowerCase();
+    if (currentEmail.isNotEmpty) {
+      for (final a in list) {
+        if (a.email.trim().toLowerCase() == currentEmail) return a;
+      }
+    }
     for (final a in list) {
       if (a.id == _settings.activeAccountId) return a;
     }
@@ -220,7 +240,7 @@ class AgyController extends ChangeNotifier {
     try {
       _backend.startServerAsync(
         binaryPath: binaryPath ?? _settings.languageServerPath,
-        appDataDir: activeAccount.appDataDir,
+        appDataDir: 'antigravity',
       );
       _serverStatus = _backend.getServerStatus();
     } catch (e) {
@@ -354,9 +374,20 @@ class AgyController extends ChangeNotifier {
 
   Future<void> _launchExternalUrl(String rawUrl) async {
     final uri = Uri.tryParse(rawUrl);
-    if (uri != null) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
+    if (uri == null) return;
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (opened) return;
+    } catch (_) {}
+    try {
+      if (Platform.isWindows) {
+        await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', rawUrl]);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [rawUrl]);
+      } else {
+        await Process.start('xdg-open', [rawUrl]);
+      }
+    } catch (_) {}
   }
 
   Future<void> _bootstrapAfterConnect() async {
@@ -458,42 +489,66 @@ class AgyController extends ChangeNotifier {
             .toList();
       } catch (_) {}
       notifyListeners();
-
-      if (_pendingAutoLogin) {
-        _pendingAutoLogin = false;
-        if (!_authStatus.hasValidAuth && !_loginInProgress) {
-          unawaited(startLogin());
-        }
-      }
     } catch (_) {}
   }
 
   void _syncActiveAccountProfile() {
-    if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
-    final currentList = List<AccountProfile>.from(accounts);
-    final activeId = activeAccount.id;
-    final idx = currentList.indexWhere((a) => a.id == activeId);
-    if (idx < 0) return;
+    final email = _authStatus.userEmail.trim();
+    if (email.isEmpty) return;
+    final key = email.toLowerCase();
 
-    final existing = currentList[idx];
-    final updated = existing.copyWith(
-      email: _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email,
-      userName: _authStatus.userName.isNotEmpty ? _authStatus.userName : existing.userName,
-      planName: _authStatus.planName.isNotEmpty ? _authStatus.planName : existing.planName,
+    // Deduplicate any legacy duplicate entries by email.
+    final deduped = <AccountProfile>[];
+    final seen = <String>{};
+    for (final a in _settings.accounts) {
+      final aKey = a.email.trim().toLowerCase();
+      if (aKey.isEmpty || seen.contains(aKey)) continue;
+      seen.add(aKey);
+      deduped.add(a);
+    }
+
+    final idx = deduped.indexWhere((a) => a.email.trim().toLowerCase() == key);
+    final targetId = idx >= 0 ? deduped[idx].id : 'acct_${key.hashCode.abs()}';
+    final updated = AccountProfile(
+      id: targetId,
+      appDataDir: 'antigravity',
+      email: email,
+      userName: _authStatus.userName,
+      planName: _authStatus.planName,
       isPro: _authStatus.isPro,
+      label: idx >= 0 ? deduped[idx].label : '',
     );
-    final changed = updated.email != existing.email ||
-        updated.userName != existing.userName ||
-        updated.planName != existing.planName ||
-        updated.isPro != existing.isPro ||
-        _settings.accounts.isEmpty;
-    if (changed) {
-      currentList[idx] = updated;
+
+    if (idx >= 0) {
+      deduped[idx] = updated;
+    } else {
+      deduped.add(updated);
+    }
+
+    final sameLength = deduped.length == _settings.accounts.length;
+    final sameActive = _settings.activeAccountId == targetId;
+    var identical = sameLength && sameActive;
+    if (identical) {
+      for (var i = 0; i < deduped.length; i++) {
+        final a = deduped[i];
+        final b = _settings.accounts[i];
+        if (a.id != b.id ||
+            a.email != b.email ||
+            a.userName != b.userName ||
+            a.planName != b.planName ||
+            a.isPro != b.isPro) {
+          identical = false;
+          break;
+        }
+      }
+    }
+
+    if (!identical) {
       try {
         _settings = _backend.saveClientSettings(
           _settings.copyWith(
-            activeAccountId: activeId,
-            accounts: currentList,
+            activeAccountId: targetId,
+            accounts: deduped,
           ),
         );
       } catch (_) {}
@@ -501,120 +556,112 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> switchAccount(String accountId) async {
-    final list = List<AccountProfile>.from(accounts);
-    if (!list.any((a) => a.id == accountId)) return;
-    if (accountId == activeAccount.id && _serverStatus.isRunning && !_pendingAutoLogin) {
+    final target = accounts.where((a) => a.id == accountId).firstOrNull;
+    if (target == null) return;
+    final targetEmail = target.email.trim();
+    if (targetEmail.isNotEmpty &&
+        targetEmail.toLowerCase() == _authStatus.userEmail.trim().toLowerCase() &&
+        _authStatus.hasValidAuth) {
       return;
     }
-
-    _backend.stopStream('agent_state');
-    _backend.stopStream('mcp_states');
-    _backend.stopStream('plugins');
-    _backend.stopStream('vcs_state');
-    _clearPendingRpcs('Switching account');
-
-    _authStatus = const AuthStatus();
-    _loginUrl = null;
-    _loginInProgress = false;
-    _models = const [];
-    _quotaGroups = const [];
-    _quotaRaw = const {};
-    _projects = const [];
-    _conversations = const [];
-    _activeCascadeId = null;
-    _activeSteps.clear();
-    _activeDiffs = const [];
-    _activeContextUsage = null;
-    _activeExecutionStatus = '';
-    _localPermissionPreset = null;
-
-    updateClientSettings(
-      _settings.copyWith(
-        activeAccountId: accountId,
-        accounts: list,
-      ),
-    );
-    startServer();
+    await startLogin(loginHintEmail: targetEmail.isNotEmpty ? targetEmail : null);
   }
 
   Future<void> addAccount({String label = ''}) async {
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    final id = 'acct_$ts';
-    final profile = AccountProfile(
-      id: id,
-      appDataDir: 'antigravity_$id',
-      label: label.isNotEmpty ? label : 'Account ${accounts.length + 1}',
-    );
-    final nextList = [...accounts, profile];
-    _pendingAutoLogin = true;
-    updateClientSettings(
-      _settings.copyWith(
-        activeAccountId: id,
-        accounts: nextList,
-      ),
-    );
-    await switchAccount(id);
+    await startLogin();
   }
 
   Future<void> switchToProAccount() async {
-    final otherPro = proAccounts.where((a) => a.id != activeAccount.id).firstOrNull;
+    final currentEmail = _authStatus.userEmail.trim().toLowerCase();
+    final otherPro = proAccounts
+        .where((a) => a.email.trim().toLowerCase() != currentEmail)
+        .firstOrNull;
     if (otherPro != null) {
       await switchAccount(otherPro.id);
-    } else if (!activeAccount.isPro) {
-      await addAccount(label: 'Pro');
+    } else {
+      await startLogin();
     }
   }
 
   Future<void> removeAccount(String accountId) async {
-    if (accountId == 'default') return;
     final nextList = accounts.where((a) => a.id != accountId).toList();
-    final wasActive = activeAccount.id == accountId;
-    final nextActive = wasActive
-        ? (nextList.isNotEmpty ? nextList.first.id : 'default')
-        : activeAccount.id;
+    final nextActive = nextList.isNotEmpty ? nextList.first.id : 'default';
     updateClientSettings(
       _settings.copyWith(
-        activeAccountId: nextActive,
+        activeAccountId: _settings.activeAccountId == accountId
+            ? nextActive
+            : _settings.activeAccountId,
         accounts: nextList,
       ),
     );
-    if (wasActive) {
-      await switchAccount(nextActive);
-    }
   }
 
-  Future<void> startLogin() async {
-    if (!_serverStatus.isRunning) return;
+  Future<void> startLogin({String? loginHintEmail}) async {
+    if (!_serverStatus.isRunning) {
+      _lastError = 'Start language_server first before signing in.';
+      notifyListeners();
+      return;
+    }
+    if (_loginInProgress) {
+      try {
+        await rpc('CancelLogin');
+      } catch (_) {}
+    }
     _loginInProgress = true;
+    _loginUrl = null;
     _lastError = null;
     notifyListeners();
+
     try {
       unawaited(
-        rpc('Login', {'unified': true}).then((resp) {
+        rpc(
+          'Login',
+          {'unified': true},
+          kLanguageServerService,
+          const Duration(minutes: 5),
+        ).then((resp) async {
           _authStatus = AuthStatus.fromAuthResult(resp);
           _loginInProgress = false;
           _loginUrl = null;
-          unawaited(refreshAuthAndProfile());
-          unawaited(refreshModels());
-          unawaited(refreshConversations());
           notifyListeners();
+          await Future.wait([
+            refreshAuthAndProfile(),
+            refreshModels(),
+            refreshConversations(),
+          ]);
         }).catchError((Object e) {
           _loginInProgress = false;
-          _lastError = e.toString();
+          _loginUrl = null;
+          final msg = e.toString();
+          if (!msg.toLowerCase().contains('cancel')) {
+            _lastError = msg;
+          }
           notifyListeners();
         }),
       );
 
-      // Poll GetLoginSession briefly to capture the auth URL if emitted via RPC.
-      for (var i = 0; i < 8; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 350));
-        if (!_loginInProgress) break;
+      // Poll GetLoginSession to obtain the loopback OAuth URL and open the browser.
+      for (var i = 0; i < 25; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        if (!_loginInProgress || _disposed) break;
         try {
           final sess = await rpc('GetLoginSession');
-          final url = sess['authUrl']?.toString() ?? '';
-          if (url.isNotEmpty) {
-            _loginUrl = url;
+          final rawUrl = sess['authUrl']?.toString() ?? '';
+          if (rawUrl.isNotEmpty) {
+            var finalUrl = rawUrl;
+            final parsed = Uri.tryParse(rawUrl);
+            if (parsed != null) {
+              final nextParams = Map<String, String>.from(parsed.queryParameters);
+              if (loginHintEmail != null && loginHintEmail.trim().isNotEmpty) {
+                nextParams['login_hint'] = loginHintEmail.trim();
+              } else {
+                nextParams['prompt'] = 'select_account consent';
+              }
+              finalUrl = parsed.replace(queryParameters: nextParams).toString();
+            }
+            _loginUrl = finalUrl;
             notifyListeners();
+            await _launchExternalUrl(finalUrl);
             break;
           }
         } catch (_) {}
@@ -623,6 +670,24 @@ class AgyController extends ChangeNotifier {
       _loginInProgress = false;
       _lastError = e.toString();
       notifyListeners();
+    }
+  }
+
+  Future<void> reopenLoginUrl() async {
+    final url = _loginUrl;
+    if (url != null && url.isNotEmpty) {
+      await _launchExternalUrl(url);
+    }
+  }
+
+  Future<void> cancelLogin() async {
+    _loginInProgress = false;
+    _loginUrl = null;
+    notifyListeners();
+    if (_serverStatus.isRunning) {
+      try {
+        await rpc('CancelLogin');
+      } catch (_) {}
     }
   }
 

@@ -128,11 +128,15 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                           ],
                         ),
                         Text(
-                          status.isRunning
-                              ? 'LS :${status.port}'
-                              : 'LS ${status.state}',
+                          ctrl.loginInProgress
+                              ? 'Waiting for browser sign-in…'
+                              : (status.isRunning
+                                  ? 'LS :${status.port}'
+                                  : 'LS ${status.state}'),
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
+                                color: ctrl.loginInProgress
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
                                 fontFeatures: const [FontFeature.tabularFigures()],
                               ),
                         ),
@@ -214,6 +218,56 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                           ],
                         ),
                       ),
+                      if (ctrl.loginInProgress) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainer,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 13,
+                                  height: 13,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Finish sign-in in browser',
+                                    style: Theme.of(context).textTheme.labelSmall,
+                                  ),
+                                ),
+                                if (ctrl.loginUrl != null)
+                                  TextButton(
+                                    onPressed: ctrl.reopenLoginUrl,
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                    ),
+                                    child: const Text('Open'),
+                                  ),
+                                IconButton(
+                                  tooltip: 'Cancel sign-in',
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 15,
+                                  onPressed: ctrl.cancelLogin,
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                       if (!ctrl.activeAccount.isPro && !ctrl.authStatus.isPro && otherPro != null)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),
@@ -254,7 +308,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                       _actionRow(
                         context,
                         icon: Icons.person_add_outlined,
-                        label: 'Add account (Google / Pro)',
+                        label: 'Switch / Add Google account',
                         onTap: () {
                           _close();
                           ctrl.addAccount();

@@ -181,12 +181,19 @@ class _SettingsPageState extends State<SettingsPage> {
                               ],
                             ),
                           ),
-                          if (auth.hasValidAuth)
+                          if (auth.hasValidAuth) ...[
                             FilledButton.tonal(
+                              onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
+                                  ? () => ctrl.startLogin()
+                                  : null,
+                              child: Text(ctrl.loginInProgress ? 'Signing in…' : 'Switch'),
+                            ),
+                            const SizedBox(width: 6),
+                            TextButton(
                               onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
                               child: const Text('Sign out'),
-                            )
-                          else
+                            ),
+                          ] else
                             FilledButton(
                               onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
                                   ? ctrl.startLogin
@@ -196,12 +203,42 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     ),
-                    if (ctrl.loginUrl != null && !auth.hasValidAuth)
+                    if (ctrl.loginInProgress && ctrl.loginUrl != null)
                       ExpressiveGroupTile(
                         color: scheme.surfaceContainerLow,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            Row(
+                              children: [
+                                SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Waiting for Google OAuth sign-in…',
+                                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: ctrl.reopenLoginUrl,
+                                  child: const Text('Open browser'),
+                                ),
+                                TextButton(
+                                  onPressed: ctrl.cancelLogin,
+                                  child: const Text('Cancel'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
                             SelectableText(
                               ctrl.loginUrl!,
                               style: Theme.of(context).textTheme.labelSmall?.copyWith(
