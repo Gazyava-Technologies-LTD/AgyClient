@@ -29,6 +29,7 @@ class AgyController extends ChangeNotifier {
   AuthStatus _authStatus = const AuthStatus();
   String? _loginUrl;
   bool _loginInProgress = false;
+  bool _loginCancelledByUser = false;
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
@@ -603,10 +604,12 @@ class AgyController extends ChangeNotifier {
       return;
     }
     if (_loginInProgress) {
+      _loginCancelledByUser = true;
       try {
         await rpc('CancelLogin');
       } catch (_) {}
     }
+    _loginCancelledByUser = false;
     _loginInProgress = true;
     _loginUrl = null;
     _lastError = null;
@@ -618,7 +621,7 @@ class AgyController extends ChangeNotifier {
           'Login',
           {'unified': true},
           kLanguageServerService,
-          const Duration(minutes: 5),
+          const Duration(minutes: 10),
         ).then((resp) async {
           _authStatus = AuthStatus.fromAuthResult(resp);
           _loginInProgress = false;
@@ -630,12 +633,14 @@ class AgyController extends ChangeNotifier {
             refreshConversations(),
           ]);
         }).catchError((Object e) {
+          final wasCancelled = _loginCancelledByUser;
           _loginInProgress = false;
           _loginUrl = null;
           final msg = e.toString();
-          if (!msg.toLowerCase().contains('cancel')) {
+          if (!wasCancelled && !msg.toLowerCase().contains('cancel')) {
             _lastError = msg;
           }
+          unawaited(refreshAuthAndProfile());
           notifyListeners();
         }),
       );
@@ -681,6 +686,7 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> cancelLogin() async {
+    _loginCancelledByUser = true;
     _loginInProgress = false;
     _loginUrl = null;
     notifyListeners();

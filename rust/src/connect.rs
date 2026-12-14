@@ -91,8 +91,9 @@ impl ConnectClient {
         // with the server's bundled self-signed cert, authenticated via x-codeium-csrf-token.
         let http = reqwest::Client::builder()
             .danger_accept_invalid_certs(true)
-            .timeout(Duration::from_secs(60))
             .connect_timeout(Duration::from_secs(5))
+            .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
             .no_proxy()
             .build()
             .map_err(|e| CoreError::Transport(e.to_string()))?;
@@ -133,15 +134,27 @@ impl ConnectClient {
         let url = format!("{}/{service}/{method}", self.base_url);
         let headers = self.build_headers("application/json")?;
         let payload = serde_json::to_vec(body)?;
+        let timeout = if method == "Login" || method.contains("SignIn") {
+            Duration::from_secs(600)
+        } else {
+            Duration::from_secs(60)
+        };
 
         let resp = self
             .http
             .post(&url)
+            .timeout(timeout)
             .headers(headers)
             .body(payload)
             .send()
             .await
-            .map_err(|e| CoreError::Transport(format!("{method}: {e}")))?;
+            .map_err(|e| {
+                if e.is_timeout() {
+                    CoreError::Transport(format!("{method}: timed out after {}s", timeout.as_secs()))
+                } else {
+                    CoreError::Transport(format!("{method}: {e}"))
+                }
+            })?;
 
         let status = resp.status();
         let text = resp
