@@ -12,11 +12,13 @@ class ExtensionsPage extends StatefulWidget {
     required this.controller,
     required this.sidebarCollapsed,
     required this.onToggleSidebar,
+    required this.onBackToChat,
   });
 
   final AgyController controller;
   final bool sidebarCollapsed;
   final VoidCallback onToggleSidebar;
+  final VoidCallback onBackToChat;
 
   @override
   State<ExtensionsPage> createState() => _ExtensionsPageState();
@@ -33,20 +35,30 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 8),
+          padding: const EdgeInsets.fromLTRB(16, 12, 18, 8),
           child: Row(
             children: [
               if (widget.sidebarCollapsed) ...[
                 IconButton(
-                  tooltip: 'Expand sidebar',
+                  tooltip: 'Expand sidebar (Ctrl+B)',
                   onPressed: widget.onToggleSidebar,
-                  icon: const Icon(Icons.menu_open_rounded, size: 20),
+                  icon: const Icon(Icons.view_sidebar_outlined, size: 19),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
               ],
+              FilledButton.tonalIcon(
+                onPressed: widget.onBackToChat,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+                icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                label: const Text('Chat'),
+              ),
+              const SizedBox(width: 12),
               Text(
                 'Tools & MCP',
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
                     ),
@@ -104,12 +116,20 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 860),
-              child: switch (_tab) {
-                0 => _buildMcpList(context, ctrl),
-                1 => _buildPluginsList(context, ctrl),
-                2 => _buildCustomizationsList(context, ctrl),
-                _ => _buildAutomationList(context, ctrl),
-              },
+              child: AnimatedSwitcher(
+                duration: ExpressiveMotion.durationFast,
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                child: KeyedSubtree(
+                  key: ValueKey(_tab),
+                  child: switch (_tab) {
+                    0 => _buildMcpList(context, ctrl),
+                    1 => _buildPluginsList(context, ctrl),
+                    2 => _buildCustomizationsList(context, ctrl),
+                    _ => _buildAutomationList(context, ctrl),
+                  },
+                ),
+              ),
             ),
           ),
         ),

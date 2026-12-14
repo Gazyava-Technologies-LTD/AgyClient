@@ -281,25 +281,35 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             const Spacer()
                           else
                             const SizedBox(width: 6),
-                          Icon(
-                            _thinkingExpanded
-                                ? Icons.expand_less_rounded
-                                : Icons.expand_more_rounded,
-                            size: 16,
-                            color: scheme.onSurfaceVariant,
+                          AnimatedRotation(
+                            turns: _thinkingExpanded ? 0.5 : 0.0,
+                            duration: ExpressiveMotion.durationFast,
+                            curve: ExpressiveMotion.emphasizedDecelerate,
+                            child: Icon(
+                              Icons.expand_more_rounded,
+                              size: 16,
+                              color: scheme.onSurfaceVariant,
+                            ),
                           ),
                         ],
                       ),
-                      if (_thinkingExpanded) ...[
-                        const SizedBox(height: 10),
-                        SelectableText(
-                          step.thinking,
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                height: 1.5,
-                              ),
-                        ),
-                      ],
+                      AnimatedSize(
+                        duration: ExpressiveMotion.durationFast,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        alignment: Alignment.topLeft,
+                        child: _thinkingExpanded
+                            ? Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: SelectableText(
+                                  step.thinking,
+                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                        height: 1.5,
+                                      ),
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
                     ],
                   ),
                 ),

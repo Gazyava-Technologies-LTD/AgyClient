@@ -1,6 +1,8 @@
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'popover_motion.dart';
+
 const String kPresetRequestReview = 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW';
 const String kPresetAuto = 'AGENT_PERMISSION_PRESET_AUTO';
 const String kPresetTurbo = 'AGENT_PERMISSION_PRESET_TURBO';
@@ -112,22 +114,25 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
           targetAnchor: Alignment.topRight,
           followerAnchor: Alignment.bottomRight,
           offset: const Offset(0, -10),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 332, maxWidth: 348),
-            child: Material(
-              color: scheme.surfaceContainerHigh,
-              elevation: 12,
-              shadowColor: Colors.black.withValues(alpha: 0.4),
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final preset in items) _buildOption(context, preset),
-                  ],
+          child: PopoverMotion(
+            alignment: Alignment.bottomRight,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 332, maxWidth: 348),
+              child: Material(
+                color: scheme.surfaceContainerHigh,
+                elevation: 12,
+                shadowColor: Colors.black.withValues(alpha: 0.4),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                clipBehavior: Clip.antiAlias,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final preset in items) _buildOption(context, preset),
+                    ],
+                  ),
                 ),
               ),
             ),

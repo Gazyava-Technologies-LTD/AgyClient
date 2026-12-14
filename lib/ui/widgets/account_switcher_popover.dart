@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import 'popover_motion.dart';
 
 /// Bottom-of-sidebar account pill with an anchored fast account switcher popover
 /// highlighting accounts with Pro/Ultra subscriptions.
@@ -174,99 +175,102 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
           targetAnchor: Alignment.topLeft,
           followerAnchor: Alignment.bottomLeft,
           offset: const Offset(0, -8),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 268, maxWidth: 288),
-            child: Material(
-              color: scheme.surfaceContainerHigh,
-              elevation: 10,
-              shadowColor: Colors.black.withValues(alpha: 0.36),
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-                      child: Row(
-                        children: [
-                          Text(
-                            'Accounts',
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                          const Spacer(),
-                          if (ctrl.proAccounts.isNotEmpty)
+          child: PopoverMotion(
+            alignment: Alignment.bottomLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 268, maxWidth: 288),
+              child: Material(
+                color: scheme.surfaceContainerHigh,
+                elevation: 10,
+                shadowColor: Colors.black.withValues(alpha: 0.36),
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                clipBehavior: Clip.antiAlias,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                        child: Row(
+                          children: [
                             Text(
-                              '${ctrl.proAccounts.length} Pro',
+                              'Accounts',
                               style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.primary,
+                                    color: scheme.onSurfaceVariant,
                                     fontWeight: FontWeight.w600,
                                   ),
                             ),
-                        ],
-                      ),
-                    ),
-                    if (!ctrl.activeAccount.isPro && !ctrl.authStatus.isPro && otherPro != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: FilledButton.tonalIcon(
-                          onPressed: () {
-                            _close();
-                            ctrl.switchAccount(otherPro.id);
-                          },
-                          style: FilledButton.styleFrom(
-                            alignment: Alignment.centerLeft,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(Icons.bolt_rounded, size: 16),
-                          label: Text(
-                            'Switch to Pro (${otherPro.displayTitle})',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                            const Spacer(),
+                            if (ctrl.proAccounts.isNotEmpty)
+                              Text(
+                                '${ctrl.proAccounts.length} Pro',
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                          ],
                         ),
                       ),
-                    for (final acct in accounts)
-                      _accountRow(
+                      if (!ctrl.activeAccount.isPro && !ctrl.authStatus.isPro && otherPro != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: FilledButton.tonalIcon(
+                            onPressed: () {
+                              _close();
+                              ctrl.switchAccount(otherPro.id);
+                            },
+                            style: FilledButton.styleFrom(
+                              alignment: Alignment.centerLeft,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            icon: const Icon(Icons.bolt_rounded, size: 16),
+                            label: Text(
+                              'Switch to Pro (${otherPro.displayTitle})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      for (final acct in accounts)
+                        _accountRow(
+                          context,
+                          account: acct,
+                          selected: acct.id == activeId,
+                          onTap: () {
+                            _close();
+                            ctrl.switchAccount(acct.id);
+                          },
+                        ),
+                      const SizedBox(height: 4),
+                      _actionRow(
                         context,
-                        account: acct,
-                        selected: acct.id == activeId,
+                        icon: Icons.person_add_outlined,
+                        label: 'Add account (Google / Pro)',
                         onTap: () {
                           _close();
-                          ctrl.switchAccount(acct.id);
+                          ctrl.addAccount();
                         },
                       ),
-                    const SizedBox(height: 4),
-                    _actionRow(
-                      context,
-                      icon: Icons.person_add_outlined,
-                      label: 'Add account (Google / Pro)',
-                      onTap: () {
-                        _close();
-                        ctrl.addAccount();
-                      },
-                    ),
-                    _actionRow(
-                      context,
-                      icon: Icons.manage_accounts_outlined,
-                      label: 'Account settings',
-                      onTap: () {
-                        _close();
-                        widget.onOpenSettings();
-                      },
-                    ),
-                  ],
+                      _actionRow(
+                        context,
+                        icon: Icons.manage_accounts_outlined,
+                        label: 'Account settings',
+                        onTap: () {
+                          _close();
+                          widget.onOpenSettings();
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -26,11 +26,27 @@ void main() {
     expect(find.text('Settings'), findsOneWidget);
 
     await tester.tap(find.text('Settings'));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Settings & Diagnostics'), findsOneWidget);
+    expect(find.text('Chat'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Collapse sidebar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.text('Chat'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Settings & Diagnostics'), findsNothing);
+
+    await tester.tap(find.byTooltip('Expand sidebar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
 
     await tester.tap(find.text('Tools & MCP'));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('No MCP servers reported by language_server.'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());

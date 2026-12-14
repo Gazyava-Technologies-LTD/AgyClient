@@ -66,87 +66,173 @@ class _AgyAppShellState extends State<AgyAppShell> {
     final width = MediaQuery.sizeOf(context).width;
     final canShowInspector =
         _section == _ShellSection.chat && _inspectorOpen && width >= 980;
+    final inspectorWidth = width >= 1320 ? 460.0 : 390.0;
 
-    return Scaffold(
-      backgroundColor: scheme.surfaceContainerLowest,
-      body: Column(
-        children: [
-          if (ctrl.lastError != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-              child: ExpressiveNotice(
-                color: scheme.error,
-                icon: Icons.error_outline_rounded,
-                text: ctrl.lastError!,
-                action: TextButton(
-                  onPressed: ctrl.clearError,
-                  child: const Text('Dismiss'),
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+            setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_section != _ShellSection.chat) {
+            setState(() => _section = _ShellSection.chat);
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: scheme.surfaceContainerLowest,
+          body: Column(
+            children: [
+              AnimatedSize(
+                duration: ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                child: ctrl.lastError != null
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                        child: ExpressiveNotice(
+                          color: scheme.error,
+                          icon: Icons.error_outline_rounded,
+                          text: ctrl.lastError!,
+                          action: TextButton(
+                            onPressed: ctrl.clearError,
+                            child: const Text('Dismiss'),
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Row(
+                    children: [
+                      // Smoothly animated collapsible left sidebar
+                      AnimatedContainer(
+                        duration: ExpressiveMotion.durationDefault,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        width: _sidebarCollapsed ? 0 : 278,
+                        child: ClipRect(
+                          child: OverflowBox(
+                            alignment: Alignment.centerLeft,
+                            minWidth: 278,
+                            maxWidth: 278,
+                            child: AnimatedOpacity(
+                              duration: ExpressiveMotion.durationFast,
+                              curve: ExpressiveMotion.emphasizedDecelerate,
+                              opacity: _sidebarCollapsed ? 0.0 : 1.0,
+                              child: IgnorePointer(
+                                ignoring: _sidebarCollapsed,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 10),
+                                  child: _buildSidebar(context, ctrl),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Main floating rounded sheet (form + tonal lift = boundary)
+                      Expanded(
+                        child: Material(
+                          color: scheme.surface,
+                          borderRadius:
+                              ExpressiveShape.radius(ExpressiveShape.extraLarge),
+                          clipBehavior: Clip.antiAlias,
+                          child: AnimatedSwitcher(
+                            duration: ExpressiveMotion.durationFast,
+                            switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                            switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                            transitionBuilder: (child, anim) {
+                              final slide = Tween<Offset>(
+                                begin: const Offset(0, 0.015),
+                                end: Offset.zero,
+                              ).animate(anim);
+                              return FadeTransition(
+                                opacity: anim,
+                                child: SlideTransition(
+                                  position: slide,
+                                  child: child,
+                                ),
+                              );
+                            },
+                            child: switch (_section) {
+                              _ShellSection.chat => ChatPage(
+                                  key: const ValueKey(_ShellSection.chat),
+                                  controller: ctrl,
+                                  sidebarCollapsed: _sidebarCollapsed,
+                                  onToggleSidebar: () => setState(
+                                    () => _sidebarCollapsed = !_sidebarCollapsed,
+                                  ),
+                                  inspectorOpen: _inspectorOpen,
+                                  inspectorTab: _inspectorTab,
+                                  onOpenInspectorTab: _openInspectorTab,
+                                ),
+                              _ShellSection.tools => ExtensionsPage(
+                                  key: const ValueKey(_ShellSection.tools),
+                                  controller: ctrl,
+                                  sidebarCollapsed: _sidebarCollapsed,
+                                  onToggleSidebar: () => setState(
+                                    () => _sidebarCollapsed = !_sidebarCollapsed,
+                                  ),
+                                  onBackToChat: () => setState(
+                                    () => _section = _ShellSection.chat,
+                                  ),
+                                ),
+                              _ShellSection.settings => SettingsPage(
+                                  key: const ValueKey(_ShellSection.settings),
+                                  controller: ctrl,
+                                  sidebarCollapsed: _sidebarCollapsed,
+                                  onToggleSidebar: () => setState(
+                                    () => _sidebarCollapsed = !_sidebarCollapsed,
+                                  ),
+                                  onBackToChat: () => setState(
+                                    () => _section = _ShellSection.chat,
+                                  ),
+                                ),
+                            },
+                          ),
+                        ),
+                      ),
+                      // Smoothly animated collapsible right inspector sheet
+                      AnimatedContainer(
+                        duration: ExpressiveMotion.durationDefault,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        width: canShowInspector ? inspectorWidth + 10 : 0,
+                        child: ClipRect(
+                          child: OverflowBox(
+                            alignment: Alignment.centerRight,
+                            minWidth: inspectorWidth + 10,
+                            maxWidth: inspectorWidth + 10,
+                            child: AnimatedOpacity(
+                              duration: ExpressiveMotion.durationFast,
+                              curve: ExpressiveMotion.emphasizedDecelerate,
+                              opacity: canShowInspector ? 1.0 : 0.0,
+                              child: IgnorePointer(
+                                ignoring: !canShowInspector,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 10),
+                                  child: InspectorPanel(
+                                    controller: ctrl,
+                                    activeTab: _inspectorTab,
+                                    onTabChanged: (t) =>
+                                        setState(() => _inspectorTab = t),
+                                    onClose: () =>
+                                        setState(() => _inspectorOpen = false),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  if (!_sidebarCollapsed) ...[
-                    SizedBox(
-                      width: 268,
-                      child: _buildSidebar(context, ctrl),
-                    ),
-                    const SizedBox(width: 10),
-                  ],
-                  // Main floating rounded sheet (form + tonal lift = boundary, zero 1px borders)
-                  Expanded(
-                    child: Material(
-                      color: scheme.surface,
-                      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-                      clipBehavior: Clip.antiAlias,
-                      child: switch (_section) {
-                        _ShellSection.chat => ChatPage(
-                            controller: ctrl,
-                            sidebarCollapsed: _sidebarCollapsed,
-                            onToggleSidebar: () => setState(
-                              () => _sidebarCollapsed = !_sidebarCollapsed,
-                            ),
-                            inspectorOpen: _inspectorOpen,
-                            inspectorTab: _inspectorTab,
-                            onOpenInspectorTab: _openInspectorTab,
-                          ),
-                        _ShellSection.tools => ExtensionsPage(
-                            controller: ctrl,
-                            sidebarCollapsed: _sidebarCollapsed,
-                            onToggleSidebar: () => setState(
-                              () => _sidebarCollapsed = !_sidebarCollapsed,
-                            ),
-                          ),
-                        _ShellSection.settings => SettingsPage(
-                            controller: ctrl,
-                            sidebarCollapsed: _sidebarCollapsed,
-                            onToggleSidebar: () => setState(
-                              () => _sidebarCollapsed = !_sidebarCollapsed,
-                            ),
-                          ),
-                      },
-                    ),
-                  ),
-                  if (canShowInspector) ...[
-                    const SizedBox(width: 10),
-                    SizedBox(
-                      width: width >= 1320 ? 460 : 390,
-                      child: InspectorPanel(
-                        controller: ctrl,
-                        activeTab: _inspectorTab,
-                        onTabChanged: (t) => setState(() => _inspectorTab = t),
-                        onClose: () => setState(() => _inspectorOpen = false),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -473,64 +559,81 @@ class _AgyAppShellState extends State<AgyAppShell> {
             : null,
         onRefresh: ctrl.refreshConversations,
       ),
-      if (expanded && matchingConvs.isEmpty)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(34, 2, 10, 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'No conversations',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+      AnimatedSize(
+        duration: ExpressiveMotion.durationFast,
+        curve: ExpressiveMotion.emphasizedDecelerate,
+        alignment: Alignment.topCenter,
+        child: expanded
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (matchingConvs.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(34, 2, 10, 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'No conversations',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                  ),
+                            ),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () {
+                              setState(() => _section = _ShellSection.chat);
+                              ctrl.startNewConversationInProject(proj);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              child: Text(
+                                '+ New',
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                ),
-              ),
-              InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () {
-                  setState(() => _section = _ShellSection.chat);
-                  ctrl.startNewConversationInProject(proj);
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  child: Text(
-                    '+ New',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w600,
+                    )
+                  else
+                    for (final c in matchingConvs.take(15))
+                      Padding(
+                        padding: const EdgeInsets.only(left: 14),
+                        child: _SidebarConversationTile(
+                          item: c,
+                          selected: _section == _ShellSection.chat &&
+                              c.cascadeId == ctrl.activeCascadeId,
+                          onTap: () {
+                            setState(() => _section = _ShellSection.chat);
+                            ctrl.selectConversation(c.cascadeId);
+                          },
+                          onTogglePin: () => ctrl.updateConversationAnnotations(
+                            c.cascadeId,
+                            pinned: !c.pinned,
+                          ),
+                          onRename: () => _promptRename(context, ctrl, c),
+                          onFork: () {
+                            setState(() => _section = _ShellSection.chat);
+                            ctrl.forkConversation(c.cascadeId);
+                          },
+                          onCopyMarkdown: () =>
+                              _copyConversationMarkdown(context, ctrl, c.cascadeId),
+                          onDelete: () => ctrl.deleteConversation(c.cascadeId),
                         ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      if (expanded)
-        for (final c in matchingConvs.take(15))
-          Padding(
-            padding: const EdgeInsets.only(left: 14),
-            child: _SidebarConversationTile(
-              item: c,
-              selected:
-                  _section == _ShellSection.chat && c.cascadeId == ctrl.activeCascadeId,
-              onTap: () {
-                setState(() => _section = _ShellSection.chat);
-                ctrl.selectConversation(c.cascadeId);
-              },
-              onTogglePin: () => ctrl.updateConversationAnnotations(
-                c.cascadeId,
-                pinned: !c.pinned,
-              ),
-              onRename: () => _promptRename(context, ctrl, c),
-              onFork: () {
-                setState(() => _section = _ShellSection.chat);
-                ctrl.forkConversation(c.cascadeId);
-              },
-              onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
-              onDelete: () => ctrl.deleteConversation(c.cascadeId),
-            ),
-          ),
+                      ),
+                ],
+              )
+            : const SizedBox.shrink(),
+      ),
     ];
   }
 
@@ -767,12 +870,15 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
               padding: const EdgeInsets.fromLTRB(8, 5, 6, 5),
               child: Row(
                 children: [
-                  Icon(
-                    widget.expanded
-                        ? Icons.keyboard_arrow_down_rounded
-                        : Icons.chevron_right_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
+                  AnimatedRotation(
+                    turns: widget.expanded ? 0.25 : 0.0,
+                    duration: ExpressiveMotion.durationFast,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(width: 4),
                   Icon(

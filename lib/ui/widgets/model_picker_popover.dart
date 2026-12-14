@@ -5,6 +5,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import 'popover_motion.dart';
 
 /// Antigravity 2.0 grouped model picker bound to its trigger button via
 /// [OverlayPortal] + [CompositedTransformTarget]/[CompositedTransformFollower]
@@ -192,22 +193,40 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              _buildModelMenuCard(context, groups),
-              if (_usageFlyoutOpen)
-                MouseRegion(
-                  onEnter: (_) {
-                    _hoveringUsageCard = true;
-                    _openUsageFlyout();
-                  },
-                  onExit: (_) {
-                    _hoveringUsageCard = false;
-                    _scheduleCloseUsageFlyout();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: _buildUsageFlyoutCard(context, groups),
+              PopoverMotion(
+                alignment: Alignment.bottomLeft,
+                child: _buildModelMenuCard(context, groups),
+              ),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 170),
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                transitionBuilder: (child, anim) => FadeTransition(
+                  opacity: anim,
+                  child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.95, end: 1.0).animate(anim),
+                    alignment: Alignment.bottomLeft,
+                    child: child,
                   ),
                 ),
+                child: _usageFlyoutOpen
+                    ? MouseRegion(
+                        key: const ValueKey('usage_flyout'),
+                        onEnter: (_) {
+                          _hoveringUsageCard = true;
+                          _openUsageFlyout();
+                        },
+                        onExit: (_) {
+                          _hoveringUsageCard = false;
+                          _scheduleCloseUsageFlyout();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: _buildUsageFlyoutCard(context, groups),
+                        ),
+                      )
+                    : const SizedBox.shrink(key: ValueKey('usage_empty')),
+              ),
             ],
           ),
         ),
@@ -459,39 +478,48 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                         const SizedBox(width: 3),
                       ],
                       if (group.variants.length > 1)
-                        Icon(
-                          isExpanded
-                              ? Icons.keyboard_arrow_down_rounded
-                              : Icons.chevron_right_rounded,
-                          size: 15,
-                          color: scheme.onSurfaceVariant,
+                        AnimatedRotation(
+                          turns: isExpanded ? 0.25 : 0.0,
+                          duration: ExpressiveMotion.durationFast,
+                          curve: ExpressiveMotion.emphasizedDecelerate,
+                          child: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 15,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
                     ],
                   ),
                 ),
               ),
-              if (isExpanded)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
-                  child: Wrap(
-                    spacing: 5,
-                    runSpacing: 5,
-                    children: [
-                      for (final v in group.variants)
-                        _effortPill(
-                          context,
-                          option: v,
-                          selected: widget.selected?.id == v.id,
-                          onTap: v.disabled
-                              ? null
-                              : () {
-                                  _closePopover();
-                                  widget.onSelected(v);
-                                },
+              AnimatedSize(
+                duration: ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: Alignment.topCenter,
+                child: isExpanded
+                    ? Padding(
+                        padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
+                        child: Wrap(
+                          spacing: 5,
+                          runSpacing: 5,
+                          children: [
+                            for (final v in group.variants)
+                              _effortPill(
+                                context,
+                                option: v,
+                                selected: widget.selected?.id == v.id,
+                                onTap: v.disabled
+                                    ? null
+                                    : () {
+                                        _closePopover();
+                                        widget.onSelected(v);
+                                      },
+                              ),
+                          ],
                         ),
-                    ],
-                  ),
-                ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ],
           ),
         ),

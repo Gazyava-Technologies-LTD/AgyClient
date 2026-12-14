@@ -15,11 +15,13 @@ class SettingsPage extends StatefulWidget {
     required this.controller,
     required this.sidebarCollapsed,
     required this.onToggleSidebar,
+    required this.onBackToChat,
   });
 
   final AgyController controller;
   final bool sidebarCollapsed;
   final VoidCallback onToggleSidebar;
+  final VoidCallback onBackToChat;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -54,34 +56,50 @@ class _SettingsPageState extends State<SettingsPage> {
     final settings = ctrl.settings;
     final auth = ctrl.authStatus;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
+    return Column(
       children: [
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    if (widget.sidebarCollapsed) ...[
-                      IconButton(
-                        tooltip: 'Expand sidebar',
-                        onPressed: widget.onToggleSidebar,
-                        icon: const Icon(Icons.menu_open_rounded, size: 20),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Text(
-                      'Settings & Diagnostics',
-                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
-                          ),
-                    ),
-                  ],
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          child: Row(
+            children: [
+              if (widget.sidebarCollapsed) ...[
+                IconButton(
+                  tooltip: 'Expand sidebar (Ctrl+B)',
+                  onPressed: widget.onToggleSidebar,
+                  icon: const Icon(Icons.view_sidebar_outlined, size: 19),
                 ),
+                const SizedBox(width: 4),
+              ],
+              FilledButton.tonalIcon(
+                onPressed: widget.onBackToChat,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                ),
+                icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                label: const Text('Chat'),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Settings & Diagnostics',
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.3,
+                    ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 6, 24, 28),
+            children: [
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
 
                 const ExpressiveSectionHeader(
                   'Account & Authentication',
@@ -419,28 +437,31 @@ class _SettingsPageState extends State<SettingsPage> {
                   children: [
                     ExpressiveGroupTile(
                       color: scheme.surfaceContainerLow,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Theme mode',
-                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                          const SizedBox(height: 10),
-                          SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(value: 'system', label: Text('System')),
-                              ButtonSegment(value: 'light', label: Text('Light')),
-                              ButtonSegment(value: 'dark', label: Text('Dark')),
-                            ],
-                            selected: {settings.themeMode},
-                            onSelectionChanged: (s) => ctrl.updateClientSettings(
-                              settings.copyWith(themeMode: s.first),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Theme mode',
+                              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 10),
+                            SegmentedButton<String>(
+                              segments: const [
+                                ButtonSegment(value: 'system', label: Text('System')),
+                                ButtonSegment(value: 'light', label: Text('Light')),
+                                ButtonSegment(value: 'dark', label: Text('Dark')),
+                              ],
+                              selected: {settings.themeMode},
+                              onSelectionChanged: (s) => ctrl.updateClientSettings(
+                                settings.copyWith(themeMode: s.first),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     ExpressiveGroupTile(
@@ -568,6 +589,9 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
           ),
+        ),
+      ],
+    ),
         ),
       ],
     );
