@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../theme.dart';
+import '../widgets/permission_picker_popover.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) settings screen built with
 /// `ExpressiveSectionHeader`, `ExpressiveGroup`, `ExpressiveGroupTile`, and `ExpressiveCard`.
@@ -188,6 +189,40 @@ class _SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                       ),
+                  ],
+                ),
+
+                const ExpressiveSectionHeader(
+                  'Local Permissions',
+                  icon: Icons.shield_outlined,
+                ),
+                ExpressiveGroup(
+                  children: [
+                    _permissionSettingTile(
+                      context,
+                      ctrl: ctrl,
+                      preset: kPresetRequestReview,
+                      icon: Icons.lock_outline_rounded,
+                      title: 'Request Review',
+                      description:
+                          'Run commands in sandbox; ask before sensitive operations.',
+                    ),
+                    _permissionSettingTile(
+                      context,
+                      ctrl: ctrl,
+                      preset: kPresetAuto,
+                      icon: Icons.shield_outlined,
+                      title: 'Auto',
+                      description: 'Automatically decide if commands run.',
+                    ),
+                    _permissionSettingTile(
+                      context,
+                      ctrl: ctrl,
+                      preset: kPresetTurbo,
+                      icon: Icons.gpp_maybe_outlined,
+                      title: 'Turbo',
+                      description: 'Run all commands without restrictions.',
+                    ),
                   ],
                 ),
 
@@ -472,6 +507,61 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _permissionSettingTile(
+    BuildContext context, {
+    required AgyController ctrl,
+    required String preset,
+    required IconData icon,
+    required String title,
+    required String description,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = ctrl.globalPermissionPreset == preset;
+    return ExpressiveGroupTile(
+      color: selected
+          ? scheme.secondaryContainer.withValues(alpha: 0.65)
+          : scheme.surfaceContainerLow,
+      onTap: ctrl.serverStatus.isRunning
+          ? () => ctrl.setPermissionPreset(preset, saveAsGlobal: true)
+          : null,
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 20,
+            color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: selected
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                      ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  description,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          if (selected)
+            Icon(Icons.check_rounded, size: 18, color: scheme.primary),
+        ],
+      ),
     );
   }
 }

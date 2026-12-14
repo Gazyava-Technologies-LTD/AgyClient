@@ -31,6 +31,8 @@ class AgyController extends ChangeNotifier {
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
+  String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+  String? _localPermissionPreset;
   Map<String, dynamic> _quotaRaw = const {};
   List<QuotaSummaryGroup> _quotaGroups = const [];
   Map<String, dynamic> _userSettingsRaw = const {};
@@ -88,6 +90,9 @@ class AgyController extends ChangeNotifier {
   List<ModelOption> get models => _models;
   List<ModelModeOption> get modelModes => _modelModes;
   String get plannerMode => _plannerMode;
+  String get globalPermissionPreset => _globalPermissionPreset;
+  String get effectivePermissionPreset =>
+      _localPermissionPreset ?? _globalPermissionPreset;
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
   Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
@@ -502,6 +507,33 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setPermissionPreset(
+    String preset, {
+    bool saveAsGlobal = false,
+  }) async {
+    _localPermissionPreset = preset;
+    if (saveAsGlobal) {
+      _globalPermissionPreset = preset;
+    }
+    notifyListeners();
+    if (saveAsGlobal && _serverStatus.isRunning) {
+      try {
+        await rpc('UpdatePermissionSettings', {'preset': preset});
+        await refreshServerSettings();
+      } catch (e) {
+        _lastError = e.toString();
+        notifyListeners();
+      }
+    }
+  }
+
+  void startNewConversationInProject(ProjectItem proj) {
+    if (proj.workspaceUris.isNotEmpty) {
+      unawaited(openWorkspace(proj.workspaceUris.first));
+    }
+    startNewDraft();
+  }
+
   void selectModel(ModelOption option) {
     updateClientSettings(_settings.copyWith(selectedModel: option.id));
   }
@@ -689,6 +721,7 @@ class AgyController extends ChangeNotifier {
   void startNewDraft() {
     _backend.stopStream('agent_state');
     _activeCascadeId = null;
+    _localPermissionPreset = null;
     _activeSteps.clear();
     _activeDiffs = const [];
     _activeRunStatus = '';
@@ -737,6 +770,11 @@ class AgyController extends ChangeNotifier {
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
       'conversational': {
         'agenticMode': _plannerMode != 'fast',
+      },
+      'toolConfig': {
+        'permissionConfig': {
+          'effectivePermissionPreset': effectivePermissionPreset,
+        },
       },
     };
     final body = <String, dynamic>{
@@ -860,9 +898,14 @@ class AgyController extends ChangeNotifier {
 
   Future<void> forkActiveConversation() async {
     final id = _activeCascadeId;
-    if (id == null || !_serverStatus.isRunning) return;
+    if (id == null) return;
+    await forkConversation(id);
+  }
+
+  Future<void> forkConversation(String cascadeId) async {
+    if (!_serverStatus.isRunning) return;
     try {
-      final resp = await rpc('ForkConversation', {'cascadeId': id});
+      final resp = await rpc('ForkConversation', {'cascadeId': cascadeId});
       final newId = resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
       await refreshConversations();
       if (newId != null && newId.isNotEmpty) {
@@ -876,9 +919,14 @@ class AgyController extends ChangeNotifier {
 
   Future<String?> exportActiveMarkdown() async {
     final id = _activeCascadeId;
-    if (id == null || !_serverStatus.isRunning) return null;
+    if (id == null) return null;
+    return exportConversationMarkdown(id);
+  }
+
+  Future<String?> exportConversationMarkdown(String cascadeId) async {
+    if (!_serverStatus.isRunning) return null;
     try {
-      final resp = await rpc('ConvertTrajectoryToMarkdown', {'cascadeId': id});
+      final resp = await rpc('ConvertTrajectoryToMarkdown', {'cascadeId': cascadeId});
       return resp['markdown']?.toString();
     } catch (e) {
       _lastError = e.toString();
@@ -1304,6 +1352,10 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
     try {
       _permissionSettingsRaw = await rpc('GetPermissionSettings');
+      final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
+      if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
+        _globalPermissionPreset = gp;
+      }
     } catch (_) {}
     notifyListeners();
   }

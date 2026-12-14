@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -56,6 +59,93 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
     if (uri != null) {
       await widget.controller.openWorkspace(uri.toString());
+    }
+  }
+
+  Future<void> _showFileContextMenu(
+    BuildContext context,
+    AgyController ctrl,
+    WorkspaceEntry entry,
+    Offset globalPos,
+  ) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+      Offset.zero & overlay.size,
+    );
+    final fsPath = fileUriToPath(entry.uri);
+    final action = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        PopupMenuItem(
+          value: 'open',
+          child: Row(
+            children: [
+              Icon(
+                entry.isDirectory
+                    ? Icons.folder_open_rounded
+                    : Icons.description_outlined,
+                size: 15,
+              ),
+              const SizedBox(width: 8),
+              const Text('Open'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'copy_path',
+          child: Row(
+            children: [
+              Icon(Icons.copy_rounded, size: 15),
+              SizedBox(width: 8),
+              Text('Copy Path'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'reveal',
+          child: Row(
+            children: [
+              Icon(Icons.open_in_new_rounded, size: 15),
+              SizedBox(width: 8),
+              Text('Reveal in Explorer'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (action == 'open') {
+      if (entry.isDirectory) {
+        await ctrl.loadDirectory(entry.uri);
+      } else {
+        await ctrl.openFile(entry.uri);
+      }
+    } else if (action == 'copy_path') {
+      await Clipboard.setData(ClipboardData(text: fsPath));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Path copied to clipboard'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } else if (action == 'reveal') {
+      try {
+        if (Platform.isWindows) {
+          await Process.start('explorer.exe', [
+            if (entry.isDirectory) fsPath else '/select,$fsPath',
+          ]);
+        } else if (Platform.isMacOS) {
+          await Process.start('open', [if (!entry.isDirectory) '-R', fsPath]);
+        } else {
+          await Process.start('xdg-open', [
+            entry.isDirectory ? fsPath : p.dirname(fsPath),
+          ]);
+        }
+      } catch (_) {}
     }
   }
 
@@ -280,33 +370,37 @@ class _InspectorPanelState extends State<InspectorPanel> {
                       itemBuilder: (context, i) {
                         final e = ctrl.dirEntries[i];
                         final selected = e.uri == ctrl.openedFileUri;
-                        return ListTile(
-                          dense: true,
-                          selected: selected,
-                          selectedTileColor: scheme.secondaryContainer,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                        return GestureDetector(
+                          onSecondaryTapDown: (d) =>
+                              _showFileContextMenu(context, ctrl, e, d.globalPosition),
+                          child: ListTile(
+                            dense: true,
+                            selected: selected,
+                            selectedTileColor: scheme.secondaryContainer,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            leading: Icon(
+                              e.isDirectory
+                                  ? Icons.folder_rounded
+                                  : Icons.description_outlined,
+                              size: 17,
+                              color: e.isDirectory ? scheme.primary : scheme.onSurfaceVariant,
+                            ),
+                            title: Text(
+                              e.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            onTap: () {
+                              if (e.isDirectory) {
+                                ctrl.loadDirectory(e.uri);
+                              } else {
+                                ctrl.openFile(e.uri);
+                              }
+                            },
                           ),
-                          leading: Icon(
-                            e.isDirectory
-                                ? Icons.folder_rounded
-                                : Icons.description_outlined,
-                            size: 17,
-                            color: e.isDirectory ? scheme.primary : scheme.onSurfaceVariant,
-                          ),
-                          title: Text(
-                            e.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                          onTap: () {
-                            if (e.isDirectory) {
-                              ctrl.loadDirectory(e.uri);
-                            } else {
-                              ctrl.openFile(e.uri);
-                            }
-                          },
                         );
                       },
                     ),

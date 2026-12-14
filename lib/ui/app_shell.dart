@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -345,6 +348,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
                       pinned: !c.pinned,
                     ),
                     onRename: () => _promptRename(context, ctrl, c),
+                    onFork: () {
+                      setState(() => _section = _ShellSection.chat);
+                      ctrl.forkConversation(c.cascadeId);
+                    },
+                    onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
                     onDelete: () => ctrl.deleteConversation(c.cascadeId),
                   ),
               ],
@@ -352,7 +360,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
                   child: Text(
-                    'Workspaces',
+                    'Projects',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                           fontWeight: FontWeight.w600,
@@ -387,6 +395,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
                       pinned: !c.pinned,
                     ),
                     onRename: () => _promptRename(context, ctrl, c),
+                    onFork: () {
+                      setState(() => _section = _ShellSection.chat);
+                      ctrl.forkConversation(c.cascadeId);
+                    },
+                    onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
                     onDelete: () => ctrl.deleteConversation(c.cascadeId),
                   ),
               ],
@@ -526,70 +539,43 @@ class _AgyAppShellState extends State<AgyAppShell> {
         query.isNotEmpty || _expandedProjects.contains(proj.id);
 
     return [
-      Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () {
-            setState(() {
-              if (_expandedProjects.contains(proj.id)) {
-                _expandedProjects.remove(proj.id);
-              } else {
-                _expandedProjects.add(proj.id);
-              }
-            });
-            if (proj.workspaceUris.isNotEmpty) {
-              ctrl.openWorkspace(proj.workspaceUris.first);
+      _SidebarProjectRow(
+        project: proj,
+        expanded: expanded,
+        conversationCount: matchingConvs.length,
+        onToggleExpand: () {
+          setState(() {
+            if (_expandedProjects.contains(proj.id)) {
+              _expandedProjects.remove(proj.id);
+            } else {
+              _expandedProjects.add(proj.id);
             }
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            child: Row(
-              children: [
-                Icon(
-                  expanded
-                      ? Icons.keyboard_arrow_down_rounded
-                      : Icons.chevron_right_rounded,
-                  size: 16,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Icon(
-                  expanded ? Icons.folder_open_rounded : Icons.folder_outlined,
-                  size: 15,
-                  color: matchingConvs.isNotEmpty ? scheme.tertiary : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    proj.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                ),
-                if (matchingConvs.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '${matchingConvs.length}',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
+          });
+          if (proj.workspaceUris.isNotEmpty) {
+            ctrl.openWorkspace(proj.workspaceUris.first);
+          }
+        },
+        onNewConversation: () {
+          setState(() {
+            _section = _ShellSection.chat;
+            _expandedProjects.add(proj.id);
+          });
+          ctrl.startNewConversationInProject(proj);
+        },
+        onOpenFiles: proj.workspaceUris.isNotEmpty
+            ? () {
+                ctrl.openWorkspace(proj.workspaceUris.first);
+                setState(() {
+                  _section = _ShellSection.chat;
+                  _inspectorOpen = true;
+                  _inspectorTab = InspectorTab.files;
+                });
+              }
+            : null,
+        onRevealInExplorer: proj.workspaceUris.isNotEmpty
+            ? () => _revealInFileManager(fileUriToPath(proj.workspaceUris.first))
+            : null,
+        onRefresh: ctrl.refreshConversations,
       ),
       if (expanded && matchingConvs.isEmpty)
         Padding(
@@ -608,10 +594,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 borderRadius: BorderRadius.circular(999),
                 onTap: () {
                   setState(() => _section = _ShellSection.chat);
-                  if (proj.workspaceUris.isNotEmpty) {
-                    ctrl.openWorkspace(proj.workspaceUris.first);
-                  }
-                  ctrl.startNewDraft();
+                  ctrl.startNewConversationInProject(proj);
                 },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -644,6 +627,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 pinned: !c.pinned,
               ),
               onRename: () => _promptRename(context, ctrl, c),
+              onFork: () {
+                setState(() => _section = _ShellSection.chat);
+                ctrl.forkConversation(c.cascadeId);
+              },
+              onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
               onDelete: () => ctrl.deleteConversation(c.cascadeId),
             ),
           ),
@@ -742,11 +730,249 @@ class _AgyAppShellState extends State<AgyAppShell> {
     }
   }
 
+  Future<void> _copyConversationMarkdown(
+    BuildContext context,
+    AgyController ctrl,
+    String cascadeId,
+  ) async {
+    final md = await ctrl.exportConversationMarkdown(cascadeId);
+    if (md != null && md.isNotEmpty) {
+      await Clipboard.setData(ClipboardData(text: md));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Conversation copied as Markdown'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _revealInFileManager(String fsPath) async {
+    if (fsPath.isEmpty) return;
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', [fsPath]);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [fsPath]);
+      } else {
+        await Process.start('xdg-open', [fsPath]);
+      }
+    } catch (_) {}
+  }
+
   String _initials(AuthStatus auth) {
     final src = auth.userName.isNotEmpty
         ? auth.userName
         : (auth.userEmail.isNotEmpty ? auth.userEmail : 'A');
     return src.substring(0, 1).toUpperCase();
+  }
+}
+
+class _SidebarProjectRow extends StatefulWidget {
+  const _SidebarProjectRow({
+    required this.project,
+    required this.expanded,
+    required this.conversationCount,
+    required this.onToggleExpand,
+    required this.onNewConversation,
+    required this.onOpenFiles,
+    required this.onRevealInExplorer,
+    required this.onRefresh,
+  });
+
+  final ProjectItem project;
+  final bool expanded;
+  final int conversationCount;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onNewConversation;
+  final VoidCallback? onOpenFiles;
+  final VoidCallback? onRevealInExplorer;
+  final VoidCallback onRefresh;
+
+  @override
+  State<_SidebarProjectRow> createState() => _SidebarProjectRowState();
+}
+
+class _SidebarProjectRowState extends State<_SidebarProjectRow> {
+  bool _hovered = false;
+
+  Future<void> _openContextMenu(Offset globalPos) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+      Offset.zero & overlay.size,
+    );
+    final selected = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        const PopupMenuItem(
+          value: 'new',
+          child: Row(
+            children: [
+              Icon(Icons.add_rounded, size: 16),
+              SizedBox(width: 8),
+              Text('New Conversation in Project'),
+            ],
+          ),
+        ),
+        if (widget.onOpenFiles != null)
+          const PopupMenuItem(
+            value: 'files',
+            child: Row(
+              children: [
+                Icon(Icons.folder_copy_outlined, size: 16),
+                SizedBox(width: 8),
+                Text('Open in Files'),
+              ],
+            ),
+          ),
+        if (widget.onRevealInExplorer != null)
+          const PopupMenuItem(
+            value: 'explorer',
+            child: Row(
+              children: [
+                Icon(Icons.open_in_new_rounded, size: 16),
+                SizedBox(width: 8),
+                Text('Open Folder in Explorer'),
+              ],
+            ),
+          ),
+        const PopupMenuItem(
+          value: 'refresh',
+          child: Row(
+            children: [
+              Icon(Icons.refresh_rounded, size: 16),
+              SizedBox(width: 8),
+              Text('Refresh'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (selected == 'new') widget.onNewConversation();
+    if (selected == 'files') widget.onOpenFiles?.call();
+    if (selected == 'explorer') widget.onRevealInExplorer?.call();
+    if (selected == 'refresh') widget.onRefresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapDown: (d) => _openContextMenu(d.globalPosition),
+        child: Material(
+          color: _hovered ? scheme.surfaceContainerLow : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: widget.onToggleExpand,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 5, 6, 5),
+              child: Row(
+                children: [
+                  Icon(
+                    widget.expanded
+                        ? Icons.keyboard_arrow_down_rounded
+                        : Icons.chevron_right_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    widget.expanded ? Icons.folder_open_rounded : Icons.folder_outlined,
+                    size: 15,
+                    color: widget.conversationCount > 0
+                        ? scheme.tertiary
+                        : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      widget.project.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                  if (_hovered) ...[
+                    Builder(
+                      builder: (btnCtx) => Tooltip(
+                        message: 'Project actions',
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () {
+                            final box = btnCtx.findRenderObject() as RenderBox?;
+                            if (box != null) {
+                              final pos = box.localToGlobal(
+                                Offset(0, box.size.height),
+                              );
+                              _openContextMenu(pos);
+                            }
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              Icons.more_vert_rounded,
+                              size: 15,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Tooltip(
+                      message: 'New Conversation in Project',
+                      child: Material(
+                        color: scheme.surfaceContainerHigh,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: widget.onNewConversation,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              Icons.add_rounded,
+                              size: 15,
+                              color: scheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else if (widget.conversationCount > 0) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '${widget.conversationCount}',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -757,6 +983,8 @@ class _SidebarConversationTile extends StatefulWidget {
     required this.onTap,
     required this.onTogglePin,
     required this.onRename,
+    required this.onFork,
+    required this.onCopyMarkdown,
     required this.onDelete,
   });
 
@@ -765,6 +993,8 @@ class _SidebarConversationTile extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback onTogglePin;
   final VoidCallback onRename;
+  final VoidCallback onFork;
+  final VoidCallback onCopyMarkdown;
   final VoidCallback onDelete;
 
   @override
@@ -774,86 +1004,173 @@ class _SidebarConversationTile extends StatefulWidget {
 class _SidebarConversationTileState extends State<_SidebarConversationTile> {
   bool _hovered = false;
 
+  Future<void> _openContextMenu(Offset globalPos) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+      Offset.zero & overlay.size,
+    );
+    final selected = await showMenu<String>(
+      context: context,
+      position: position,
+      items: [
+        const PopupMenuItem(
+          value: 'open',
+          child: Row(
+            children: [
+              Icon(Icons.chat_bubble_outline_rounded, size: 15),
+              SizedBox(width: 8),
+              Text('Open'),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'pin',
+          child: Row(
+            children: [
+              Icon(
+                widget.item.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                size: 15,
+              ),
+              const SizedBox(width: 8),
+              Text(widget.item.pinned ? 'Unpin' : 'Pin'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'rename',
+          child: Row(
+            children: [
+              Icon(Icons.edit_outlined, size: 15),
+              SizedBox(width: 8),
+              Text('Rename'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'fork',
+          child: Row(
+            children: [
+              Icon(Icons.fork_right_rounded, size: 15),
+              SizedBox(width: 8),
+              Text('Fork'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'markdown',
+          child: Row(
+            children: [
+              Icon(Icons.copy_rounded, size: 15),
+              SizedBox(width: 8),
+              Text('Copy as Markdown'),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'delete',
+          child: Row(
+            children: [
+              Icon(Icons.delete_outline_rounded, size: 15),
+              SizedBox(width: 8),
+              Text('Delete'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (selected == 'open') widget.onTap();
+    if (selected == 'pin') widget.onTogglePin();
+    if (selected == 'rename') widget.onRename();
+    if (selected == 'fork') widget.onFork();
+    if (selected == 'markdown') widget.onCopyMarkdown();
+    if (selected == 'delete') widget.onDelete();
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 1),
-        child: Material(
-          color: widget.selected
-              ? scheme.secondaryContainer
-              : (_hovered ? scheme.surfaceContainerLow : Colors.transparent),
-          borderRadius: BorderRadius.circular(14),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: widget.onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  if (widget.item.isRunning || widget.item.isWaitingForUser) ...[
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: widget.item.isRunning ? scheme.primary : scheme.tertiary,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onSecondaryTapDown: (d) => _openContextMenu(d.globalPosition),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 1),
+          child: Material(
+            color: widget.selected
+                ? scheme.secondaryContainer
+                : (_hovered ? scheme.surfaceContainerLow : Colors.transparent),
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: widget.onTap,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Row(
+                  children: [
+                    if (widget.item.isRunning || widget.item.isWaitingForUser) ...[
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: widget.item.isRunning ? scheme.primary : scheme.tertiary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ] else if (widget.item.pinned) ...[
+                      Icon(
+                        Icons.push_pin_rounded,
+                        size: 13,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Text(
+                        widget.item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontWeight:
+                                  widget.selected ? FontWeight.w600 : FontWeight.w400,
+                              color: widget.selected
+                                  ? scheme.onSecondaryContainer
+                                  : scheme.onSurface,
+                            ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                  ] else if (widget.item.pinned) ...[
-                    Icon(
-                      Icons.push_pin_rounded,
-                      size: 13,
-                      color: scheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  Expanded(
-                    child: Text(
-                      widget.item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight:
-                                widget.selected ? FontWeight.w600 : FontWeight.w400,
-                            color: widget.selected
-                                ? scheme.onSecondaryContainer
-                                : scheme.onSurface,
+                    if (_hovered)
+                      Builder(
+                        builder: (btnCtx) => Tooltip(
+                          message: 'Conversation actions',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () {
+                              final box = btnCtx.findRenderObject() as RenderBox?;
+                              if (box != null) {
+                                final pos = box.localToGlobal(
+                                  Offset(0, box.size.height),
+                                );
+                                _openContextMenu(pos);
+                              }
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.more_vert_rounded,
+                                size: 15,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
                           ),
-                    ),
-                  ),
-                  if (_hovered)
-                    PopupMenuButton<String>(
-                      padding: EdgeInsets.zero,
-                      iconSize: 15,
-                      tooltip: 'More',
-                      onSelected: (v) {
-                        if (v == 'pin') widget.onTogglePin();
-                        if (v == 'rename') widget.onRename();
-                        if (v == 'delete') widget.onDelete();
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: 'pin',
-                          child: Text(widget.item.pinned ? 'Unpin' : 'Pin'),
-                        ),
-                        const PopupMenuItem(value: 'rename', child: Text('Rename')),
-                        const PopupMenuItem(value: 'delete', child: Text('Delete')),
-                      ],
-                      child: Padding(
-                        padding: const EdgeInsets.all(2),
-                        child: Icon(
-                          Icons.more_horiz_rounded,
-                          size: 15,
-                          color: scheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

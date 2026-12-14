@@ -1,0 +1,275 @@
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+const String kPresetRequestReview = 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW';
+const String kPresetAuto = 'AGENT_PERMISSION_PRESET_AUTO';
+const String kPresetTurbo = 'AGENT_PERMISSION_PRESET_TURBO';
+
+/// Antigravity 2.0 local permissions selector (`Request Review` / `Auto` / `Turbo`)
+/// anchored to its composer pill via [OverlayPortal] + [CompositedTransformTarget/Follower].
+class PermissionPickerButton extends StatefulWidget {
+  const PermissionPickerButton({
+    super.key,
+    required this.effectivePreset,
+    required this.globalPreset,
+    required this.onSelected,
+  });
+
+  final String effectivePreset;
+  final String globalPreset;
+  final ValueChanged<String> onSelected;
+
+  @override
+  State<PermissionPickerButton> createState() => _PermissionPickerButtonState();
+}
+
+class _PermissionPickerButtonState extends State<PermissionPickerButton> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _portalCtrl = OverlayPortalController();
+
+  void _toggle() {
+    if (_portalCtrl.isShowing) {
+      _portalCtrl.hide();
+    } else {
+      _portalCtrl.show();
+    }
+    setState(() {});
+  }
+
+  void _close() {
+    if (_portalCtrl.isShowing) {
+      _portalCtrl.hide();
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final meta = _metaFor(widget.effectivePreset);
+
+    return OverlayPortal(
+      controller: _portalCtrl,
+      overlayChildBuilder: _buildOverlay,
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: _toggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(meta.icon, size: 15, color: scheme.onSurfaceVariant),
+                  const SizedBox(width: 6),
+                  Text(
+                    meta.label,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    _portalCtrl.isShowing
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOverlay(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const items = [
+      kPresetRequestReview,
+      kPresetAuto,
+      kPresetTurbo,
+    ];
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: _close,
+          ),
+        ),
+        CompositedTransformFollower(
+          link: _layerLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topRight,
+          followerAnchor: Alignment.bottomRight,
+          offset: const Offset(0, -10),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 332, maxWidth: 348),
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              elevation: 12,
+              shadowColor: Colors.black.withValues(alpha: 0.4),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final preset in items) _buildOption(context, preset),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOption(BuildContext context, String preset) {
+    final scheme = Theme.of(context).colorScheme;
+    final meta = _metaFor(preset);
+    final selected = widget.effectivePreset == preset;
+    final isFromSettings = widget.globalPreset == preset;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: selected
+            ? scheme.secondaryContainer.withValues(alpha: 0.72)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            _close();
+            widget.onSelected(preset);
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(
+                  meta.icon,
+                  size: 18,
+                  color: selected
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            meta.label,
+                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: selected
+                                      ? scheme.onSecondaryContainer
+                                      : scheme.onSurface,
+                                ),
+                          ),
+                          if (isFromSettings) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'From settings',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          fontSize: 10.5,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Icon(
+                                    Icons.info_outline_rounded,
+                                    size: 11,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        meta.description,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.3,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (selected) ...[
+                  const SizedBox(width: 8),
+                  Icon(Icons.check_rounded, size: 17, color: scheme.primary),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  _PresetMeta _metaFor(String preset) => switch (preset) {
+        kPresetRequestReview => const _PresetMeta(
+            label: 'Request Review',
+            description: 'Run commands in sandbox; ask before sensitive operations.',
+            icon: Icons.lock_outline_rounded,
+          ),
+        kPresetTurbo => const _PresetMeta(
+            label: 'Turbo',
+            description: 'Run all commands without restrictions.',
+            icon: Icons.gpp_maybe_outlined,
+          ),
+        _ => const _PresetMeta(
+            label: 'Auto',
+            description: 'Automatically decide if commands run.',
+            icon: Icons.shield_outlined,
+          ),
+      };
+}
+
+class _PresetMeta {
+  const _PresetMeta({
+    required this.label,
+    required this.description,
+    required this.icon,
+  });
+
+  final String label;
+  final String description;
+  final IconData icon;
+}

@@ -71,13 +71,15 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(
-          color: scheme.surfaceContainerHigh,
+          color: _portalCtrl.isShowing
+              ? scheme.surfaceContainerHigh
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(999),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: widget.models.isEmpty ? null : _togglePopover,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -108,7 +110,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                           ),
                     ),
                   ],
-                  const SizedBox(width: 3),
+                  const SizedBox(width: 2),
                   Icon(
                     _portalCtrl.isShowing
                         ? Icons.keyboard_arrow_up_rounded
@@ -150,7 +152,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             children: [
               _buildModelMenuCard(context, groups),
               if (_usageFlyoutOpen) ...[
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 _buildUsageFlyoutCard(context, groups),
               ],
             ],
@@ -165,37 +167,38 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     List<ModelFamilyGroup> groups,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    const width = 356.0;
+    const width = 294.0;
 
     return ConstrainedBox(
       constraints: const BoxConstraints(
         minWidth: width,
         maxWidth: width,
-        maxHeight: 460,
+        maxHeight: 410,
       ),
       child: Material(
         color: scheme.surfaceContainerHigh,
-        elevation: 12,
-        shadowColor: Colors.black.withValues(alpha: 0.4),
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+        elevation: 10,
+        shadowColor: Colors.black.withValues(alpha: 0.36),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
               child: Text(
                 'Model',
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
+                      fontSize: 11.5,
                     ),
               ),
             ),
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -206,33 +209,33 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             ),
             // View Usage flyout trigger (hover or tap opens side card)
             Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
               child: MouseRegion(
                 onEnter: (_) => setState(() => _usageFlyoutOpen = true),
                 child: Material(
                   color: _usageFlyoutOpen
                       ? scheme.secondaryContainer
                       : scheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(12),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap: () => setState(() => _usageFlyoutOpen = !_usageFlyoutOpen),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
                       child: Row(
                         children: [
                           Icon(
                             Icons.speed_rounded,
-                            size: 17,
+                            size: 15,
                             color: _usageFlyoutOpen
                                 ? scheme.onSecondaryContainer
                                 : scheme.onSurfaceVariant,
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               'View Usage',
-                              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              style: Theme.of(context).textTheme.labelMedium?.copyWith(
                                     fontWeight: FontWeight.w600,
                                     color: _usageFlyoutOpen
                                         ? scheme.onSecondaryContainer
@@ -242,7 +245,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                           ),
                           Icon(
                             Icons.chevron_right_rounded,
-                            size: 18,
+                            size: 16,
                             color: _usageFlyoutOpen
                                 ? scheme.onSecondaryContainer
                                 : scheme.onSurfaceVariant,
@@ -256,10 +259,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             ),
             if (widget.planName.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
                 child: Text(
                   widget.planName,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
                         color: scheme.onSurfaceVariant,
                       ),
                 ),
@@ -277,12 +281,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final activeVariant = isSelectedFamily ? widget.selected! : group.defaultVariant;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1.5),
+      padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
         color: isSelectedFamily
             ? scheme.secondaryContainer.withValues(alpha: 0.72)
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -300,20 +304,20 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 }
               },
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
                 child: Row(
                   children: [
                     SizedBox(
-                      width: 20,
+                      width: 18,
                       child: Center(
                         child: ModelProviderGlyph(
                           familyName: group.familyName,
                           provider: group.provider,
-                          size: 16,
+                          size: 14.5,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Row(
                         children: [
@@ -322,7 +326,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                               group.familyName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    fontSize: 12.5,
                                     fontWeight: isSelectedFamily
                                         ? FontWeight.w700
                                         : FontWeight.w500,
@@ -333,20 +338,21 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                             ),
                           ),
                           if (activeVariant.variantLabel.isNotEmpty) ...[
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             Text(
                               activeVariant.variantLabel,
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    fontSize: 11.5,
                                     color: scheme.onSurfaceVariant,
                                   ),
                             ),
                           ],
                           if (group.tagTitle.isNotEmpty) ...[
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
+                                horizontal: 6,
+                                vertical: 1.5,
                               ),
                               decoration: BoxDecoration(
                                 color: scheme.tertiaryContainer,
@@ -355,7 +361,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                               child: Text(
                                 group.tagTitle,
                                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      fontSize: 10.5,
+                                      fontSize: 9.5,
                                       fontWeight: FontWeight.w700,
                                       color: scheme.onTertiaryContainer,
                                     ),
@@ -363,12 +369,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                             ),
                           ],
                           if (group.description.isNotEmpty) ...[
-                            const SizedBox(width: 5),
+                            const SizedBox(width: 4),
                             Tooltip(
                               message: group.description,
                               child: Icon(
                                 Icons.info_outline_rounded,
-                                size: 14,
+                                size: 12.5,
                                 color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
                               ),
                             ),
@@ -377,15 +383,15 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       ),
                     ),
                     if (isSelectedFamily) ...[
-                      Icon(Icons.check_rounded, size: 16, color: scheme.primary),
-                      const SizedBox(width: 4),
+                      Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                      const SizedBox(width: 3),
                     ],
                     if (group.variants.length > 1)
                       Icon(
                         isExpanded
                             ? Icons.keyboard_arrow_down_rounded
                             : Icons.chevron_right_rounded,
-                        size: 17,
+                        size: 15,
                         color: scheme.onSurfaceVariant,
                       ),
                   ],
@@ -394,10 +400,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             ),
             if (isExpanded)
               Padding(
-                padding: const EdgeInsets.fromLTRB(40, 0, 12, 10),
+                padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
                 child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
+                  spacing: 5,
+                  runSpacing: 5,
                   children: [
                     for (final v in group.variants)
                       _effortPill(
@@ -435,10 +441,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
           child: Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: 11,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? scheme.onPrimary : scheme.onSurface,
                 ),
@@ -448,8 +455,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     );
   }
 
-  /// Side-by-side Usage flyout panel matching Antigravity 2.0 (Weekly + 5h limits
-  /// with color-coded progress rings per quota group).
+  /// Compact side-by-side Usage flyout matching Antigravity 2.0 proportions.
   Widget _buildUsageFlyoutCard(
     BuildContext context,
     List<ModelFamilyGroup> fallbackGroups,
@@ -459,49 +465,51 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
     return ConstrainedBox(
       constraints: const BoxConstraints(
-        minWidth: 300,
-        maxWidth: 320,
-        maxHeight: 420,
+        minWidth: 238,
+        maxWidth: 252,
+        maxHeight: 340,
       ),
       child: Material(
         color: scheme.surfaceContainerHigh,
-        elevation: 12,
-        shadowColor: Colors.black.withValues(alpha: 0.4),
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+        elevation: 10,
+        shadowColor: Colors.black.withValues(alpha: 0.36),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(13),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
                 'Usage',
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
+                      fontSize: 11.5,
                     ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
               if (quotaGroups.isNotEmpty)
                 for (var i = 0; i < quotaGroups.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 16),
+                  if (i > 0) const SizedBox(height: 11),
                   Text(
                     quotaGroups[i].displayName,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                         ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 6),
                   for (var bi = 0; bi < quotaGroups[i].buckets.length; bi++) ...[
-                    if (bi > 0) const SizedBox(height: 12),
+                    if (bi > 0) const SizedBox(height: 7),
                     _quotaBucketRow(context, quotaGroups[i].buckets[bi]),
                   ],
                 ]
               else
                 for (final g in fallbackGroups)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.only(bottom: 7),
                     child: _fallbackQuotaRow(context, g),
                   ),
             ],
@@ -527,6 +535,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               Text(
                 bucket.shortWindowLabel,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontSize: 12,
                       color: scheme.onSurface,
                       fontWeight: FontWeight.w500,
                     ),
@@ -535,16 +544,18 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 Text(
                   resetLabel,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontSize: 10.5,
                         color: scheme.onSurfaceVariant,
                       ),
                 ),
             ],
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 8),
         Text(
           '$pct% left',
-          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: bucket.remainingFraction < 0.15
                     ? ringColor
@@ -552,13 +563,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         SizedBox(
-          width: 16,
-          height: 16,
+          width: 13,
+          height: 13,
           child: CircularProgressIndicator(
             value: bucket.remainingFraction.clamp(0.0, 1.0),
-            strokeWidth: 2.4,
+            strokeWidth: 2.0,
             backgroundColor: scheme.surfaceContainerHighest,
             color: ringColor,
           ),

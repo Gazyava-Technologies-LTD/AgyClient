@@ -11,12 +11,13 @@ import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/model_picker_popover.dart';
+import '../widgets/permission_picker_popover.dart';
 import 'inspector_panel.dart';
 
 /// Antigravity 2.0 Chat surface in borderless Material 3 Expressive (`kequi`):
-/// - Centered hero composer for new drafts, floating pill composer in active chats
-/// - Attachments (`+` images/files), Planning/Fast mode toggle, grouped Model picker,
-///   `/` slash-command suggestions, context window usage badge, and live status indicator.
+/// - Clean centered emblem + greeting for empty drafts with composer always pinned to bottom
+/// - Square attachment previews, `+` attach, grouped Model picker with Usage flyout,
+///   Local Permissions (`Request Review / Auto / Turbo`), and Enter-to-send composer.
 class ChatPage extends StatefulWidget {
   const ChatPage({
     super.key,
@@ -41,6 +42,7 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputCtrl = TextEditingController();
+  late final FocusNode _inputFocusNode;
   final ScrollController _scrollCtrl = ScrollController();
   final List<PendingAttachment> _attachments = [];
   String _slashQuery = '';
@@ -49,6 +51,22 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _inputCtrl.addListener(_onInputChanged);
+    _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
+  }
+
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      final isShift = HardwareKeyboard.instance.isShiftPressed;
+      if (!isShift) {
+        if (widget.controller.serverStatus.isRunning) {
+          _submit();
+        }
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   void _onInputChanged() {
@@ -65,6 +83,7 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     _inputCtrl.removeListener(_onInputChanged);
     _inputCtrl.dispose();
+    _inputFocusNode.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -173,21 +192,17 @@ class _ChatPageState extends State<ChatPage> {
         _buildTopBar(context, ctrl),
         Expanded(
           child: isEmptyDraft
-              ? _buildCenteredStartView(context, ctrl)
-              : Column(
-                  children: [
-                    Expanded(child: _buildTimeline(context, ctrl, steps)),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 820),
-                          child: _buildComposerArea(context, ctrl, isHero: false),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              ? _buildEmptyHero(context, ctrl)
+              : _buildTimeline(context, ctrl, steps),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 780),
+              child: _buildComposerArea(context, ctrl),
+            ),
+          ),
         ),
       ],
     );
@@ -389,106 +404,50 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _buildCenteredStartView(BuildContext context, AgyController ctrl) {
+  Widget _buildEmptyHero(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final userName = ctrl.authStatus.userName;
-    final greeting = userName.isNotEmpty
-        ? 'What shall we build, $userName?'
-        : 'What are we building?';
-
-    final quickPrompts = [
-      (Icons.architecture_rounded, 'Explain this codebase'),
-      (Icons.difference_outlined, 'Review uncommitted Git changes'),
-      (Icons.bug_report_outlined, 'Run tests and diagnose failures'),
-      (Icons.checklist_rounded, 'Plan a new feature'),
-    ];
+    final userName = ctrl.authStatus.userName.trim();
+    final firstName = userName.isNotEmpty ? userName.split(RegExp(r'\s+')).first : '';
+    final greeting = firstName.isNotEmpty
+        ? 'Good to see you, $firstName. What\'s next?'
+        : 'Good to see you. What\'s next?';
 
     return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 740),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ExpressiveIconBadge(
-                icon: Icons.auto_awesome_rounded,
-                size: 52,
-                iconSize: 26,
-                accent: ExpressiveAccent.primary,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CustomPaint(
+              size: const Size(52, 52),
+              painter: _AntigravityEmblemPainter(
+                topColor: scheme.onSurface.withValues(alpha: 0.24),
+                bottomColor: scheme.onSurface.withValues(alpha: 0.08),
               ),
-              const SizedBox(height: 18),
-              Text(
-                ctrl.serverStatus.isRunning
-                    ? greeting
-                    : (ctrl.serverStatus.isStarting
-                        ? 'Connecting to Antigravity…'
-                        : 'Antigravity server is offline'),
-                textAlign: TextAlign.center,
-                style: textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.5,
-                ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              ctrl.serverStatus.isRunning
+                  ? greeting
+                  : (ctrl.serverStatus.isStarting
+                      ? 'Connecting to Antigravity…'
+                      : 'Antigravity server is offline'),
+              textAlign: TextAlign.center,
+              style: textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w500,
+                letterSpacing: -0.3,
               ),
-              const SizedBox(height: 8),
-              Text(
-                ctrl.serverStatus.isRunning
-                    ? '${ModelFamilyGroup.fromModels(ctrl.models).length} model families ready • ${ctrl.conversations.length} conversations'
-                    : 'Start language_server to connect your account, models, and tools.',
-                textAlign: TextAlign.center,
-                style: textTheme.bodyMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+            ),
+            if (!ctrl.serverStatus.isRunning && !ctrl.serverStatus.isStarting) ...[
+              const SizedBox(height: 16),
+              FilledButton.tonalIcon(
+                onPressed: ctrl.startServer,
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Start language_server'),
               ),
-              const SizedBox(height: 28),
-              if (!ctrl.serverStatus.isRunning && !ctrl.serverStatus.isStarting)
-                FilledButton.icon(
-                  onPressed: ctrl.startServer,
-                  icon: const Icon(Icons.play_arrow_rounded),
-                  label: const Text('Start language_server'),
-                )
-              else ...[
-                _buildComposerArea(context, ctrl, isHero: true),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    for (final q in quickPrompts)
-                      Material(
-                        color: scheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(999),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: ctrl.serverStatus.isRunning ? () => _submit(q.$2) : null,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 9,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(q.$1, size: 15, color: scheme.primary),
-                                const SizedBox(width: 7),
-                                Text(
-                                  q.$2,
-                                  style: textTheme.labelMedium?.copyWith(
-                                    color: scheme.onSurface,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
     );
@@ -592,9 +551,8 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _buildComposerArea(
     BuildContext context,
-    AgyController ctrl, {
-    required bool isHero,
-  }) {
+    AgyController ctrl,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final slashMatches = _matchingSlashCommands(ctrl);
 
@@ -602,7 +560,7 @@ class _ChatPageState extends State<ChatPage> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!isHero && ctrl.activeIsRunning)
+        if (ctrl.activeIsRunning)
           Padding(
             padding: const EdgeInsets.only(left: 14, bottom: 8),
             child: Row(
@@ -666,123 +624,89 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
           ),
-        _buildComposerCard(context, ctrl, isHero: isHero),
+        _buildComposerCard(context, ctrl),
       ],
     );
   }
 
   Widget _buildComposerCard(
     BuildContext context,
-    AgyController ctrl, {
-    required bool isHero,
-  }) {
+    AgyController ctrl,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final selectedModel = ctrl.selectedModelOption;
-    final isPlanning = ctrl.plannerMode != 'fast';
 
     return Material(
       color: scheme.surfaceContainerLow,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, isHero ? 16 : 12, 12, 12),
+        padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (_attachments.isNotEmpty) ...[
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (var i = 0; i < _attachments.length; i++)
-                    _attachmentChip(context, _attachments[i], () {
-                      setState(() => _attachments.removeAt(i));
-                    }),
-                ],
+              SizedBox(
+                height: 52,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _attachments.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, i) => _attachmentThumbnail(
+                    context,
+                    _attachments[i],
+                    () => setState(() => _attachments.removeAt(i)),
+                  ),
+                ),
               ),
               const SizedBox(height: 10),
             ],
-            CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
-              },
-              child: TextField(
-                controller: _inputCtrl,
-                minLines: isHero ? 2 : 1,
-                maxLines: 6,
-                enabled: ctrl.serverStatus.isRunning,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
-                decoration: InputDecoration(
-                  hintText: 'Ask anything, type / for commands, or attach files…',
-                  hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
+            TextField(
+              controller: _inputCtrl,
+              focusNode: _inputFocusNode,
+              minLines: 1,
+              maxLines: 6,
+              enabled: ctrl.serverStatus.isRunning,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
+              decoration: InputDecoration(
+                hintText: 'Ask anything, type / for commands…',
+                hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 4),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             Row(
               children: [
                 // Attach file / image button (`+` like Antigravity 2.0)
                 Tooltip(
                   message: 'Attach image or file',
                   child: Material(
-                    color: scheme.surfaceContainerHigh,
+                    color: Colors.transparent,
                     shape: const CircleBorder(),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
                       onTap: ctrl.serverStatus.isRunning ? _pickAttachment : null,
-                      child: const Padding(
-                        padding: EdgeInsets.all(7),
-                        child: Icon(Icons.add_rounded, size: 17),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Planning / Fast mode pill (Antigravity 2.0)
-                Tooltip(
-                  message: isPlanning
-                      ? 'Planning mode (agentic). Tap to switch to Fast.'
-                      : 'Fast mode. Tap to switch to Planning.',
-                  child: Material(
-                    color: scheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(999),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () => ctrl.setPlannerMode(isPlanning ? 'fast' : 'planning'),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              isPlanning ? Icons.layers_outlined : Icons.bolt_rounded,
-                              size: 15,
-                              color: scheme.primary,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              isPlanning ? 'Planning' : 'Fast',
-                              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                            ),
-                          ],
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.add_rounded,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
                         ),
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 4),
                 ModelPickerButton(
                   models: ctrl.models,
                   selected: selectedModel,
@@ -791,28 +715,39 @@ class _ChatPageState extends State<ChatPage> {
                   onSelected: ctrl.selectModel,
                 ),
                 const Spacer(),
-                Text(
-                  'Ctrl+Enter',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
+                PermissionPickerButton(
+                  effectivePreset: ctrl.effectivePermissionPreset,
+                  globalPreset: ctrl.globalPermissionPreset,
+                  onSelected: (preset) => ctrl.setPermissionPreset(preset),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 if (ctrl.activeIsRunning)
-                  FilledButton.tonalIcon(
-                    onPressed: ctrl.cancelActiveCascade,
-                    icon: const Icon(Icons.stop_rounded, size: 18),
-                    label: const Text('Stop'),
+                  Tooltip(
+                    message: 'Stop generation',
+                    child: FilledButton.tonal(
+                      onPressed: ctrl.cancelActiveCascade,
+                      style: FilledButton.styleFrom(
+                        shape: const CircleBorder(),
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(36, 36),
+                        maximumSize: const Size(36, 36),
+                      ),
+                      child: const Icon(Icons.stop_rounded, size: 18),
+                    ),
                   )
                 else
-                  FilledButton(
-                    onPressed: ctrl.serverStatus.isRunning ? () => _submit() : null,
-                    style: FilledButton.styleFrom(
-                      shape: const CircleBorder(),
-                      padding: const EdgeInsets.all(12),
-                      minimumSize: const Size(40, 40),
+                  Tooltip(
+                    message: 'Send (Enter)',
+                    child: FilledButton(
+                      onPressed: ctrl.serverStatus.isRunning ? () => _submit() : null,
+                      style: FilledButton.styleFrom(
+                        shape: const CircleBorder(),
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(36, 36),
+                        maximumSize: const Size(36, 36),
+                      ),
+                      child: const Icon(Icons.arrow_forward_rounded, size: 18),
                     ),
-                    child: const Icon(Icons.arrow_upward_rounded, size: 20),
                   ),
               ],
             ),
@@ -822,52 +757,121 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _attachmentChip(
+  Widget _attachmentThumbnail(
     BuildContext context,
     PendingAttachment att,
     VoidCallback onRemove,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(14),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(6, 5, 8, 5),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+    final ext = p.extension(att.name).replaceFirst('.', '').toUpperCase();
+
+    return Tooltip(
+      message: att.name,
+      child: SizedBox(
+        width: 52,
+        height: 52,
+        child: Stack(
+          clipBehavior: Clip.none,
           children: [
-            if (att.isImage)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.memory(
-                  base64Decode(att.base64Data),
-                  width: 24,
-                  height: 24,
-                  fit: BoxFit.cover,
-                ),
-              )
-            else
-              Icon(Icons.attach_file_rounded, size: 16, color: scheme.primary),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 140),
-              child: Text(
-                att.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall,
+            Positioned.fill(
+              top: 4,
+              right: 4,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(11),
+                child: att.isImage
+                    ? Image.memory(
+                        base64Decode(att.base64Data),
+                        fit: BoxFit.cover,
+                      )
+                    : Container(
+                        color: scheme.surfaceContainerHigh,
+                        padding: const EdgeInsets.all(4),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.description_outlined,
+                              size: 16,
+                              color: scheme.primary,
+                            ),
+                            if (ext.isNotEmpty)
+                              Text(
+                                ext.length > 4 ? ext.substring(0, 4) : ext,
+                                maxLines: 1,
+                                overflow: TextOverflow.clip,
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w700,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                              ),
+                          ],
+                        ),
+                      ),
               ),
             ),
-            const SizedBox(width: 4),
-            InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: onRemove,
-              child: Icon(Icons.close_rounded, size: 14, color: scheme.onSurfaceVariant),
+            Positioned(
+              top: 0,
+              right: 0,
+              child: Material(
+                color: scheme.surfaceContainerHighest,
+                shape: const CircleBorder(),
+                elevation: 2,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onRemove,
+                  child: Padding(
+                    padding: const EdgeInsets.all(2.5),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 11,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),
       ),
     );
   }
+}
+
+/// Minimal Antigravity arch emblem painted smoothly for the empty chat hero.
+class _AntigravityEmblemPainter extends CustomPainter {
+  const _AntigravityEmblemPainter({
+    required this.topColor,
+    required this.bottomColor,
+  });
+
+  final Color topColor;
+  final Color bottomColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final path = Path()
+      ..moveTo(w * 0.14, h * 0.88)
+      ..cubicTo(w * 0.25, h * 0.56, w * 0.34, h * 0.12, w * 0.50, h * 0.12)
+      ..cubicTo(w * 0.66, h * 0.12, w * 0.75, h * 0.56, w * 0.86, h * 0.88)
+      ..cubicTo(w * 0.73, h * 0.78, w * 0.63, h * 0.54, w * 0.50, h * 0.54)
+      ..cubicTo(w * 0.37, h * 0.54, w * 0.27, h * 0.78, w * 0.14, h * 0.88)
+      ..close();
+
+    final paint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [topColor, bottomColor],
+      ).createShader(Rect.fromLTWH(0, 0, w, h))
+      ..style = PaintingStyle.fill;
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _AntigravityEmblemPainter oldDelegate) =>
+      topColor != oldDelegate.topColor || bottomColor != oldDelegate.bottomColor;
 }
