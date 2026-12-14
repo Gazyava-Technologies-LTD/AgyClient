@@ -59,7 +59,15 @@ ThemeData buildAgyTheme({
     floatingActionButtonTheme: components.fab,
     navigationBarTheme: components.navigationBar,
     listTileTheme: components.listTile,
-    inputDecorationTheme: components.inputDecoration,
+    inputDecorationTheme: components.inputDecoration.copyWith(
+      filled: false,
+      border: InputBorder.none,
+      enabledBorder: InputBorder.none,
+      focusedBorder: InputBorder.none,
+      disabledBorder: InputBorder.none,
+      errorBorder: InputBorder.none,
+      focusedErrorBorder: InputBorder.none,
+    ),
     popupMenuTheme: components.popupMenu.copyWith(
       color: scheme.surfaceContainerHigh,
     ),

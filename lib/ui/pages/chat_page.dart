@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../widgets/chat_step_card.dart';
+import '../widgets/model_picker_popover.dart';
 import 'inspector_panel.dart';
 
 /// Antigravity 2.0 Chat surface in borderless Material 3 Expressive (`kequi`):
@@ -472,7 +473,11 @@ class _ChatPageState extends State<ChatPage> {
                   hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
                   isDense: true,
                   contentPadding: EdgeInsets.zero,
                 ),
@@ -481,80 +486,10 @@ class _ChatPageState extends State<ChatPage> {
             const SizedBox(height: 12),
             Row(
               children: [
-                // Model selector pill (borderless tonal surface)
-                PopupMenuButton<ModelOption>(
-                  tooltip: 'Select model',
-                  enabled: ctrl.models.isNotEmpty,
+                ModelPickerButton(
+                  models: ctrl.models,
+                  selected: selectedModel,
                   onSelected: ctrl.selectModel,
-                  itemBuilder: (_) => [
-                    for (final m in ctrl.models)
-                      PopupMenuItem<ModelOption>(
-                        value: m,
-                        enabled: !m.disabled,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(m.label),
-                                  if (m.tagTitle.isNotEmpty)
-                                    Text(
-                                      m.tagTitle,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelSmall
-                                          ?.copyWith(color: scheme.onSurfaceVariant),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            if (m.quotaRemainingFraction != null)
-                              Text(
-                                '${(m.quotaRemainingFraction! * 100).round()}%',
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      color: scheme.primary,
-                                      fontWeight: FontWeight.w600,
-                                      fontFeatures: const [FontFeature.tabularFigures()],
-                                    ),
-                              ),
-                          ],
-                        ),
-                      ),
-                  ],
-                  child: Material(
-                    color: scheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(999),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
-                          const SizedBox(width: 6),
-                          Text(
-                            selectedModel?.label ?? 'Loading models…',
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                          ),
-                          if (selectedModel?.quotaRemainingFraction != null) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              '${(selectedModel!.quotaRemainingFraction! * 100).round()}%',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.primary,
-                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                  ),
-                            ),
-                          ],
-                          const SizedBox(width: 2),
-                          const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
-                        ],
-                      ),
-                    ),
-                  ),
                 ),
                 const Spacer(),
                 Text(

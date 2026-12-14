@@ -608,6 +608,8 @@ class AgyController extends ChangeNotifier {
     try {
       final ws = workspaceUri ?? _settings.activeWorkspaceUri;
       final body = <String, dynamic>{
+        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
         if (ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
       };
       final resp = await rpc('StartCascade', body);

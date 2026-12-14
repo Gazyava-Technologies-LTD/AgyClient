@@ -65,4 +65,28 @@ void main() {
     expect(cmdStep.exitCode, 0);
     expect(cmdStep.codeOrOutput, 'ok');
   });
+
+  test('ModelFamilyGroup collapses effort variants into ordered family groups', () {
+    final models = [
+      const ModelOption(label: 'Gemini 4 Neon (High)', id: 'g4n-h', tagTitle: 'New'),
+      const ModelOption(label: 'Gemini 4 Neon (Low)', id: 'g4n-l'),
+      const ModelOption(label: 'Gemini 4 Neon (XHigh)', id: 'g4n-xh'),
+      const ModelOption(label: 'Gemini 4 Neon (Medium)', id: 'g4n-m'),
+      const ModelOption(label: 'Claude Opus 5.5 (High)', id: 'c55-h'),
+      const ModelOption(label: 'Claude Opus 5.5 (Low)', id: 'c55-l'),
+    ];
+    final groups = ModelFamilyGroup.fromModels(models);
+    expect(groups.length, 2);
+    expect(groups[0].familyName, 'Gemini 4 Neon');
+    expect(groups[0].tagTitle, 'New');
+    expect(
+      groups[0].variants.map((v) => v.variantLabel).toList(),
+      ['Low', 'Medium', 'High', 'XHigh'],
+    );
+    expect(groups[1].familyName, 'Claude Opus 5.5');
+    expect(
+      groups[1].variants.map((v) => v.variantLabel).toList(),
+      ['Low', 'High'],
+    );
+  });
 }
