@@ -1,9 +1,10 @@
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use directories::BaseDirs;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,128 @@ pub fn extract_open_url(line: &str) -> Option<String> {
     None
 }
 
+/// Links shared user data (`conversations`, `brain`, `config/projects`, `config/skills`,
+/// `config/plugins`) from the native `~/.gemini` directory into an isolated profile's
+/// `--gemini_dir` so switching accounts never loses conversations or projects while
+/// keeping OAuth tokens strictly isolated per profile.
+fn prepare_shared_profile_links(profile_gemini_dir: &Path) {
+    let Some(base_dirs) = BaseDirs::new() else {
+        return;
+    };
+    let native_gemini = base_dirs.home_dir().join(".gemini");
+    if !native_gemini.is_dir() || native_gemini == profile_gemini_dir {
+        return;
+    }
+
+    let _ = std::fs::create_dir_all(profile_gemini_dir.join("antigravity"));
+    let _ = std::fs::create_dir_all(profile_gemini_dir.join("config"));
+
+    let shared_dirs = [
+        ("antigravity", "conversations"),
+        ("antigravity", "brain"),
+        ("config", "projects"),
+        ("config", "skills"),
+        ("config", "plugins"),
+    ];
+
+    for (parent, name) in shared_dirs {
+        let src = native_gemini.join(parent).join(name);
+        if !src.is_dir() {
+            continue;
+        }
+        let dst = profile_gemini_dir.join(parent).join(name);
+        if is_reparse_or_symlink(&dst) {
+            continue;
+        }
+        if dst.is_dir() {
+            // Only replace empty auto-created folders (or folders with a single auto-created project json).
+            let is_empty = std::fs::read_dir(&dst)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = std::fs::remove_dir(&dst);
+            } else if parent == "config" && name == "projects" {
+                let count = std::fs::read_dir(&dst).map(|it| it.count()).unwrap_or(99);
+                if count <= 1 {
+                    let _ = std::fs::remove_dir_all(&dst);
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        }
+        if !dst.exists() {
+            create_dir_link(&src, &dst);
+        }
+    }
+
+    // Seed conversation_summaries.db when missing or tiny (< 64 KB) so SearchConversations
+    // immediately sees all historical chats without waiting for a full rescan.
+    let src_db = native_gemini.join("antigravity").join("conversation_summaries.db");
+    let dst_db = profile_gemini_dir
+        .join("antigravity")
+        .join("conversation_summaries.db");
+    if src_db.is_file() {
+        let dst_len = std::fs::metadata(&dst_db).map(|m| m.len()).unwrap_or(0);
+        if dst_len < 65_536 {
+            let _ = std::fs::copy(&src_db, &dst_db);
+        }
+    }
+
+    // Seed mcp_config.json if missing or empty.
+    let src_mcp = native_gemini.join("config").join("mcp_config.json");
+    let dst_mcp = profile_gemini_dir.join("config").join("mcp_config.json");
+    if src_mcp.is_file() {
+        let dst_len = std::fs::metadata(&dst_mcp).map(|m| m.len()).unwrap_or(0);
+        if dst_len < 16 {
+            let _ = std::fs::copy(&src_mcp, &dst_mcp);
+        }
+    }
+}
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn create_dir_link(src: &Path, dst: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &dst.to_string_lossy(),
+                &src.to_string_lossy(),
+            ])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::os::unix::fs::symlink(src, dst);
+    }
+}
+
 pub struct RunningServer {
     pub child: Child,
     pub pid: Option<u32>,
@@ -134,6 +257,7 @@ where
         .unwrap_or_else(|| DEFAULT_APP_DATA_DIR_NAME.to_string());
     let gemini_dir_str = if let Some(dir) = gemini_dir {
         std::fs::create_dir_all(&dir)?;
+        prepare_shared_profile_links(&dir);
         Some(dir.to_string_lossy().to_string())
     } else {
         None

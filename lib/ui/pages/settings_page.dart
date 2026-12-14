@@ -181,19 +181,12 @@ class _SettingsPageState extends State<SettingsPage> {
                               ],
                             ),
                           ),
-                          if (auth.hasValidAuth) ...[
+                          if (auth.hasValidAuth)
                             FilledButton.tonal(
-                              onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
-                                  ? () => ctrl.startLogin()
-                                  : null,
-                              child: Text(ctrl.loginInProgress ? 'Signing in…' : 'Switch'),
-                            ),
-                            const SizedBox(width: 6),
-                            TextButton(
                               onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
                               child: const Text('Sign out'),
-                            ),
-                          ] else
+                            )
+                          else
                             FilledButton(
                               onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
                                   ? ctrl.startLogin

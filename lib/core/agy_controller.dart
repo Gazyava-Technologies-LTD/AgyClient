@@ -93,12 +93,11 @@ class AgyController extends ChangeNotifier {
 
   List<AccountProfile> get accounts {
     AccountProfile? defaultProfile;
-    final isolatedProfiles = <AccountProfile>[];
+    final rawIsolated = <AccountProfile>[];
     final seenIds = <String>{};
 
     for (final a in _settings.accounts) {
       if (a.id == 'default' || !a.isolated) {
-        // Keep a single default profile backed by the native ~/.gemini store.
         defaultProfile ??= AccountProfile(
           id: 'default',
           appDataDir: 'antigravity',
@@ -110,7 +109,7 @@ class AgyController extends ChangeNotifier {
           isolated: false,
         );
       } else if (a.isolated && seenIds.add(a.id)) {
-        isolatedProfiles.add(a);
+        rawIsolated.add(a);
       }
     }
 
@@ -124,6 +123,29 @@ class AgyController extends ChangeNotifier {
       label: 'Default',
       isolated: false,
     );
+
+    // Deduplicate isolated profiles by email (preferring default or active profile)
+    // and drop stale empty non-active isolated profiles.
+    final seenEmails = <String>{};
+    if (defaultProfile.email.trim().isNotEmpty) {
+      seenEmails.add(defaultProfile.email.trim().toLowerCase());
+    }
+
+    final isolatedProfiles = <AccountProfile>[];
+    for (final a in rawIsolated) {
+      final emailKey = a.email.trim().toLowerCase();
+      if (emailKey.isEmpty) {
+        if (a.id == _settings.activeAccountId) {
+          isolatedProfiles.add(a);
+        }
+        continue;
+      }
+      if (seenEmails.contains(emailKey)) {
+        continue;
+      }
+      seenEmails.add(emailKey);
+      isolatedProfiles.add(a);
+    }
 
     return [defaultProfile, ...isolatedProfiles];
   }
@@ -512,18 +534,42 @@ class AgyController extends ChangeNotifier {
   void _syncActiveAccountProfile() {
     if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
     final list = List<AccountProfile>.from(accounts);
-    final activeId = activeAccount.id;
+    var activeId = activeAccount.id;
     final idx = list.indexWhere((a) => a.id == activeId);
     if (idx < 0) return;
 
     final existing = list[idx];
+    final resolvedEmail =
+        _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email;
     final updated = existing.copyWith(
-      email: _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email,
+      email: resolvedEmail,
       userName: _authStatus.userName.isNotEmpty ? _authStatus.userName : existing.userName,
       planName: _authStatus.planName.isNotEmpty ? _authStatus.planName : existing.planName,
       isPro: _authStatus.isPro,
     );
     list[idx] = updated;
+
+    // Deduplicate if the user signed into an email that already belongs to another profile.
+    final emailKey = resolvedEmail.trim().toLowerCase();
+    if (emailKey.isNotEmpty) {
+      final dupIdx = list.indexWhere(
+        (a) => a.id != activeId && a.email.trim().toLowerCase() == emailKey,
+      );
+      if (dupIdx >= 0) {
+        final dup = list[dupIdx];
+        if (dup.id == 'default') {
+          list[dupIdx] = dup.copyWith(
+            userName: updated.userName,
+            planName: updated.planName,
+            isPro: updated.isPro,
+          );
+          list.removeAt(idx);
+          activeId = 'default';
+        } else {
+          list.removeAt(dupIdx);
+        }
+      }
+    }
 
     final changed = list.length != _settings.accounts.length ||
         _settings.activeAccountId != activeId ||
