@@ -54,6 +54,7 @@ class AgyController extends ChangeNotifier {
   // Conversations, projects & active trajectory
   List<ProjectItem> _projects = const [];
   List<ConversationSummary> _conversations = const [];
+  final Map<String, ConversationSummary> _sessionCloudConversations = {};
   String? _activeCascadeId;
   final Map<int, ChatStep> _activeSteps = {};
   String _activeRunStatus = '';
@@ -804,6 +805,7 @@ class AgyController extends ChangeNotifier {
     _quotaRaw = const {};
     _projects = const [];
     _conversations = const [];
+    _sessionCloudConversations.clear();
     _activeCascadeId = null;
     _activeSteps.clear();
     _activeDiffs = const [];
@@ -1195,19 +1197,75 @@ class AgyController extends ChangeNotifier {
         }
       } catch (_) {}
 
-      // Also load projects from Antigravity 2.0 Hub and link conversations by workspaceName.
+      // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
+      // and link conversations by workspaceName / cloud conversationIds.
       try {
-        final listResp = await rpc('ListProjects');
-        final ids = (listResp['projectIds'] as List<dynamic>? ?? const [])
-            .map((e) => e.toString())
-            .where((s) => s.isNotEmpty)
-            .toList();
+        final localIds = <String>{};
+        final cloudIds = <String>{};
+        try {
+          final listResp = await rpc('ListProjects');
+          for (final e in (listResp['projectIds'] as List<dynamic>? ?? const [])) {
+            final s = e.toString();
+            if (s.isNotEmpty) localIds.add(s);
+          }
+        } catch (_) {}
+        try {
+          final cloudListResp = await rpc(
+            'ListProjects',
+            {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
+            kLanguageServerService,
+            const Duration(seconds: 8),
+          );
+          for (final e in (cloudListResp['projectIds'] as List<dynamic>? ?? const [])) {
+            final s = e.toString();
+            if (s.isNotEmpty) cloudIds.add(s);
+          }
+        } catch (_) {}
+
+        final ids = {...localIds, ...cloudIds}.toList();
         if (ids.isNotEmpty) {
           final readResp = await rpc('ReadProjects', {'ids': ids});
           final rawProjects = readResp['projects'] as List<dynamic>? ?? const [];
           final parsedProjects = <ProjectItem>[];
           for (final raw in rawProjects.whereType<Map<String, dynamic>>()) {
             final proj = ProjectItem.fromJson(raw);
+            final isCloudProj = cloudIds.contains(proj.id) && !localIds.contains(proj.id);
+            if (isCloudProj) {
+              for (final cid in proj.conversationIds) {
+                if (cid.isEmpty) continue;
+                final ex = byId[cid];
+                if (ex == null) {
+                  byId[cid] = ConversationSummary(
+                    cascadeId: cid,
+                    trajectoryId: cid,
+                    title: 'Cloud Conversation',
+                    lastModifiedTime: proj.updatedAt,
+                    isCloud: true,
+                  );
+                } else if (!ex.isCloud) {
+                  byId[cid] = ConversationSummary(
+                    cascadeId: ex.cascadeId,
+                    trajectoryId: ex.trajectoryId,
+                    title: ex.title,
+                    snippet: ex.snippet,
+                    workspaceName: ex.workspaceName,
+                    stepCount: ex.stepCount,
+                    status: ex.status,
+                    lastModifiedTime: ex.lastModifiedTime,
+                    createdTime: ex.createdTime,
+                    workspaceUris: ex.workspaceUris,
+                    notFullyIdle: ex.notFullyIdle,
+                    waitingStepCount: ex.waitingStepCount,
+                    backgroundTaskCount: ex.backgroundTaskCount,
+                    hasRunningSubagents: ex.hasRunningSubagents,
+                    pinned: ex.pinned,
+                    starred: ex.starred,
+                    archived: ex.archived,
+                    isCloud: true,
+                  );
+                }
+              }
+            }
             if (proj.archived) continue;
             final matchedIds = <String>[...proj.conversationIds];
             final projKeys = <String>{
@@ -1253,6 +1311,38 @@ class AgyController extends ChangeNotifier {
           _projects = parsedProjects;
         }
       } catch (_) {}
+
+      // Keep cloud conversations created in this session visible with the cloud badge
+      // even if the remote backend has not indexed them yet or ended in an error.
+      for (final entry in _sessionCloudConversations.entries) {
+        final existing = byId[entry.key];
+        if (existing == null) {
+          byId[entry.key] = entry.value;
+        } else if (!existing.isCloud) {
+          byId[entry.key] = ConversationSummary(
+            cascadeId: existing.cascadeId,
+            trajectoryId: existing.trajectoryId,
+            title: existing.title != 'New Conversation'
+                ? existing.title
+                : entry.value.title,
+            snippet: existing.snippet,
+            workspaceName: existing.workspaceName,
+            stepCount: existing.stepCount,
+            status: existing.status,
+            lastModifiedTime: existing.lastModifiedTime ?? entry.value.lastModifiedTime,
+            createdTime: existing.createdTime ?? entry.value.createdTime,
+            workspaceUris: existing.workspaceUris,
+            notFullyIdle: existing.notFullyIdle,
+            waitingStepCount: existing.waitingStepCount,
+            backgroundTaskCount: existing.backgroundTaskCount,
+            hasRunningSubagents: existing.hasRunningSubagents,
+            pinned: existing.pinned,
+            starred: existing.starred,
+            archived: existing.archived,
+            isCloud: true,
+          );
+        }
+      }
 
       final parsed = byId.values.toList()
         ..sort((a, b) {
@@ -1374,6 +1464,15 @@ class AgyController extends ChangeNotifier {
       final id = resp['cascadeId']?.toString();
       if (id != null && id.isNotEmpty) {
         if (isCloud) {
+          final now = DateTime.now();
+          _sessionCloudConversations[id] = ConversationSummary(
+            cascadeId: id,
+            trajectoryId: id,
+            title: 'Cloud Conversation',
+            lastModifiedTime: now,
+            createdTime: now,
+            isCloud: true,
+          );
           unawaited(
             rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((_) => const <String, dynamic>{}),
           );
@@ -1404,7 +1503,26 @@ class AgyController extends ChangeNotifier {
         .where((c) => c.cascadeId == cascadeId)
         .firstOrNull;
     final isCloudConv =
-        activeConv?.isCloud == true || (_activeCascadeId == null && isCloudMode);
+        activeConv?.isCloud == true ||
+        _sessionCloudConversations.containsKey(cascadeId) ||
+        (_activeCascadeId == null && isCloudMode);
+    if (isCloudConv && trimmed.isNotEmpty) {
+      final cached = _sessionCloudConversations[cascadeId];
+      if (cached != null && cached.title == 'Cloud Conversation') {
+        final shortTitle = trimmed.length > 48
+            ? '${trimmed.substring(0, 48)}…'
+            : trimmed;
+        _sessionCloudConversations[cascadeId] = ConversationSummary(
+          cascadeId: cached.cascadeId,
+          trajectoryId: cached.trajectoryId,
+          title: shortTitle,
+          snippet: trimmed,
+          lastModifiedTime: DateTime.now(),
+          createdTime: cached.createdTime,
+          isCloud: true,
+        );
+      }
+    }
     final model = selectedModelOption;
     final plannerConfig = <String, dynamic>{
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
@@ -1530,6 +1648,7 @@ class AgyController extends ChangeNotifier {
     if (!_serverStatus.isRunning) return;
     try {
       await rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
+      _sessionCloudConversations.remove(cascadeId);
       if (_activeCascadeId == cascadeId) {
         _backend.stopStream('agent_state');
         _activeCascadeId = null;
