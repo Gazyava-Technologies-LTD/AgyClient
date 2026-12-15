@@ -20,9 +20,9 @@ void main() {
     await tester.pumpWidget(AgyClientApp(controller: controller));
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text('New conversation'), findsOneWidget);
-    expect(find.text('Inbox'), findsOneWidget);
-    expect(find.text('Tools & MCP'), findsOneWidget);
+    expect(find.text('New Conversation'), findsOneWidget);
+    expect(find.text('Automations'), findsOneWidget);
+    expect(find.text('Plugins'), findsOneWidget);
     expect(find.text('Settings'), findsOneWidget);
 
     await tester.tap(find.text('Settings'));
@@ -31,7 +31,7 @@ void main() {
     expect(find.text('Settings & Diagnostics'), findsOneWidget);
     expect(find.text('Chat'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Collapse sidebar'));
+    await tester.tap(find.byTooltip('Collapse sidebar (Ctrl+B)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -40,14 +40,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Settings & Diagnostics'), findsNothing);
 
-    await tester.tap(find.byTooltip('Expand sidebar'));
+    await tester.tap(find.byTooltip('Expand sidebar (Ctrl+B)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
-    await tester.tap(find.text('Tools & MCP'));
+    await tester.tap(find.text('Plugins'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('No MCP servers reported by language_server.'), findsOneWidget);
+    expect(find.text('Plugins & Tools'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

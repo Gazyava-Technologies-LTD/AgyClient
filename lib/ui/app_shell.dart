@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -32,12 +33,33 @@ class AgyAppShell extends StatefulWidget {
 class _AgyAppShellState extends State<AgyAppShell> {
   final TextEditingController _searchCtrl = TextEditingController();
   _ShellSection _section = _ShellSection.chat;
+  int _extensionsTab = 1; // 1 = Plugins, 3 = Automations
   bool _sidebarCollapsed = false;
+  bool _searchOpen = false;
+  bool _projectsSectionExpanded = true;
+  bool _conversationsSectionExpanded = true;
+  bool _sortProjectsAlpha = false;
+  bool _hideEmptyProjects = false;
   bool _inspectorOpen = false;
   InspectorTab _inspectorTab = InspectorTab.files;
   String _searchQuery = '';
   final Set<String> _expandedProjects = {};
   bool _initializedProjectExpansion = false;
+
+  Future<void> _createNewProject(AgyController ctrl) async {
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: 'Create New Project from Folder',
+    );
+    if (uri != null) {
+      await ctrl.createProjectFromFolder(uri.toString());
+      if (mounted) {
+        setState(() {
+          _section = _ShellSection.chat;
+          _projectsSectionExpanded = true;
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -172,6 +194,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                                   key: const ValueKey(_ShellSection.tools),
                                   controller: ctrl,
                                   sidebarCollapsed: _sidebarCollapsed,
+                                  initialTab: _extensionsTab,
                                   onToggleSidebar: () => setState(
                                     () => _sidebarCollapsed = !_sidebarCollapsed,
                                   ),
@@ -244,8 +267,19 @@ class _AgyAppShellState extends State<AgyAppShell> {
     final convById = {
       for (final c in ctrl.conversations) c.cascadeId: c,
     };
+    var visibleProjects = List<ProjectItem>.from(ctrl.visibleProjects);
+    if (_hideEmptyProjects) {
+      visibleProjects =
+          visibleProjects.where((p) => p.conversationIds.isNotEmpty).toList();
+    }
+    if (_sortProjectsAlpha) {
+      visibleProjects.sort(
+        (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+      );
+    }
+
     final assignedIds = <String>{};
-    for (final p in ctrl.projects) {
+    for (final p in ctrl.visibleProjects) {
       assignedIds.addAll(p.conversationIds);
     }
     final pinnedConvs = ctrl.conversations
@@ -260,31 +294,13 @@ class _AgyAppShellState extends State<AgyAppShell> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Top New Conversation pill + sidebar collapse button (no extra logo badge)
+        // Top utility strip (Antigravity 2.0: collapse sidebar, search, refresh)
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
+          padding: const EdgeInsets.fromLTRB(6, 2, 4, 6),
           child: Row(
             children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: () {
-                    setState(() => _section = _ShellSection.chat);
-                    ctrl.startNewDraft();
-                  },
-                  style: FilledButton.styleFrom(
-                    alignment: Alignment.centerLeft,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-                    ),
-                  ),
-                  icon: const Icon(Icons.edit_square, size: 17),
-                  label: const Text('New conversation'),
-                ),
-              ),
-              const SizedBox(width: 4),
               IconButton(
-                tooltip: 'Collapse sidebar',
+                tooltip: 'Collapse sidebar (Ctrl+B)',
                 visualDensity: VisualDensity.compact,
                 onPressed: () => setState(() => _sidebarCollapsed = true),
                 icon: Icon(
@@ -293,85 +309,122 @@ class _AgyAppShellState extends State<AgyAppShell> {
                   color: scheme.onSurfaceVariant,
                 ),
               ),
+              const Spacer(),
+              if (ctrl.serverStatus.isRunning)
+                IconButton(
+                  tooltip: 'Refresh',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: ctrl.refreshConversations,
+                  icon: Icon(
+                    Icons.refresh_rounded,
+                    size: 17,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              IconButton(
+                tooltip: _searchOpen ? 'Close search' : 'Search conversations',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  setState(() {
+                    _searchOpen = !_searchOpen;
+                    if (!_searchOpen) {
+                      _searchCtrl.clear();
+                      _searchQuery = '';
+                    }
+                  });
+                },
+                icon: Icon(
+                  _searchOpen ? Icons.close_rounded : Icons.search_rounded,
+                  size: 18,
+                  color: _searchOpen ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
         ),
 
-        // Compact section links (Antigravity 2.0 top nav items)
+        // Smooth collapsible search field
+        AnimatedSize(
+          duration: ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.topCenter,
+          child: _searchOpen
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  child: Material(
+                    color: scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(999),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      autofocus: true,
+                      onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                      style: Theme.of(context).textTheme.bodySmall,
+                      decoration: InputDecoration(
+                        hintText: 'Search conversations…',
+                        hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+
+        // Antigravity 2.0 top nav items: + New Conversation, Automations, Plugins
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Column(
             children: [
               _navRow(
                 context,
-                icon: Icons.inbox_rounded,
-                label: 'Inbox',
-                selected: _section == _ShellSection.chat,
-                trailing: ctrl.conversations.isNotEmpty
-                    ? '${ctrl.conversations.length}'
-                    : null,
-                onTap: () => setState(() => _section = _ShellSection.chat),
+                icon: Icons.add_rounded,
+                label: 'New Conversation',
+                selected: _section == _ShellSection.chat &&
+                    ctrl.activeCascadeId == null &&
+                    ctrl.draftProject == null,
+                onTap: () {
+                  setState(() => _section = _ShellSection.chat);
+                  ctrl.startNewDraft();
+                },
               ),
               const SizedBox(height: 2),
               _navRow(
                 context,
-                icon: Icons.extension_rounded,
-                label: 'Tools & MCP',
-                selected: _section == _ShellSection.tools,
-                trailing: ctrl.mcpServers.isNotEmpty ? '${ctrl.mcpServers.length}' : null,
-                onTap: () => setState(() => _section = _ShellSection.tools),
+                icon: Icons.schedule_rounded,
+                label: 'Automations',
+                selected: _section == _ShellSection.tools && _extensionsTab == 3,
+                onTap: () => setState(() {
+                  _extensionsTab = 3;
+                  _section = _ShellSection.tools;
+                }),
               ),
               const SizedBox(height: 2),
               _navRow(
                 context,
-                icon: Icons.tune_rounded,
-                label: 'Settings',
-                selected: _section == _ShellSection.settings,
-                onTap: () => setState(() => _section = _ShellSection.settings),
+                icon: Icons.extension_outlined,
+                label: 'Plugins',
+                selected: _section == _ShellSection.tools && _extensionsTab != 3,
+                onTap: () => setState(() {
+                  _extensionsTab = 1;
+                  _section = _ShellSection.tools;
+                }),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
-
-        // Borderless pill search
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
-          child: Material(
-            color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(999),
-            child: TextField(
-              controller: _searchCtrl,
-              onChanged: (v) => setState(() => _searchQuery = v.trim()),
-              style: Theme.of(context).textTheme.bodySmall,
-              decoration: InputDecoration(
-                hintText: 'Search conversations…',
-                hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                prefixIcon: Icon(
-                  Icons.search_rounded,
-                  size: 17,
-                  color: scheme.onSurfaceVariant,
-                ),
-                suffixIcon: ctrl.serverStatus.isRunning
-                    ? IconButton(
-                        tooltip: 'Refresh',
-                        iconSize: 16,
-                        onPressed: ctrl.refreshConversations,
-                        icon: Icon(
-                          Icons.refresh_rounded,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      )
-                    : null,
-                border: InputBorder.none,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              ),
-            ),
-          ),
-        ),
+        const SizedBox(height: 10),
 
         // Projects & Conversations scroll area
         Expanded(
@@ -380,7 +433,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
             children: [
               if (pinnedConvs.isNotEmpty) ...[
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
                   child: Text(
                     'Pinned',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -410,55 +463,164 @@ class _AgyAppShellState extends State<AgyAppShell> {
                     onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
                     onDelete: () => ctrl.deleteConversation(c.cascadeId),
                   ),
+                const SizedBox(height: 6),
               ],
-              if (ctrl.projects.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-                  child: Text(
-                    'Projects',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
+
+              // Collapsible Projects header with Create New Project + filter buttons
+              _sectionHeaderRow(
+                context,
+                title: 'Projects',
+                expanded: _projectsSectionExpanded || query.isNotEmpty,
+                onToggle: () => setState(
+                  () => _projectsSectionExpanded = !_projectsSectionExpanded,
                 ),
-                for (final proj in ctrl.projects)
-                  ..._buildProjectGroup(context, ctrl, proj, convById, query),
-              ],
-              if (unassignedConvs.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
-                  child: Text(
-                    'Conversations',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
+                actions: [
+                  Tooltip(
+                    message: 'Create New Project',
+                    child: Material(
+                      color: Colors.transparent,
+                      shape: const CircleBorder(),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: ctrl.serverStatus.isRunning
+                            ? () => _createNewProject(ctrl)
+                            : null,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.create_new_folder_outlined,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
-                  ),
-                ),
-                for (final c in unassignedConvs)
-                  _SidebarConversationTile(
-                    item: c,
-                    selected:
-                        _section == _ShellSection.chat && c.cascadeId == ctrl.activeCascadeId,
-                    onTap: () {
-                      setState(() => _section = _ShellSection.chat);
-                      ctrl.selectConversation(c.cascadeId);
-                    },
-                    onTogglePin: () => ctrl.updateConversationAnnotations(
-                      c.cascadeId,
-                      pinned: !c.pinned,
+                      ),
                     ),
-                    onRename: () => _promptRename(context, ctrl, c),
-                    onFork: () {
-                      setState(() => _section = _ShellSection.chat);
-                      ctrl.forkConversation(c.cascadeId);
-                    },
-                    onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
-                    onDelete: () => ctrl.deleteConversation(c.cascadeId),
                   ),
-              ],
-              if (ctrl.projects.isEmpty && unassignedConvs.isEmpty)
+                  PopupMenuButton<String>(
+                    tooltip: 'Project display options',
+                    padding: EdgeInsets.zero,
+                    iconSize: 16,
+                    onSelected: (v) {
+                      setState(() {
+                        if (v == 'recent') _sortProjectsAlpha = false;
+                        if (v == 'alpha') _sortProjectsAlpha = true;
+                        if (v == 'empty') _hideEmptyProjects = !_hideEmptyProjects;
+                      });
+                    },
+                    itemBuilder: (_) => [
+                      CheckedPopupMenuItem(
+                        value: 'recent',
+                        checked: !_sortProjectsAlpha,
+                        child: const Text('Sort by recent'),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'alpha',
+                        checked: _sortProjectsAlpha,
+                        child: const Text('Sort A–Z'),
+                      ),
+                      CheckedPopupMenuItem(
+                        value: 'empty',
+                        checked: _hideEmptyProjects,
+                        child: const Text('Hide empty projects'),
+                      ),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.tune_rounded,
+                        size: 15,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              AnimatedSize(
+                duration: ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: Alignment.topCenter,
+                child: (_projectsSectionExpanded || query.isNotEmpty)
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final proj in visibleProjects)
+                            ..._buildProjectGroup(context, ctrl, proj, convById, query),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+
+              const SizedBox(height: 8),
+
+              // Collapsible Conversations header with `+` (New Conversation without project)
+              _sectionHeaderRow(
+                context,
+                title: 'Conversations',
+                expanded: _conversationsSectionExpanded || query.isNotEmpty,
+                onToggle: () => setState(
+                  () => _conversationsSectionExpanded = !_conversationsSectionExpanded,
+                ),
+                actions: [
+                  Tooltip(
+                    message: 'New Conversation',
+                    child: Material(
+                      color: scheme.surfaceContainerLow,
+                      shape: const CircleBorder(),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () {
+                          setState(() => _section = _ShellSection.chat);
+                          ctrl.startNewDraft();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: 15,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              AnimatedSize(
+                duration: ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: Alignment.topCenter,
+                child: (_conversationsSectionExpanded || query.isNotEmpty)
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final c in unassignedConvs)
+                            _SidebarConversationTile(
+                              item: c,
+                              selected: _section == _ShellSection.chat &&
+                                  c.cascadeId == ctrl.activeCascadeId,
+                              onTap: () {
+                                setState(() => _section = _ShellSection.chat);
+                                ctrl.selectConversation(c.cascadeId);
+                              },
+                              onTogglePin: () => ctrl.updateConversationAnnotations(
+                                c.cascadeId,
+                                pinned: !c.pinned,
+                              ),
+                              onRename: () => _promptRename(context, ctrl, c),
+                              onFork: () {
+                                setState(() => _section = _ShellSection.chat);
+                                ctrl.forkConversation(c.cascadeId);
+                              },
+                              onCopyMarkdown: () =>
+                                  _copyConversationMarkdown(context, ctrl, c.cascadeId),
+                              onDelete: () => ctrl.deleteConversation(c.cascadeId),
+                            ),
+                        ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
+
+              if (visibleProjects.isEmpty && unassignedConvs.isEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 24, 12, 12),
                   child: Text(
@@ -475,16 +637,80 @@ class _AgyAppShellState extends State<AgyAppShell> {
           ),
         ),
 
-        // Bottom Account switcher & Server status pill
-        const SizedBox(height: 8),
+        // Bottom Settings row + Account switcher pill (Antigravity 2.0 layout)
+        const SizedBox(height: 6),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: AccountSwitcherPill(
-            controller: ctrl,
-            onOpenSettings: () => setState(() => _section = _ShellSection.settings),
+          child: Column(
+            children: [
+              _navRow(
+                context,
+                icon: Icons.settings_outlined,
+                label: 'Settings',
+                selected: _section == _ShellSection.settings,
+                onTap: () => setState(() => _section = _ShellSection.settings),
+              ),
+              const SizedBox(height: 6),
+              AccountSwitcherPill(
+                controller: ctrl,
+                onOpenSettings: () => setState(() => _section = _ShellSection.settings),
+              ),
+            ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _sectionHeaderRow(
+    BuildContext context, {
+    required String title,
+    required bool expanded,
+    required VoidCallback onToggle,
+    List<Widget> actions = const [],
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 2, 4, 4),
+      child: Row(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const SizedBox(width: 2),
+                  AnimatedRotation(
+                    turns: expanded ? 0.0 : -0.25,
+                    duration: ExpressiveMotion.durationFast,
+                    curve: ExpressiveMotion.emphasizedDecelerate,
+                    child: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 14,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Spacer(),
+          for (var i = 0; i < actions.length; i++) ...[
+            if (i > 0) const SizedBox(width: 2),
+            actions[i],
+          ],
+        ],
+      ),
     );
   }
 
@@ -1106,40 +1332,44 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 child: Row(
                   children: [
-                    if (widget.item.isRunning || widget.item.isWaitingForUser) ...[
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: widget.item.isRunning
-                              ? scheme.primary
-                              : AppTheme.orange(context),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                    ] else if (widget.item.pinned) ...[
+                    if (widget.item.pinned) ...[
                       Icon(
                         Icons.push_pin_rounded,
-                        size: 13,
+                        size: 12,
                         color: scheme.primary,
                       ),
                       const SizedBox(width: 6),
                     ],
                     Expanded(
-                      child: Text(
-                        widget.item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontWeight:
-                                  widget.selected ? FontWeight.w600 : FontWeight.w400,
-                              color: widget.selected
-                                  ? scheme.onSecondaryContainer
-                                  : scheme.onSurface,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              widget.item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    fontWeight: widget.selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    color: widget.selected
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onSurface,
+                                  ),
                             ),
+                          ),
+                          if (widget.item.isCloud) ...[
+                            const SizedBox(width: 5),
+                            Icon(
+                              Icons.cloud_outlined,
+                              size: 13,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ],
                       ),
                     ),
+                    const SizedBox(width: 6),
                     if (_hovered)
                       Builder(
                         builder: (btnCtx) => Tooltip(
@@ -1165,6 +1395,26 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                             ),
                           ),
                         ),
+                      )
+                    else if (widget.item.isRunning || widget.item.isWaitingForUser)
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: widget.item.isRunning
+                              ? scheme.primary
+                              : AppTheme.orange(context),
+                        ),
+                      )
+                    else if (widget.item.shortAgeLabel.isNotEmpty)
+                      Text(
+                        widget.item.shortAgeLabel,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              fontSize: 11,
+                              color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
                       ),
                   ],
                 ),

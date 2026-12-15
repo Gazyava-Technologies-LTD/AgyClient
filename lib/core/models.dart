@@ -696,6 +696,7 @@ class ConversationSummary {
     this.pinned = false,
     this.starred = false,
     this.archived = false,
+    this.isCloud = false,
   });
 
   final String cascadeId;
@@ -715,12 +716,25 @@ class ConversationSummary {
   final bool pinned;
   final bool starred;
   final bool archived;
+  final bool isCloud;
 
   bool get isRunning =>
       status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
 
   bool get isWaitingForUser =>
       status.contains('WAITING') || waitingStepCount > 0;
+
+  String get shortAgeLabel {
+    final dt = lastModifiedTime ?? createdTime;
+    if (dt == null) return '';
+    final diff = DateTime.now().toUtc().difference(dt.toUtc());
+    if (diff.isNegative || diff.inMinutes < 1) return 'now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
+    if (diff.inHours < 24) return '${diff.inHours}h';
+    if (diff.inDays < 30) return '${diff.inDays}d';
+    final months = (diff.inDays / 30).floor().clamp(1, 99);
+    return '${months}mo';
+  }
 
   factory ConversationSummary.fromSearchResult(Map<String, dynamic> json) {
     final id = json['cascadeId']?.toString() ?? '';
@@ -735,6 +749,7 @@ class ConversationSummary {
       snippet: snippet,
       workspaceName: (json['workspaceName'] as String?)?.trim() ?? '',
       lastModifiedTime: _parseTimestamp(json['lastModifiedTime']),
+      isCloud: json['isCloud'] == true || json['remoteControlDetails'] != null,
     );
   }
 
@@ -758,6 +773,9 @@ class ConversationSummary {
         ? annTitle
         : (summary.isNotEmpty ? summary : 'New Conversation');
     final wsName = workspaces.isNotEmpty ? _shortFileName(workspaces.first) : '';
+    final isCloud = json['cloudOptions'] != null ||
+        json['remoteControlDetails'] != null ||
+        json['isCloud'] == true;
     return ConversationSummary(
       cascadeId: id,
       trajectoryId: json['trajectoryId']?.toString() ?? id,
@@ -775,6 +793,7 @@ class ConversationSummary {
       pinned: ann?['pinned'] == true,
       starred: ann?['starred'] == true,
       archived: ann?['archived'] == true,
+      isCloud: isCloud,
     );
   }
 }

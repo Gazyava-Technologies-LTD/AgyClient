@@ -147,13 +147,6 @@ class _ChatPageState extends State<ChatPage> {
     };
   }
 
-  Future<void> _pickWorkspace() async {
-    final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
-    if (uri != null) {
-      await widget.controller.openWorkspace(uri.toString());
-    }
-  }
-
   List<SlashCommandItem> _matchingSlashCommands(AgyController ctrl) {
     if (_slashQuery.isEmpty) return const [];
     final combined = <String, SlashCommandItem>{
@@ -189,7 +182,7 @@ class _ChatPageState extends State<ChatPage> {
 
     return Column(
       children: [
-        _buildTopBar(context, ctrl),
+        _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
         Expanded(
           child: isEmptyDraft
               ? _buildEmptyHero(context, ctrl)
@@ -200,7 +193,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 780),
-              child: _buildComposerArea(context, ctrl),
+              child: _buildComposerArea(context, ctrl, isEmptyDraft: isEmptyDraft),
             ),
           ),
         ),
@@ -208,69 +201,100 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _buildTopBar(BuildContext context, AgyController ctrl) {
+  Widget _buildTopBar(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool isEmptyDraft,
+  }) {
     final scheme = Theme.of(context).colorScheme;
+
+    // Antigravity 2.0 empty start screen has zero clutter in the top bar:
+    // only show the sidebar expand button when the sidebar is collapsed.
+    if (isEmptyDraft) {
+      if (!widget.sidebarCollapsed) {
+        return const SizedBox(height: 8);
+      }
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 14, 4),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: 'Expand sidebar (Ctrl+B)',
+              visualDensity: VisualDensity.compact,
+              onPressed: widget.onToggleSidebar,
+              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+            ),
+          ],
+        ),
+      );
+    }
+
     final active = ctrl.conversations
         .where((c) => c.cascadeId == ctrl.activeCascadeId)
         .firstOrNull;
-    final wsUri = ctrl.settings.activeWorkspaceUri;
-    final wsName = wsUri != null ? p.basename(fileUriToPath(wsUri)) : 'Select workspace';
+    final projectName = active?.workspaceName.isNotEmpty == true
+        ? active!.workspaceName
+        : (ctrl.draftProject?.name ?? '');
     final ctxUsage = ctrl.activeContextUsage;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
       child: Row(
         children: [
           if (widget.sidebarCollapsed) ...[
             IconButton(
-              tooltip: 'Expand sidebar',
+              tooltip: 'Expand sidebar (Ctrl+B)',
+              visualDensity: VisualDensity.compact,
               onPressed: widget.onToggleSidebar,
-              icon: const Icon(Icons.menu_open_rounded, size: 20),
+              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
             ),
             const SizedBox(width: 4),
           ],
           Expanded(
             child: Row(
               children: [
-                if (active != null) ...[
+                if (projectName.isNotEmpty) ...[
+                  Text(
+                    projectName,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 7),
+                    child: Text(
+                      '/',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
+                          ),
+                    ),
+                  ),
+                ],
+                if (active != null)
                   Flexible(
                     child: Text(
                       active.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             fontWeight: FontWeight.w600,
                           ),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                ],
-                Material(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(999),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: _pickWorkspace,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.folder_outlined, size: 15, color: scheme.primary),
-                          const SizedBox(width: 6),
-                          Text(
-                            wsName,
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  color: scheme.onSurface,
-                                ),
-                          ),
-                        ],
-                      ),
+                if (active?.isCloud == true) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Cloud conversation',
+                    child: Icon(
+                      Icons.cloud_outlined,
+                      size: 15,
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
-                ),
+                ],
                 if (ctxUsage != null && ctxUsage.maxContextTokens > 0) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Tooltip(
                     message:
                         'Context window: ${(ctxUsage.estimatedTokensUsed / 1000).toStringAsFixed(1)}k / ${(ctxUsage.maxContextTokens / 1000).toStringAsFixed(0)}k tokens',
@@ -278,23 +302,23 @@ class _ChatPageState extends State<ChatPage> {
                       color: scheme.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(999),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             SizedBox(
-                              width: 13,
-                              height: 13,
+                              width: 12,
+                              height: 12,
                               child: CircularProgressIndicator(
                                 value: ctxUsage.fraction,
-                                strokeWidth: 2.2,
+                                strokeWidth: 2.0,
                                 backgroundColor: scheme.surfaceContainerHighest,
                                 color: ctxUsage.fraction > 0.85
                                     ? scheme.error
                                     : scheme.primary,
                               ),
                             ),
-                            const SizedBox(width: 6),
+                            const SizedBox(width: 5),
                             Text(
                               '${(ctxUsage.fraction * 100).round()}%',
                               style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -342,7 +366,7 @@ class _ChatPageState extends State<ChatPage> {
             const SizedBox(width: 4),
             PopupMenuButton<String>(
               tooltip: 'Conversation actions',
-              icon: const Icon(Icons.more_horiz_rounded, size: 20),
+              icon: const Icon(Icons.more_horiz_rounded, size: 19),
               onSelected: (action) async {
                 if (action == 'fork') {
                   await ctrl.forkActiveConversation();
@@ -551,8 +575,9 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _buildComposerArea(
     BuildContext context,
-    AgyController ctrl,
-  ) {
+    AgyController ctrl, {
+    required bool isEmptyDraft,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final slashMatches = _matchingSlashCommands(ctrl);
 
@@ -624,15 +649,16 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
           ),
-        _buildComposerCard(context, ctrl),
+        _buildComposerCard(context, ctrl, isEmptyDraft: isEmptyDraft),
       ],
     );
   }
 
   Widget _buildComposerCard(
     BuildContext context,
-    AgyController ctrl,
-  ) {
+    AgyController ctrl, {
+    required bool isEmptyDraft,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final selectedModel = ctrl.selectedModelOption;
 
@@ -641,11 +667,16 @@ class _ChatPageState extends State<ChatPage> {
       borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+        padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // Antigravity 2.0 draft target bar: Local / Cloud + optional Project picker
+            if (isEmptyDraft) ...[
+              _buildDraftTargetBar(context, ctrl),
+              const SizedBox(height: 6),
+            ],
             if (_attachments.isNotEmpty) ...[
               SizedBox(
                 height: 52,
@@ -755,6 +786,201 @@ class _ChatPageState extends State<ChatPage> {
         ),
       ),
     );
+  }
+
+  Widget _buildDraftTargetBar(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final isCloud = ctrl.isCloudMode;
+    final draftProj = ctrl.draftProject;
+    final projects = ctrl.visibleProjects;
+
+    return Row(
+      children: [
+        // Local vs Cloud selector
+        PopupMenuButton<String>(
+          tooltip: 'Execution environment',
+          onSelected: ctrl.setExecutionMode,
+          itemBuilder: (_) => [
+            CheckedPopupMenuItem(
+              value: 'local',
+              checked: !isCloud,
+              child: const Row(
+                children: [
+                  Icon(Icons.desktop_windows_outlined, size: 15),
+                  SizedBox(width: 8),
+                  Text('Local'),
+                ],
+              ),
+            ),
+            CheckedPopupMenuItem(
+              value: 'cloud',
+              checked: isCloud,
+              child: const Row(
+                children: [
+                  Icon(Icons.cloud_outlined, size: 15),
+                  SizedBox(width: 8),
+                  Text('Cloud'),
+                ],
+              ),
+            ),
+          ],
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: isCloud
+                  ? scheme.secondaryContainer.withValues(alpha: 0.7)
+                  : scheme.surfaceContainer,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined,
+                  size: 13.5,
+                  color: isCloud ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  isCloud ? 'Cloud' : 'Local',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: isCloud
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 14,
+                  color: isCloud ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        // Project / No project selector
+        PopupMenuButton<String>(
+          tooltip: 'Select project (optional)',
+          onSelected: (val) async {
+            if (val == '__none__') {
+              ctrl.setDraftProject(null);
+            } else if (val == '__create__') {
+              await _createProjectFromPicker();
+            } else {
+              final target = projects.where((p) => p.id == val).firstOrNull;
+              ctrl.setDraftProject(target);
+            }
+          },
+          itemBuilder: (_) => [
+            CheckedPopupMenuItem(
+              value: '__none__',
+              checked: draftProj == null,
+              child: const Text('No project'),
+            ),
+            if (projects.isNotEmpty) const PopupMenuDivider(),
+            for (final proj in projects)
+              CheckedPopupMenuItem(
+                value: proj.id,
+                checked: draftProj?.id == proj.id,
+                child: Row(
+                  children: [
+                    const Icon(Icons.folder_outlined, size: 15),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        proj.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const PopupMenuDivider(),
+            const PopupMenuItem(
+              value: '__create__',
+              child: Row(
+                children: [
+                  Icon(Icons.create_new_folder_outlined, size: 15),
+                  SizedBox(width: 8),
+                  Text('Create New Project…'),
+                ],
+              ),
+            ),
+          ],
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: draftProj != null
+                  ? scheme.surfaceContainerHigh
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  draftProj != null ? Icons.folder_outlined : Icons.chat_bubble_outline_rounded,
+                  size: 13.5,
+                  color: draftProj != null ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 180),
+                  child: Text(
+                    draftProj != null ? draftProj.name : 'No project',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          fontWeight: draftProj != null ? FontWeight.w600 : FontWeight.w500,
+                          color: draftProj != null
+                              ? scheme.onSurface
+                              : scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (draftProj != null) ...[
+          const SizedBox(width: 2),
+          Tooltip(
+            message: 'Detach project (New Conversation without project)',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => ctrl.setDraftProject(null),
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 13,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _createProjectFromPicker() async {
+    final uri = await FilePicker.pickDirectory(
+      dialogTitle: 'Create New Project from Folder',
+    );
+    if (uri != null) {
+      await widget.controller.createProjectFromFolder(uri.toString());
+    }
   }
 
   Widget _attachmentThumbnail(

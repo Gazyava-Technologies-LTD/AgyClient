@@ -34,6 +34,8 @@ class AgyController extends ChangeNotifier {
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
+  String _executionMode = 'local'; // local | cloud
+  ProjectItem? _draftProject;
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String? _localPermissionPreset;
   Map<String, dynamic> _quotaRaw = const {};
@@ -175,6 +177,9 @@ class AgyController extends ChangeNotifier {
   List<ModelOption> get models => _models;
   List<ModelModeOption> get modelModes => _modelModes;
   String get plannerMode => _plannerMode;
+  String get executionMode => _executionMode;
+  bool get isCloudMode => _executionMode == 'cloud';
+  ProjectItem? get draftProject => _draftProject;
   String get globalPermissionPreset => _globalPermissionPreset;
   String get effectivePermissionPreset =>
       _localPermissionPreset ?? _globalPermissionPreset;
@@ -183,6 +188,13 @@ class AgyController extends ChangeNotifier {
   Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
   List<ProjectItem> get projects => _projects;
+  List<ProjectItem> get visibleProjects => _projects
+      .where(
+        (p) =>
+            p.id != 'outside-of-project' &&
+            p.name.toLowerCase() != 'outside of project',
+      )
+      .toList();
   List<ConversationSummary> get conversations => _conversations;
   String? get activeCascadeId => _activeCascadeId;
   List<ChatStep> get activeSteps {
@@ -850,6 +862,75 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setExecutionMode(String mode) {
+    if (mode != 'local' && mode != 'cloud') return;
+    _executionMode = mode;
+    notifyListeners();
+  }
+
+  void setDraftProject(ProjectItem? proj) {
+    _draftProject = proj;
+    if (proj != null && proj.workspaceUris.isNotEmpty) {
+      unawaited(openWorkspace(proj.workspaceUris.first));
+    }
+    notifyListeners();
+  }
+
+  Future<void> createProjectFromFolder(String folderPathOrUri, {String? name}) async {
+    if (!_serverStatus.isRunning) return;
+    final uri = folderPathOrUri.startsWith('file://')
+        ? folderPathOrUri
+        : pathToFileUri(folderPathOrUri);
+    final fsPath = fileUriToPath(uri).replaceAll('\\', '/');
+    final derivedName = fsPath
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .lastOrNull ??
+        'Project';
+    final projectName = (name != null && name.trim().isNotEmpty)
+        ? name.trim()
+        : derivedName;
+
+    try {
+      await rpc('CreateProject', {
+        'project': {
+          'name': projectName,
+          'projectResources': {
+            'resources': [
+              {'folderUri': uri},
+            ],
+          },
+        },
+      });
+    } catch (_) {
+      // Fallback: at least register workspace so it is tracked.
+    }
+    await openWorkspace(uri);
+    await refreshConversations();
+    final created = visibleProjects
+        .where((p) =>
+            p.name.toLowerCase() == projectName.toLowerCase() ||
+            p.workspaceUris.any((u) => u.toLowerCase() == uri.toLowerCase()))
+        .firstOrNull;
+    if (created != null) {
+      startNewConversationInProject(created);
+    }
+  }
+
+  Future<void> deleteProject(String projectId) async {
+    if (!_serverStatus.isRunning || projectId.isEmpty) return;
+    try {
+      await rpc('DeleteProject', {'id': projectId});
+      if (_draftProject?.id == projectId) {
+        _draftProject = null;
+      }
+      await refreshConversations();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
   Future<void> setPermissionPreset(
     String preset, {
     bool saveAsGlobal = false,
@@ -874,7 +955,7 @@ class AgyController extends ChangeNotifier {
     if (proj.workspaceUris.isNotEmpty) {
       unawaited(openWorkspace(proj.workspaceUris.first));
     }
-    startNewDraft();
+    startNewDraft(project: proj);
   }
 
   void selectModel(ModelOption option) {
@@ -1061,9 +1142,10 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void startNewDraft() {
+  void startNewDraft({ProjectItem? project}) {
     _backend.stopStream('agent_state');
     _activeCascadeId = null;
+    _draftProject = project;
     _localPermissionPreset = null;
     _activeSteps.clear();
     _activeDiffs = const [];
@@ -1077,11 +1159,23 @@ class AgyController extends ChangeNotifier {
   Future<String?> createNewConversation({String? workspaceUri}) async {
     if (!_serverStatus.isRunning) return null;
     try {
-      final ws = workspaceUri ?? _settings.activeWorkspaceUri;
+      final proj = _draftProject;
+      final ws = workspaceUri ??
+          (proj != null && proj.workspaceUris.isNotEmpty
+              ? proj.workspaceUris.first
+              : null);
       final body = <String, dynamic>{
         'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
         'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
         if (ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
+        if (proj != null &&
+            proj.id.isNotEmpty &&
+            proj.id != 'outside-of-project')
+          'projectEnvConfig': {'projectId': proj.id},
+        if (_executionMode == 'cloud')
+          'cloudOptions': {
+            'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+          },
       };
       final resp = await rpc('StartCascade', body);
       final id = resp['cascadeId']?.toString();

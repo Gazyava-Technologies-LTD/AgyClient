@@ -13,19 +13,35 @@ class ExtensionsPage extends StatefulWidget {
     required this.sidebarCollapsed,
     required this.onToggleSidebar,
     required this.onBackToChat,
+    this.initialTab = 1,
   });
 
   final AgyController controller;
   final bool sidebarCollapsed;
   final VoidCallback onToggleSidebar;
   final VoidCallback onBackToChat;
+  final int initialTab;
 
   @override
   State<ExtensionsPage> createState() => _ExtensionsPageState();
 }
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
-  int _tab = 0;
+  late int _tab;
+
+  @override
+  void initState() {
+    super.initState();
+    _tab = widget.initialTab;
+  }
+
+  @override
+  void didUpdateWidget(covariant ExtensionsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _tab = widget.initialTab;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +73,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               ),
               const SizedBox(width: 12),
               Text(
-                'Tools & MCP',
+                _tab == 3 ? 'Automations' : 'Plugins & Tools',
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.3,
