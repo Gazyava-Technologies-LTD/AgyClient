@@ -59,6 +59,7 @@ class AgyController extends ChangeNotifier {
   String? _activeCascadeId;
   final Map<int, ChatStep> _activeSteps = {};
   final Map<int, StepTokenUsage> _stepTokenUsage = {};
+  final Map<String, ({int maxStep, StepTokenUsage usage})> _genCallUsage = {};
   final Map<String, String> _draftTexts = {};
   final Map<String, List<PendingAttachment>> _draftAttachments = {};
   String _activeRunStatus = '';
@@ -228,6 +229,29 @@ class AgyController extends ChangeNotifier {
       !_activeFullyIdle || _activeRunStatus.contains('RUNNING');
   ContextUsage? get activeContextUsage => _activeContextUsage;
   StepTokenUsage? tokenUsageForStep(int stepIndex) => _stepTokenUsage[stepIndex];
+
+  /// Aggregates token usage across all LLM calls in the current turn
+  /// (from the preceding `userInput` step up to [stepIndex] inclusive).
+  StepTokenUsage? turnTokenUsageForStep(int stepIndex) {
+    if (_genCallUsage.isEmpty) return _stepTokenUsage[stepIndex];
+
+    var turnStart = -1;
+    for (final entry in _activeSteps.entries) {
+      if (entry.key < stepIndex &&
+          entry.value.kind == ChatStepKind.userInput &&
+          entry.key > turnStart) {
+        turnStart = entry.key;
+      }
+    }
+
+    StepTokenUsage? sum;
+    for (final rec in _genCallUsage.values) {
+      if (rec.maxStep > turnStart && rec.maxStep <= stepIndex) {
+        sum = sum == null ? rec.usage : (sum + rec.usage);
+      }
+    }
+    return sum ?? _stepTokenUsage[stepIndex];
+  }
 
   String _draftKey(String? cascadeId) => cascadeId ?? '__new__';
 
@@ -863,6 +887,7 @@ class AgyController extends ChangeNotifier {
     _activeCascadeId = null;
     _activeSteps.clear();
     _stepTokenUsage.clear();
+    _genCallUsage.clear();
     _activeDiffs = const [];
     _activeContextUsage = null;
     _activeExecutionStatus = '';
@@ -1454,6 +1479,7 @@ class AgyController extends ChangeNotifier {
     _activeCascadeId = cascadeId;
     _activeSteps.clear();
     _stepTokenUsage.clear();
+    _genCallUsage.clear();
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;
@@ -1518,7 +1544,8 @@ class AgyController extends ChangeNotifier {
   }
 
   void _ingestGeneratorMetadatas(List<dynamic> list) {
-    for (final item in list) {
+    for (var i = 0; i < list.length; i++) {
+      final item = list[i];
       if (item is! Map<String, dynamic>) continue;
       final chatModel = item['chatModel'] as Map<String, dynamic>?;
       final usageMap = chatModel?['usage'] as Map<String, dynamic>?;
@@ -1526,13 +1553,23 @@ class AgyController extends ChangeNotifier {
       final usage = StepTokenUsage.fromUsageJson(usageMap);
       if (!usage.hasData) continue;
       final indices = item['stepIndices'] as List<dynamic>? ?? const [];
+      var maxIdx = -1;
       for (final rawIdx in indices) {
         final idx = rawIdx is num
             ? rawIdx.toInt()
             : int.tryParse(rawIdx.toString());
         if (idx != null) {
           _stepTokenUsage[idx] = usage;
+          if (idx > maxIdx) maxIdx = idx;
         }
+      }
+      if (maxIdx >= 0) {
+        final execId = item['executionId']?.toString() ?? '';
+        final msgId = usageMap['messageId']?.toString() ?? '';
+        final key = execId.isNotEmpty
+            ? execId
+            : (msgId.isNotEmpty ? msgId : 'step_$maxIdx');
+        _genCallUsage[key] = (maxStep: maxIdx, usage: usage);
       }
     }
   }
@@ -1544,6 +1581,7 @@ class AgyController extends ChangeNotifier {
     _localPermissionPreset = null;
     _activeSteps.clear();
     _stepTokenUsage.clear();
+    _genCallUsage.clear();
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;

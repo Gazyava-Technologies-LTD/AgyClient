@@ -818,6 +818,7 @@ class StepTokenUsage {
     this.thinkingOutputTokens = 0,
     this.cacheReadTokens = 0,
     this.cacheWriteTokens = 0,
+    this.llmCalls = 1,
   });
 
   final int inputTokens;
@@ -825,29 +826,46 @@ class StepTokenUsage {
   final int thinkingOutputTokens;
   final int cacheReadTokens;
   final int cacheWriteTokens;
+  final int llmCalls;
 
-  int get totalTokens => inputTokens + outputTokens;
-  bool get hasData => inputTokens > 0 || outputTokens > 0;
+  int get totalInputTokens => inputTokens + cacheReadTokens;
+  int get totalTokens => totalInputTokens + outputTokens;
+  bool get hasData =>
+      inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0;
+
+  StepTokenUsage operator +(StepTokenUsage other) => StepTokenUsage(
+        inputTokens: inputTokens + other.inputTokens,
+        outputTokens: outputTokens + other.outputTokens,
+        thinkingOutputTokens: thinkingOutputTokens + other.thinkingOutputTokens,
+        cacheReadTokens: cacheReadTokens + other.cacheReadTokens,
+        cacheWriteTokens: cacheWriteTokens + other.cacheWriteTokens,
+        llmCalls: llmCalls + other.llmCalls,
+      );
 
   String get compactLabel {
     final parts = <String>[
-      if (inputTokens > 0) '${formatTokenCount(inputTokens)} in',
+      if (totalInputTokens > 0) '${formatTokenCount(totalInputTokens)} in',
       if (outputTokens > 0) '${formatTokenCount(outputTokens)} out',
     ];
-    return parts.join(' · ');
+    final base = parts.join(' · ');
+    if (llmCalls > 1 && base.isNotEmpty) {
+      return '$base · $llmCalls calls';
+    }
+    return base;
   }
 
   String get tooltipText {
     final lines = <String>[
-      'Input: ${formatTokenCount(inputTokens)} ($inputTokens)',
+      if (llmCalls > 1) 'Full turn ($llmCalls LLM calls):' else 'LLM call:',
+      'Input (new): ${formatTokenCount(inputTokens)} ($inputTokens)',
+      if (cacheReadTokens > 0)
+        'Input (cached): ${formatTokenCount(cacheReadTokens)} ($cacheReadTokens)',
+      if (cacheWriteTokens > 0)
+        'Cache write: ${formatTokenCount(cacheWriteTokens)} ($cacheWriteTokens)',
       'Output: ${formatTokenCount(outputTokens)} ($outputTokens)',
       if (thinkingOutputTokens > 0)
         'Thinking: ${formatTokenCount(thinkingOutputTokens)} ($thinkingOutputTokens)',
-      if (cacheReadTokens > 0)
-        'Cache read: ${formatTokenCount(cacheReadTokens)} ($cacheReadTokens)',
-      if (cacheWriteTokens > 0)
-        'Cache write: ${formatTokenCount(cacheWriteTokens)} ($cacheWriteTokens)',
-      'Total: ${formatTokenCount(totalTokens)} ($totalTokens)',
+      'Total (in + cached + out): ${formatTokenCount(totalTokens)} ($totalTokens)',
     ];
     return lines.join('\n');
   }

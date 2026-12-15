@@ -666,7 +666,7 @@ class _ChatPageState extends State<ChatPage> {
                   step: step,
                   showThinking: ctrl.settings.showThinking,
                   codeFontSize: ctrl.settings.codeFontSize,
-                  tokenUsage: ctrl.tokenUsageForStep(step.index),
+                  tokenUsage: ctrl.turnTokenUsageForStep(step.index),
                   onOpenFile: (uri) {
                     ctrl.openFile(uri);
                     widget.onOpenInspectorTab(InspectorTab.files);
