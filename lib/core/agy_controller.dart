@@ -59,6 +59,8 @@ class AgyController extends ChangeNotifier {
   String? _activeCascadeId;
   final Map<int, ChatStep> _activeSteps = {};
   final Map<int, StepTokenUsage> _stepTokenUsage = {};
+  final Map<String, String> _draftTexts = {};
+  final Map<String, List<PendingAttachment>> _draftAttachments = {};
   String _activeRunStatus = '';
   bool _activeFullyIdle = true;
   ContextUsage? _activeContextUsage;
@@ -226,6 +228,38 @@ class AgyController extends ChangeNotifier {
       !_activeFullyIdle || _activeRunStatus.contains('RUNNING');
   ContextUsage? get activeContextUsage => _activeContextUsage;
   StepTokenUsage? tokenUsageForStep(int stepIndex) => _stepTokenUsage[stepIndex];
+
+  String _draftKey(String? cascadeId) => cascadeId ?? '__new__';
+
+  String getDraftText(String? cascadeId) => _draftTexts[_draftKey(cascadeId)] ?? '';
+
+  void setDraftText(String? cascadeId, String text) {
+    final key = _draftKey(cascadeId);
+    if (text.isEmpty) {
+      _draftTexts.remove(key);
+    } else {
+      _draftTexts[key] = text;
+    }
+  }
+
+  List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
+      List<PendingAttachment>.from(_draftAttachments[_draftKey(cascadeId)] ?? const []);
+
+  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) {
+    final key = _draftKey(cascadeId);
+    if (items.isEmpty) {
+      _draftAttachments.remove(key);
+    } else {
+      _draftAttachments[key] = List<PendingAttachment>.from(items);
+    }
+  }
+
+  void clearDraft(String? cascadeId) {
+    final key = _draftKey(cascadeId);
+    _draftTexts.remove(key);
+    _draftAttachments.remove(key);
+  }
+
   String get activeExecutionStatus => _activeExecutionStatus;
   List<FileDiffItem> get activeDiffs => _activeDiffs;
   List<SlashCommandItem> get slashCommands => _slashCommands;

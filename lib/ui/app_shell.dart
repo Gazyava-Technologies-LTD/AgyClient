@@ -13,7 +13,7 @@ import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
 import 'widgets/account_switcher_popover.dart';
 
-enum _ShellSection { chat, tools, settings }
+enum _ShellSection { chat, tools }
 
 /// Antigravity 2.0 desktop layout reimagined in borderless Material 3 Expressive (`kequi`):
 /// - Calm `surfaceContainerLowest` canvas
@@ -34,6 +34,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
   final TextEditingController _searchCtrl = TextEditingController();
   _ShellSection _section = _ShellSection.chat;
   int _extensionsTab = 1; // 1 = Plugins, 3 = Automations
+  bool _settingsOpen = false;
   bool _settingsOpenAccount = false;
   bool _sidebarCollapsed = false;
   bool _searchOpen = false;
@@ -63,7 +64,29 @@ class _AgyAppShellState extends State<AgyAppShell> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
+  }
+
+  bool _handleGlobalKeyEvent(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_settingsOpen) {
+        setState(() => _settingsOpen = false);
+        return true;
+      }
+      if (_section != _ShellSection.chat) {
+        setState(() => _section = _ShellSection.chat);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -87,7 +110,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     final width = MediaQuery.sizeOf(context).width;
-    final hideMainSidebar = _sidebarCollapsed || _section == _ShellSection.settings;
+    final hideMainSidebar = _sidebarCollapsed;
     final canShowInspector =
         _section == _ShellSection.chat && _inspectorOpen && width >= 980;
     final inspectorWidth = width >= 1320 ? 460.0 : 390.0;
@@ -96,18 +119,15 @@ class _AgyAppShellState extends State<AgyAppShell> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
             setState(() => _sidebarCollapsed = !_sidebarCollapsed),
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (_section != _ShellSection.chat) {
-            setState(() => _section = _ShellSection.chat);
-          }
-        },
       },
       child: Focus(
         autofocus: true,
         child: Scaffold(
           backgroundColor: scheme.surfaceContainerLowest,
-          body: Column(
+          body: Stack(
             children: [
+              Column(
+                children: [
               AnimatedSize(
                 duration: ExpressiveMotion.durationFast,
                 curve: ExpressiveMotion.emphasizedDecelerate,
@@ -169,12 +189,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
                           ),
                         ),
                       ),
-                      // Main floating rounded sheet (Settings renders its own 2-column layout)
+                      // Main floating rounded sheet
                       Expanded(
                         child: Material(
-                          color: _section == _ShellSection.settings
-                              ? scheme.surfaceContainerLowest
-                              : scheme.surface,
+                          color: scheme.surface,
                           borderRadius:
                               ExpressiveShape.radius(ExpressiveShape.extraLarge),
                           clipBehavior: Clip.antiAlias,
@@ -223,18 +241,6 @@ class _AgyAppShellState extends State<AgyAppShell> {
                                     () => _section = _ShellSection.chat,
                                   ),
                                 ),
-                              _ShellSection.settings => SettingsPage(
-                                  key: ValueKey('settings_$_settingsOpenAccount'),
-                                  controller: ctrl,
-                                  sidebarCollapsed: _sidebarCollapsed,
-                                  initialOpenAccount: _settingsOpenAccount,
-                                  onToggleSidebar: () => setState(
-                                    () => _sidebarCollapsed = !_sidebarCollapsed,
-                                  ),
-                                  onBackToChat: () => setState(
-                                    () => _section = _ShellSection.chat,
-                                  ),
-                                ),
                             },
                           ),
                         ),
@@ -272,6 +278,77 @@ class _AgyAppShellState extends State<AgyAppShell> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+              ),
+                ],
+              ),
+              // Modal Settings overlay (preserves ChatPage state & drafts underneath, closes on Esc or backdrop tap)
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: !_settingsOpen,
+                  child: AnimatedSwitcher(
+                    duration: ExpressiveMotion.durationFast,
+                    switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                    switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                    transitionBuilder: (child, anim) {
+                      final scale =
+                          Tween<double>(begin: 0.97, end: 1.0).animate(anim);
+                      return FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(scale: scale, child: child),
+                      );
+                    },
+                    child: _settingsOpen
+                        ? Stack(
+                            key: const ValueKey('settings_modal'),
+                            children: [
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () =>
+                                    setState(() => _settingsOpen = false),
+                                child: Container(
+                                  color: Colors.black.withValues(alpha: 0.52),
+                                ),
+                              ),
+                              Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 1020,
+                                      maxHeight: 740,
+                                    ),
+                                    child: Material(
+                                      color: scheme.surfaceContainerLowest,
+                                      elevation: 20,
+                                      shadowColor:
+                                          Colors.black.withValues(alpha: 0.55),
+                                      borderRadius: ExpressiveShape.radius(
+                                        ExpressiveShape.extraLarge,
+                                      ),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: SettingsPage(
+                                        key: ValueKey(
+                                            'settings_$_settingsOpenAccount'),
+                                        controller: ctrl,
+                                        sidebarCollapsed: _sidebarCollapsed,
+                                        initialOpenAccount:
+                                            _settingsOpenAccount,
+                                        onToggleSidebar: () => setState(
+                                          () => _sidebarCollapsed =
+                                              !_sidebarCollapsed,
+                                        ),
+                                        onBackToChat: () => setState(
+                                            () => _settingsOpen = false),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : const SizedBox.shrink(),
                   ),
                 ),
               ),
@@ -669,10 +746,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 context,
                 icon: Icons.settings_outlined,
                 label: 'Settings',
-                selected: _section == _ShellSection.settings,
+                selected: _settingsOpen,
                 onTap: () => setState(() {
                   _settingsOpenAccount = false;
-                  _section = _ShellSection.settings;
+                  _settingsOpen = true;
                 }),
               ),
               const SizedBox(height: 6),
@@ -680,7 +757,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 controller: ctrl,
                 onOpenSettings: () => setState(() {
                   _settingsOpenAccount = true;
-                  _section = _ShellSection.settings;
+                  _settingsOpen = true;
                 }),
               ),
             ],

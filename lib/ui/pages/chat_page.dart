@@ -55,6 +55,13 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void initState() {
     super.initState();
+    _lastCascadeId = widget.controller.activeCascadeId;
+    final savedText = widget.controller.getDraftText(_lastCascadeId);
+    if (savedText.isNotEmpty) {
+      _inputCtrl.text = savedText;
+      _inputCtrl.selection = TextSelection.collapsed(offset: savedText.length);
+    }
+    _attachments.addAll(widget.controller.getDraftAttachments(_lastCascadeId));
     _inputCtrl.addListener(_onInputChanged);
     _scrollCtrl.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
@@ -103,6 +110,10 @@ class _ChatPageState extends State<ChatPage> {
               base64Data: b64,
             ));
           });
+          widget.controller.setDraftAttachments(
+            widget.controller.activeCascadeId,
+            _attachments,
+          );
           return KeyEventResult.handled;
         }
       } else if (kind == 'files') {
@@ -150,11 +161,16 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (added.isNotEmpty && mounted) {
       setState(() => _attachments.addAll(added));
+      widget.controller.setDraftAttachments(
+        widget.controller.activeCascadeId,
+        _attachments,
+      );
     }
   }
 
   void _onInputChanged() {
     final text = _inputCtrl.text;
+    widget.controller.setDraftText(widget.controller.activeCascadeId, text);
     final next = text.startsWith('/') && !text.contains(' ') && !text.contains('\n')
         ? text.toLowerCase()
         : '';
@@ -181,6 +197,7 @@ class _ChatPageState extends State<ChatPage> {
     if (staged.isNotEmpty) {
       setState(() => _attachments.clear());
     }
+    widget.controller.clearDraft(widget.controller.activeCascadeId);
     await widget.controller.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(animate: true);
@@ -227,6 +244,10 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (added.isNotEmpty && mounted) {
       setState(() => _attachments.addAll(added));
+      widget.controller.setDraftAttachments(
+        widget.controller.activeCascadeId,
+        _attachments,
+      );
     }
   }
 
@@ -279,11 +300,31 @@ class _ChatPageState extends State<ChatPage> {
     final isEmptyDraft = ctrl.activeCascadeId == null && steps.isEmpty;
 
     if (ctrl.activeCascadeId != _lastCascadeId) {
-      _lastCascadeId = ctrl.activeCascadeId;
+      final prevId = _lastCascadeId;
+      final nextId = ctrl.activeCascadeId;
+      ctrl.setDraftText(prevId, _inputCtrl.text);
+      ctrl.setDraftAttachments(prevId, _attachments);
+      _lastCascadeId = nextId;
       if (_showScrollToBottom) {
         _showScrollToBottom = false;
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final restoredText = ctrl.getDraftText(nextId);
+        if (_inputCtrl.text != restoredText) {
+          _inputCtrl.text = restoredText;
+          _inputCtrl.selection =
+              TextSelection.collapsed(offset: restoredText.length);
+        }
+        final restoredAtts = ctrl.getDraftAttachments(nextId);
+        if (restoredAtts.length != _attachments.length ||
+            restoredAtts.isNotEmpty) {
+          setState(() {
+            _attachments
+              ..clear()
+              ..addAll(restoredAtts);
+          });
+        }
         _scrollToBottom(animate: false);
       });
     }
@@ -832,7 +873,13 @@ class _ChatPageState extends State<ChatPage> {
                   itemBuilder: (context, i) => _attachmentThumbnail(
                     context,
                     _attachments[i],
-                    () => setState(() => _attachments.removeAt(i)),
+                    () {
+                      setState(() => _attachments.removeAt(i));
+                      ctrl.setDraftAttachments(
+                        ctrl.activeCascadeId,
+                        _attachments,
+                      );
+                    },
                   ),
                 ),
               ),

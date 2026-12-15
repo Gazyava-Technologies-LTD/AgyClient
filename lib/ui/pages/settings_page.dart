@@ -1983,60 +1983,246 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // ---------------------------------------------------------------------------
-  // 10. Not in Project -> Conversations
+  // 10. Not in Project -> Conversations (1:1 Customizations: Rules, Skills, MCP)
   // ---------------------------------------------------------------------------
   Widget _buildConversationsPage(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
-    final assigned = <String>{
-      for (final p in ctrl.visibleProjects) ...p.conversationIds,
-    };
-    final unassigned = ctrl.conversations
-        .where((c) => !c.archived && !assigned.contains(c.cascadeId))
-        .length;
+    final skills = ctrl.skills;
+    final rules = ctrl.rules;
+    final workflows = ctrl.workflows;
+    final mcps = ctrl.mcpServers;
+
+    int estTokens(Iterable<CustomizationItem> items) {
+      var chars = 0;
+      for (final i in items) {
+        chars += i.name.length + i.description.length + 120;
+      }
+      return (chars / 4).round();
+    }
+
+    final rulesTokens = estTokens(rules);
+    final skillsTokens = estTokens(skills);
+    final mcpTokens = mcps.length * 420;
+    final otherTokens = skillsTokens + mcpTokens;
+    const budget = 20000;
 
     return _pageShell(
       context,
       title: 'Conversations',
-      subtitle: 'Standalone conversations not attached to a project.',
+      subtitle: 'Settings for conversations outside of projects.',
       children: [
-        ExpressiveGroup(
-          children: [
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '$unassigned standalone conversations',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          'Start a new conversation without attaching a workspace folder.',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
+        _groupTitle(context, 'Customizations'),
+        ExpressiveCard(
+          color: scheme.surfaceContainerLow,
+          corner: ExpressiveShape.large,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Active rules, skills, workflows, and MCP tools loaded by language_server.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
-                  ),
-                  FilledButton.tonal(
-                    onPressed: () {
-                      ctrl.startNewDraft();
-                      widget.onBackToChat();
-                    },
-                    child: const Text('New Conversation'),
-                  ),
+              ),
+              const SizedBox(height: 14),
+              _budgetBarRow(
+                context,
+                label: 'Rules (${rules.length})',
+                tokens: rulesTokens,
+                budget: budget,
+                color: scheme.primary,
+              ),
+              const SizedBox(height: 10),
+              _budgetBarRow(
+                context,
+                label: 'Skills & MCP (${skills.length} skills · ${mcps.length} MCP)',
+                tokens: otherTokens,
+                budget: budget,
+                color: scheme.tertiary,
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 14,
+                runSpacing: 6,
+                children: [
+                  _legendDot(context, scheme.primary, 'Rules (${rules.length})'),
+                  _legendDot(context, Colors.green, 'Skills (${skills.length})'),
+                  _legendDot(context, scheme.tertiary, 'MCP Servers (${mcps.length})'),
+                  _legendDot(context, scheme.secondary, 'Workflows (${workflows.length})'),
                 ],
               ),
+            ],
+          ),
+        ),
+        if (skills.isNotEmpty) ...[
+          _groupTitle(context, 'Skills (${skills.length})'),
+          ExpressiveGroup(
+            children: [
+              for (final s in skills)
+                _customizationRow(context, s),
+            ],
+          ),
+        ],
+        if (rules.isNotEmpty) ...[
+          _groupTitle(context, 'Rules (${rules.length})'),
+          ExpressiveGroup(
+            children: [
+              for (final r in rules)
+                _customizationRow(context, r),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _budgetBarRow(
+    BuildContext context, {
+    required String label,
+    required int tokens,
+    required int budget,
+    required Color color,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final frac = (tokens / budget).clamp(0.0, 1.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ),
+            Text(
+              '~${formatTokenCount(tokens)} / ${formatTokenCount(budget)} (${(frac * 100).toStringAsFixed(1)}%)',
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
             ),
           ],
         ),
+        const SizedBox(height: 5),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: LinearProgressIndicator(
+            value: frac,
+            minHeight: 5,
+            backgroundColor: scheme.surfaceContainerHighest,
+            color: color,
+          ),
+        ),
       ],
+    );
+  }
+
+  Widget _legendDot(BuildContext context, Color color, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
+      ],
+    );
+  }
+
+  Widget _customizationRow(BuildContext context, CustomizationItem item) {
+    final scheme = Theme.of(context).colorScheme;
+    return ExpressiveGroupTile(
+      color: scheme.surfaceContainerLow,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        item.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    ),
+                    if (item.scope.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          item.scope,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                fontSize: 10,
+                                color: scheme.onPrimaryContainer,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                if (item.description.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    item.description,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (item.path.isNotEmpty)
+            IconButton(
+              tooltip: 'Copy file path',
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: item.path));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Path copied'),
+                    duration: Duration(seconds: 1),
+                  ),
+                );
+              },
+              icon: Icon(
+                Icons.copy_rounded,
+                size: 15,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
     );
   }
 
