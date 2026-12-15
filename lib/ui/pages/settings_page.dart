@@ -2005,16 +2005,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 settings.copyWith(killOnExitJob: v),
               ),
             ),
-            _switchTile(
-              context,
-              title: 'Auto-restart on unexpected crash',
-              subtitle:
-                  'Monitors language_server via Heartbeat and automatically restarts with your patches if it crashes (max 3 retries / 2 min).',
-              value: settings.autoRestartOnCrash,
-              onChanged: (v) => ctrl.updateClientSettings(
-                settings.copyWith(autoRestartOnCrash: v),
-              ),
-            ),
           ],
         ),
         _groupTitle(

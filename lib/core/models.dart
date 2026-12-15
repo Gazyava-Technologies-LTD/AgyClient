@@ -136,7 +136,6 @@ class ClientSettings {
     this.executionMode = 'local',
     this.patchWalPassive = false,
     this.killOnExitJob = true,
-    this.autoRestartOnCrash = true,
   });
 
   final String? languageServerPath;
@@ -162,7 +161,6 @@ class ClientSettings {
   final String executionMode; // local | cloud
   final bool patchWalPassive;
   final bool killOnExitJob;
-  final bool autoRestartOnCrash;
 
   ClientSettings copyWith({
     String? languageServerPath,
@@ -190,7 +188,6 @@ class ClientSettings {
     String? executionMode,
     bool? patchWalPassive,
     bool? killOnExitJob,
-    bool? autoRestartOnCrash,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -222,7 +219,6 @@ class ClientSettings {
       executionMode: executionMode ?? this.executionMode,
       patchWalPassive: patchWalPassive ?? this.patchWalPassive,
       killOnExitJob: killOnExitJob ?? this.killOnExitJob,
-      autoRestartOnCrash: autoRestartOnCrash ?? this.autoRestartOnCrash,
     );
   }
 
@@ -256,7 +252,6 @@ class ClientSettings {
         executionMode: json['executionMode'] as String? ?? 'local',
         patchWalPassive: json['patchWalPassive'] as bool? ?? false,
         killOnExitJob: json['killOnExitJob'] as bool? ?? true,
-        autoRestartOnCrash: json['autoRestartOnCrash'] as bool? ?? true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -283,7 +278,6 @@ class ClientSettings {
         'executionMode': executionMode,
         'patchWalPassive': patchWalPassive,
         'killOnExitJob': killOnExitJob,
-        'autoRestartOnCrash': autoRestartOnCrash,
       };
 }
 
