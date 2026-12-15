@@ -1189,6 +1189,7 @@ class AgyController extends ChangeNotifier {
               pinned: existing.pinned,
               starred: existing.starred,
               archived: existing.archived,
+              isCloud: existing.isCloud || item.isCloud,
             );
           }
         }
@@ -1359,15 +1360,12 @@ class AgyController extends ChangeNotifier {
             proj.id != 'outside-of-project')
           'projectEnvConfig': {'projectId': proj.id},
         if (isCloud) ...{
-          'backend': 'BACKEND_TYPE_PRODUCTION',
-          'cloudOptions': selectedCapsule != null
-              ? {
-                  'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
-                  'capsuleId': selectedCapsule.capsuleId,
-                }
-              : {
-                  'environmentType': 'ENVIRONMENT_TYPE_ACE',
-                },
+          'backend': 'BACKEND_TYPE_REMOTE_AICODE',
+          if (selectedCapsule != null)
+            'cloudOptions': {
+              'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+              'capsuleId': selectedCapsule.capsuleId,
+            },
         },
       };
       final resp = await rpc('StartCascade', body);
@@ -1984,7 +1982,7 @@ class AgyController extends ChangeNotifier {
     try {
       final resp = await rpc(
         'ListEnvironments',
-        {'backend': 'BACKEND_TYPE_PRODUCTION'},
+        {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
         kLanguageServerService,
         const Duration(seconds: 10),
       );

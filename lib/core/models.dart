@@ -920,7 +920,9 @@ class ConversationSummary {
       snippet: snippet,
       workspaceName: (json['workspaceName'] as String?)?.trim() ?? '',
       lastModifiedTime: _parseTimestamp(json['lastModifiedTime']),
-      isCloud: json['isCloud'] == true || json['remoteControlDetails'] != null,
+      isCloud: json['cloud'] == true ||
+          json['isCloud'] == true ||
+          json['remoteControlDetails'] != null,
     );
   }
 
@@ -944,7 +946,8 @@ class ConversationSummary {
         ? annTitle
         : (summary.isNotEmpty ? summary : 'New Conversation');
     final wsName = workspaces.isNotEmpty ? _shortFileName(workspaces.first) : '';
-    final isCloud = json['cloudOptions'] != null ||
+    final isCloud = json['cloud'] == true ||
+        json['cloudOptions'] != null ||
         json['remoteControlDetails'] != null ||
         json['isCloud'] == true;
     return ConversationSummary(

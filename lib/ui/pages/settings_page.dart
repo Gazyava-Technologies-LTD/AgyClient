@@ -1799,7 +1799,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         Text(
                           ctrl.cloudEnvironments.isNotEmpty
                               ? 'Capsule: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
-                              : 'ACE Cloud Sandbox (BACKEND_TYPE_PRODUCTION)',
+                              : 'Antigravity Cloud (BACKEND_TYPE_REMOTE_AICODE)',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
