@@ -98,6 +98,27 @@ pub fn resolve_launch_binary(
 
     assert_eq!(WAL_TRUNCATE_BYTES.len(), WAL_PASSIVE_BYTES.len());
 
+    let dest = patched_binary_path(override_dir, original);
+    let meta_path = dest.with_extension("meta");
+    let orig_meta = std::fs::metadata(original)?;
+    let orig_mtime = orig_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let stamp = format!("{}:{}:wal_passive={}", orig_meta.len(), orig_mtime, wal_passive);
+
+    // Reuse cached patched copy if original binary size/mtime and patch flags are unchanged.
+    // Whenever `language_server` is updated on disk, the stamp changes and we re-apply patches automatically.
+    if dest.is_file() {
+        if let Ok(saved_stamp) = std::fs::read_to_string(&meta_path) {
+            if saved_stamp.trim() == stamp {
+                return Ok(dest);
+            }
+        }
+    }
+
     let mut bytes = std::fs::read(original)?;
     let Some(offset) = find_unique_subslice(&bytes, WAL_TRUNCATE_BYTES) else {
         // Signature not found (e.g. already patched or unsupported version) — safely fall back.
@@ -105,7 +126,6 @@ pub fn resolve_launch_binary(
     };
     bytes[offset..offset + WAL_PASSIVE_BYTES.len()].copy_from_slice(WAL_PASSIVE_BYTES);
 
-    let dest = patched_binary_path(override_dir, original);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -121,6 +141,7 @@ pub fn resolve_launch_binary(
             let _ = std::fs::remove_file(&tmp);
         }
     }
+    let _ = std::fs::write(&meta_path, &stamp);
 
     #[cfg(unix)]
     {

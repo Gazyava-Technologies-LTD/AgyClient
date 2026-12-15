@@ -17,6 +17,10 @@ class AgyController extends ChangeNotifier {
 
   Timer? _pollTimer;
   Timer? _followupTimer;
+  Timer? _watchdogTimer;
+  int _consecutiveHeartbeatFailures = 0;
+  final List<DateTime> _recentCrashRestarts = [];
+  bool _manualStop = false;
   bool _disposed = false;
   int _rpcSeq = 0;
   final Map<String, Completer<Map<String, dynamic>>> _pendingRpcs = {};
@@ -48,6 +52,7 @@ class AgyController extends ChangeNotifier {
   String? _cloudUnavailableReason;
   List<String> _wslDistros = const [];
   PatchStatusReport _patchStatus = const PatchStatusReport();
+  BackendUpdateStatus _backendUpdateStatus = const BackendUpdateStatus();
   String? _inAppNotice;
   Timer? _noticeTimer;
   int _lastWaitingStepIndex = -1;
@@ -202,6 +207,7 @@ class AgyController extends ChangeNotifier {
   RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
   List<String> get wslDistros => _wslDistros;
   PatchStatusReport get patchStatus => _patchStatus;
+  BackendUpdateStatus get backendUpdateStatus => _backendUpdateStatus;
   String? get inAppNotice => _inAppNotice;
   ProjectItem? get draftProject => _draftProject;
   String get globalPermissionPreset => _globalPermissionPreset;
@@ -395,6 +401,77 @@ class AgyController extends ChangeNotifier {
     return (count: count, bytes: bytes);
   }
 
+  Future<void> _checkServerHealth() async {
+    if (_disposed || _manualStop || !_serverStatus.isRunning) return;
+    try {
+      await rpc(
+        'Heartbeat',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 5),
+      );
+      _consecutiveHeartbeatFailures = 0;
+    } catch (_) {
+      if (_disposed || _manualStop || !_serverStatus.isRunning) return;
+      _consecutiveHeartbeatFailures++;
+      if (_consecutiveHeartbeatFailures >= 2 && _settings.autoRestartOnCrash) {
+        _consecutiveHeartbeatFailures = 0;
+        final now = DateTime.now();
+        _recentCrashRestarts.removeWhere(
+          (t) => now.difference(t) > const Duration(minutes: 2),
+        );
+        if (_recentCrashRestarts.length < 3) {
+          _recentCrashRestarts.add(now);
+          _inAppNotice = 'language_server stopped responding — restarting automatically…';
+          notifyListeners();
+          startServer();
+        } else {
+          _lastError =
+              'language_server crashed repeatedly (3 times in 2 minutes). Restart manually in Settings.';
+          notifyListeners();
+        }
+      }
+    }
+  }
+
+  Future<void> checkBackendUpdates() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc(
+        'GetUpdateStatus',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 10),
+      );
+      _backendUpdateStatus = BackendUpdateStatus.fromJson(resp);
+    } catch (e) {
+      _backendUpdateStatus = BackendUpdateStatus(
+        checked: true,
+        message: 'Update check unavailable on this build ($e)',
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> applyBackendUpdate() async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      await rpc(
+        'ApplyUpdate',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 30),
+      );
+      _inAppNotice = 'Backend update triggered — restarting with active patches…';
+      notifyListeners();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      startServer();
+    } catch (e) {
+      _lastError = 'ApplyUpdate failed: $e';
+      notifyListeners();
+    }
+  }
+
   void clearError() {
     _lastError = null;
     notifyListeners();
@@ -576,6 +653,11 @@ class AgyController extends ChangeNotifier {
       const Duration(milliseconds: 33),
       (_) => _pollEvents(),
     );
+    _watchdogTimer?.cancel();
+    _watchdogTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => unawaited(_checkServerHealth()),
+    );
     notifyListeners();
 
     if (_backend.isNativeLoaded && _settings.autoStartServer && !_serverStatus.isRunning) {
@@ -586,6 +668,8 @@ class AgyController extends ChangeNotifier {
   }
 
   void startServer({String? binaryPath}) {
+    _manualStop = false;
+    _consecutiveHeartbeatFailures = 0;
     _lastError = null;
     final active = activeAccount;
     try {
@@ -603,6 +687,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void stopServer() {
+    _manualStop = true;
     try {
       _serverStatus = _backend.stopServer();
       _clearPendingRpcs('Server stopped');
@@ -2693,6 +2778,7 @@ class AgyController extends ChangeNotifier {
     _disposed = true;
     _pollTimer?.cancel();
     _followupTimer?.cancel();
+    _watchdogTimer?.cancel();
     _noticeTimer?.cancel();
     _clearPendingRpcs('Controller disposed');
     _backend.shutdown();

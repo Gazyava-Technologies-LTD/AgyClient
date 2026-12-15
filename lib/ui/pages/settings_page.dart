@@ -2005,6 +2005,73 @@ class _SettingsPageState extends State<SettingsPage> {
                 settings.copyWith(killOnExitJob: v),
               ),
             ),
+            _switchTile(
+              context,
+              title: 'Auto-restart on unexpected crash',
+              subtitle:
+                  'Monitors language_server via Heartbeat and automatically restarts with your patches if it crashes (max 3 retries / 2 min).',
+              value: settings.autoRestartOnCrash,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(autoRestartOnCrash: v),
+              ),
+            ),
+          ],
+        ),
+        _groupTitle(
+          context,
+          'Backend Updates (Patch-Safe)',
+          subtitle:
+              'Updates are applied to the original binary; enabled copy-on-write patches are automatically re-applied on restart.',
+        ),
+        ExpressiveGroup(
+          children: [
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ctrl.backendUpdateStatus.updateAvailable
+                              ? 'Update available: ${ctrl.backendUpdateStatus.latestVersion}'
+                              : (ctrl.backendUpdateStatus.checked
+                                  ? (ctrl.backendUpdateStatus.currentVersion.isNotEmpty
+                                      ? 'Up to date (${ctrl.backendUpdateStatus.currentVersion})'
+                                      : 'Update status checked')
+                                  : 'Backend version 2.39.0'),
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          ctrl.backendUpdateStatus.message.isNotEmpty
+                              ? ctrl.backendUpdateStatus.message
+                              : 'Copy-on-write patcher tracks binary size/mtime and re-patches automatically after updates.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (ctrl.backendUpdateStatus.updateAvailable)
+                    FilledButton(
+                      onPressed: ctrl.applyBackendUpdate,
+                      child: const Text('Update & Re-patch'),
+                    )
+                  else
+                    FilledButton.tonal(
+                      onPressed: ctrl.serverStatus.isRunning
+                          ? ctrl.checkBackendUpdates
+                          : null,
+                      child: const Text('Check updates'),
+                    ),
+                ],
+              ),
+            ),
           ],
         ),
         _groupTitle(context, 'Live Process Telemetry'),

@@ -77,6 +77,8 @@ pub struct ClientSettings {
     pub patch_wal_passive: bool,
     #[serde(default = "default_true")]
     pub kill_on_exit_job: bool,
+    #[serde(default = "default_true")]
+    pub auto_restart_on_crash: bool,
 }
 
 fn default_account_id() -> String {
@@ -141,6 +143,7 @@ impl Default for ClientSettings {
             execution_mode: default_execution_mode(),
             patch_wal_passive: false,
             kill_on_exit_job: true,
+            auto_restart_on_crash: true,
         }
     }
 }
