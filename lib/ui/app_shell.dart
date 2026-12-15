@@ -34,6 +34,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
   final TextEditingController _searchCtrl = TextEditingController();
   _ShellSection _section = _ShellSection.chat;
   int _extensionsTab = 1; // 1 = Plugins, 3 = Automations
+  bool _settingsOpenAccount = false;
   bool _sidebarCollapsed = false;
   bool _searchOpen = false;
   bool _projectsSectionExpanded = true;
@@ -86,6 +87,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     final width = MediaQuery.sizeOf(context).width;
+    final hideMainSidebar = _sidebarCollapsed || _section == _ShellSection.settings;
     final canShowInspector =
         _section == _ShellSection.chat && _inspectorOpen && width >= 980;
     final inspectorWidth = width >= 1320 ? 460.0 : 390.0;
@@ -129,11 +131,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
                   padding: const EdgeInsets.all(10),
                   child: Row(
                     children: [
-                      // Smoothly animated collapsible left sidebar
+                      // Smoothly animated collapsible left sidebar (auto-hidden in Settings)
                       AnimatedContainer(
                         duration: ExpressiveMotion.durationDefault,
                         curve: ExpressiveMotion.emphasizedDecelerate,
-                        width: _sidebarCollapsed ? 0 : 278,
+                        width: hideMainSidebar ? 0 : 278,
                         child: ClipRect(
                           child: OverflowBox(
                             alignment: Alignment.centerLeft,
@@ -142,9 +144,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
                             child: AnimatedOpacity(
                               duration: ExpressiveMotion.durationFast,
                               curve: ExpressiveMotion.emphasizedDecelerate,
-                              opacity: _sidebarCollapsed ? 0.0 : 1.0,
+                              opacity: hideMainSidebar ? 0.0 : 1.0,
                               child: IgnorePointer(
-                                ignoring: _sidebarCollapsed,
+                                ignoring: hideMainSidebar,
                                 child: Padding(
                                   padding: const EdgeInsets.only(right: 10),
                                   child: _buildSidebar(context, ctrl),
@@ -154,10 +156,12 @@ class _AgyAppShellState extends State<AgyAppShell> {
                           ),
                         ),
                       ),
-                      // Main floating rounded sheet (form + tonal lift = boundary)
+                      // Main floating rounded sheet (Settings renders its own 2-column layout)
                       Expanded(
                         child: Material(
-                          color: scheme.surface,
+                          color: _section == _ShellSection.settings
+                              ? scheme.surfaceContainerLowest
+                              : scheme.surface,
                           borderRadius:
                               ExpressiveShape.radius(ExpressiveShape.extraLarge),
                           clipBehavior: Clip.antiAlias,
@@ -203,9 +207,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
                                   ),
                                 ),
                               _ShellSection.settings => SettingsPage(
-                                  key: const ValueKey(_ShellSection.settings),
+                                  key: ValueKey('settings_$_settingsOpenAccount'),
                                   controller: ctrl,
                                   sidebarCollapsed: _sidebarCollapsed,
+                                  initialOpenAccount: _settingsOpenAccount,
                                   onToggleSidebar: () => setState(
                                     () => _sidebarCollapsed = !_sidebarCollapsed,
                                   ),
@@ -648,12 +653,18 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 icon: Icons.settings_outlined,
                 label: 'Settings',
                 selected: _section == _ShellSection.settings,
-                onTap: () => setState(() => _section = _ShellSection.settings),
+                onTap: () => setState(() {
+                  _settingsOpenAccount = false;
+                  _section = _ShellSection.settings;
+                }),
               ),
               const SizedBox(height: 6),
               AccountSwitcherPill(
                 controller: ctrl,
-                onOpenSettings: () => setState(() => _section = _ShellSection.settings),
+                onOpenSettings: () => setState(() {
+                  _settingsOpenAccount = true;
+                  _section = _ShellSection.settings;
+                }),
               ),
             ],
           ),

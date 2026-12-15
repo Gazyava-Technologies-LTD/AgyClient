@@ -27,22 +27,19 @@ void main() {
 
     await tester.tap(find.text('Settings'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Settings & Diagnostics'), findsOneWidget);
-    expect(find.text('Chat'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Interface Layout'), findsOneWidget);
+    expect(find.text('Application'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Collapse sidebar (Ctrl+B)'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.tap(find.text('Chat'));
+    await tester.tap(find.text('Application'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Settings & Diagnostics'), findsNothing);
+    expect(find.text('Prevent sleep'), findsOneWidget);
 
-    await tester.tap(find.byTooltip('Expand sidebar (Ctrl+B)'));
+    await tester.tap(find.byTooltip('Close settings (Esc)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Prevent sleep'), findsNothing);
 
     await tester.tap(find.text('Plugins'));
     await tester.pump();
