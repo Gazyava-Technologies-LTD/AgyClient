@@ -19,6 +19,7 @@ enum _SettingsPageId {
   models,
   environment,
   browser,
+  patches,
   project,
   conversations,
   account,
@@ -58,6 +59,8 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _showAllProjects = false;
   bool _showAdvancedLogs = false;
   bool _deviceNameInitialized = false;
+  ({int count, int bytes})? _taskLogStats;
+  bool _cleaningLogs = false;
 
   @override
   void initState() {
@@ -175,7 +178,8 @@ class _SettingsPageState extends State<SettingsPage> {
       (_SettingsPageId.notifications, 'Notifications', 'alerts sound'),
       (_SettingsPageId.models, 'Models', 'quota usage gemini claude default'),
       (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli'),
-      (_SettingsPageId.browser, 'Browser', 'web subagent headless'),
+      (_SettingsPageId.browser, 'Browser', 'web subagent headless credits'),
+      (_SettingsPageId.patches, 'Patches', 'patches wal sqlite ssd ram io job'),
     ];
 
     final filteredNav = navEntries
@@ -430,6 +434,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _SettingsPageId.models => _buildModelsPage(context, ctrl),
       _SettingsPageId.environment => _buildEnvironmentPage(context, ctrl),
       _SettingsPageId.browser => _buildBrowserPage(context, ctrl),
+      _SettingsPageId.patches => _buildPatchesPage(context, ctrl),
       _SettingsPageId.project => _buildProjectPage(context, ctrl),
       _SettingsPageId.conversations => _buildConversationsPage(context, ctrl),
       _SettingsPageId.account => _buildAccountPage(context, ctrl),
@@ -1864,6 +1869,233 @@ class _SettingsPageState extends State<SettingsPage> {
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8b. Patches (Optional copy-on-write server patches & process telemetry)
+  // ---------------------------------------------------------------------------
+  Future<void> _refreshPatchAndLogs(AgyController ctrl) async {
+    ctrl.refreshPatchStatus();
+    final stats = await ctrl.scanTaskLogs();
+    if (mounted) {
+      setState(() => _taskLogStats = stats);
+    }
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '$bytes B';
+  }
+
+  Widget _buildPatchesPage(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final settings = ctrl.settings;
+    final ps = ctrl.patchStatus;
+    if (ps.originalBinaryPath == null && _taskLogStats == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshPatchAndLogs(ctrl);
+      });
+    }
+    final needsRestart = settings.patchWalPassive != ps.usingPatchedBinary;
+
+    return _pageShell(
+      context,
+      title: 'Patches',
+      subtitle:
+          'Optional copy-on-write performance patches for language_server. The original binary is never modified.',
+      children: [
+        _groupTitle(
+          context,
+          'SQLite & SSD I/O Patches',
+          subtitle:
+              'Applied to an isolated copy in AgyClient config folder; disabling restores the original binary.',
+        ),
+        ExpressiveGroup(
+          children: [
+            _switchTile(
+              context,
+              title: 'Passive SQLite WAL checkpoint',
+              subtitle: ps.walPassiveSupported
+                  ? 'Replaces PRAGMA wal_checkpoint(TRUNCATE) with PASSIVE to reduce aggressive SSD WAL rewrites.'
+                  : 'Signature not found in current binary (or binary not scanned yet).',
+              value: settings.patchWalPassive,
+              onChanged: (v) {
+                ctrl.updateClientSettings(settings.copyWith(patchWalPassive: v));
+                ctrl.refreshPatchStatus();
+              },
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ps.usingPatchedBinary
+                              ? 'Running patched copy'
+                              : 'Running original binary',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          needsRestart
+                              ? 'Restart language_server to apply patch changes.'
+                              : (ps.activeBinaryPath ?? ps.originalBinaryPath ?? 'Not started'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                fontFamily: 'Consolas',
+                                color: needsRestart
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: ctrl.serverStatus.isStarting
+                        ? null
+                        : () {
+                            ctrl.startServer();
+                            Future<void>.delayed(
+                              const Duration(seconds: 2),
+                              () {
+                                if (mounted) _refreshPatchAndLogs(ctrl);
+                              },
+                            );
+                          },
+                    child: Text(needsRestart ? 'Apply & Restart' : 'Restart'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        _groupTitle(context, 'Runtime Guardrails'),
+        ExpressiveGroup(
+          children: [
+            _switchTile(
+              context,
+              title: 'Kill process tree on exit (Win32 Job Object)',
+              subtitle:
+                  'Guarantees language_server and all child sidecars terminate when AgyClient closes.',
+              value: settings.killOnExitJob,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(killOnExitJob: v),
+              ),
+            ),
+          ],
+        ),
+        _groupTitle(context, 'Live Process Telemetry'),
+        ExpressiveGroup(
+          children: [
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ps.pid != null
+                              ? 'PID ${ps.pid} · RAM ${_formatBytes(ps.workingSetBytes)}'
+                              : 'Server process not running',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          ps.pid != null
+                              ? 'Disk Written: ${_formatBytes(ps.writeTransferBytes)} · Read: ${_formatBytes(ps.readTransferBytes)}'
+                              : 'Start language_server to inspect live memory & disk I/O.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _refreshPatchAndLogs(ctrl),
+                    child: const Text('Refresh'),
+                  ),
+                ],
+              ),
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Background task logs (task-*.log)',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          _taskLogStats != null
+                              ? '${_taskLogStats!.count} files · ${_formatBytes(_taskLogStats!.bytes)}'
+                              : 'Scanning ~/.gemini/antigravity/brain…',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  FilledButton.tonal(
+                    onPressed: _cleaningLogs
+                        ? null
+                        : () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            setState(() => _cleaningLogs = true);
+                            final res = await ctrl.cleanTaskLogs();
+                            final next = await ctrl.scanTaskLogs();
+                            if (mounted) {
+                              setState(() {
+                                _cleaningLogs = false;
+                                _taskLogStats = next;
+                              });
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Removed ${res.count} task logs (${_formatBytes(res.bytes)})',
+                                  ),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            }
+                          },
+                    child: Text(_cleaningLogs ? 'Cleaning…' : 'Clean logs'),
                   ),
                 ],
               ),

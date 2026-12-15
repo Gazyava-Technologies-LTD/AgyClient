@@ -73,6 +73,10 @@ pub struct ClientSettings {
     pub notify_sound: bool,
     #[serde(default = "default_execution_mode")]
     pub execution_mode: String,
+    #[serde(default)]
+    pub patch_wal_passive: bool,
+    #[serde(default = "default_true")]
+    pub kill_on_exit_job: bool,
 }
 
 fn default_account_id() -> String {
@@ -135,6 +139,8 @@ impl Default for ClientSettings {
             notify_permission_prompt: true,
             notify_sound: false,
             execution_mode: default_execution_mode(),
+            patch_wal_passive: false,
+            kill_on_exit_job: true,
         }
     }
 }

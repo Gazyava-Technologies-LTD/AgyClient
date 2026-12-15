@@ -47,6 +47,7 @@ class AgyController extends ChangeNotifier {
   List<CloudEnvironmentInfo> _cloudEnvironments = const [];
   String? _cloudUnavailableReason;
   List<String> _wslDistros = const [];
+  PatchStatusReport _patchStatus = const PatchStatusReport();
   String? _inAppNotice;
   Timer? _noticeTimer;
   int _lastWaitingStepIndex = -1;
@@ -200,6 +201,7 @@ class AgyController extends ChangeNotifier {
   GeminiUserSettings get geminiUserSettings => _geminiUserSettings;
   RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
   List<String> get wslDistros => _wslDistros;
+  PatchStatusReport get patchStatus => _patchStatus;
   String? get inAppNotice => _inAppNotice;
   ProjectItem? get draftProject => _draftProject;
   String get globalPermissionPreset => _globalPermissionPreset;
@@ -324,6 +326,74 @@ class AgyController extends ChangeNotifier {
   }
 
   Map<String, dynamic> readClipboardMediaSync() => _backend.readClipboardMedia();
+
+  void refreshPatchStatus() {
+    try {
+      final raw = _backend.getPatchStatus();
+      if (raw.isNotEmpty) {
+        _patchStatus = PatchStatusReport.fromJson(raw);
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<({int count, int bytes})> scanTaskLogs() async {
+    var count = 0;
+    var bytes = 0;
+    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    if (home == null || home.isEmpty) return (count: 0, bytes: 0);
+    final sep = Platform.pathSeparator;
+    final brainDir = Directory('$home$sep.gemini${sep}antigravity${sep}brain');
+    if (!await brainDir.exists()) return (count: 0, bytes: 0);
+    try {
+      await for (final conv in brainDir.list()) {
+        if (conv is! Directory) continue;
+        final tasksDir = Directory('${conv.path}$sep.system_generated${sep}tasks');
+        if (!await tasksDir.exists()) continue;
+        await for (final f in tasksDir.list()) {
+          if (f is File &&
+              f.uri.pathSegments.last.startsWith('task-') &&
+              f.uri.pathSegments.last.endsWith('.log')) {
+            count++;
+            try {
+              bytes += await f.length();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    return (count: count, bytes: bytes);
+  }
+
+  Future<({int count, int bytes})> cleanTaskLogs() async {
+    var count = 0;
+    var bytes = 0;
+    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    if (home == null || home.isEmpty) return (count: 0, bytes: 0);
+    final sep = Platform.pathSeparator;
+    final brainDir = Directory('$home$sep.gemini${sep}antigravity${sep}brain');
+    if (!await brainDir.exists()) return (count: 0, bytes: 0);
+    try {
+      await for (final conv in brainDir.list()) {
+        if (conv is! Directory) continue;
+        final tasksDir = Directory('${conv.path}$sep.system_generated${sep}tasks');
+        if (!await tasksDir.exists()) continue;
+        await for (final f in tasksDir.list()) {
+          if (f is File &&
+              f.uri.pathSegments.last.startsWith('task-') &&
+              f.uri.pathSegments.last.endsWith('.log')) {
+            try {
+              final len = await f.length();
+              await f.delete();
+              count++;
+              bytes += len;
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+    return (count: count, bytes: bytes);
+  }
 
   void clearError() {
     _lastError = null;

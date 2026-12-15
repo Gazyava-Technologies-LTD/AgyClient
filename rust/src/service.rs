@@ -13,6 +13,10 @@ use crate::config::{
 };
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
+use crate::patcher::{
+    patched_binary_path, query_process_stats, resolve_launch_binary, supports_wal_passive_patch,
+    PatchStatusReport,
+};
 use crate::server::{spawn_language_server, RunningServer, ServerEvent, ServerStatus};
 
 const MAX_EVENT_QUEUE: usize = 4096;
@@ -168,6 +172,34 @@ impl AgyService {
             .map(|p| p.to_string_lossy().to_string())
     }
 
+    pub fn get_patch_status(&self) -> PatchStatusReport {
+        let settings = self.get_settings();
+        let status = self.get_status();
+        let dir = self.data_dir.lock().ok().and_then(|g| g.clone());
+        let orig = discover_language_server_binary(settings.language_server_path.as_deref());
+        let patched_path = orig
+            .as_ref()
+            .map(|p| patched_binary_path(dir.as_deref(), p));
+        let wal_supported = orig
+            .as_ref()
+            .map(|p| supports_wal_passive_patch(p))
+            .unwrap_or(false);
+        let active_path = status.binary_path.clone();
+        let using_patched = match (&active_path, &patched_path) {
+            (Some(a), Some(p)) => std::path::Path::new(a) == p.as_path(),
+            _ => false,
+        };
+        PatchStatusReport {
+            original_binary_path: orig.map(|p| p.to_string_lossy().to_string()),
+            active_binary_path: active_path,
+            patched_binary_path: patched_path.map(|p| p.to_string_lossy().to_string()),
+            wal_passive_supported: wal_supported,
+            wal_passive_enabled: settings.patch_wal_passive,
+            using_patched_binary: using_patched,
+            process_stats: query_process_stats(status.pid),
+        }
+    }
+
     fn resolve_profile_isolation(
         &self,
         profile_id: Option<&str>,
@@ -233,13 +265,23 @@ impl AgyService {
             }
         });
 
+        let settings = self.get_settings();
+        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
+        let launch_path = resolve_launch_binary(
+            &binary_path,
+            data_dir.as_deref(),
+            settings.patch_wal_passive,
+        )
+        .unwrap_or_else(|_| binary_path.clone());
+
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
         let spawned = self.rt.block_on(spawn_language_server(
-            binary_path.clone(),
+            launch_path,
             opts.app_data_dir,
             gemini_dir,
             force_file_storage,
+            settings.kill_on_exit_job,
             logs,
             on_event,
         ));
@@ -415,6 +457,10 @@ impl AgyService {
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
         let app_data_dir = opts.app_data_dir.clone();
+        let settings = self.get_settings();
+        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
+        let patch_wal_passive = settings.patch_wal_passive;
+        let kill_on_exit_job = settings.kill_on_exit_job;
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
 
@@ -428,6 +474,17 @@ impl AgyService {
             if let Ok(mut l) = logs.lock() {
                 l.clear();
             }
+
+            let launch_path = match tokio::task::spawn_blocking({
+                let orig = binary_path.clone();
+                let dir = data_dir.clone();
+                move || resolve_launch_binary(&orig, dir.as_deref(), patch_wal_passive)
+            })
+            .await
+            {
+                Ok(Ok(p)) => p,
+                _ => binary_path.clone(),
+            };
 
             let events_for_cb = Arc::clone(&events);
             let on_event = Arc::new(move |ev: ServerEvent| match ev {
@@ -443,10 +500,11 @@ impl AgyService {
             });
 
             match spawn_language_server(
-                binary_path.clone(),
+                launch_path,
                 app_data_dir,
                 gemini_dir,
                 force_file_storage,
+                kill_on_exit_job,
                 logs,
                 on_event,
             )

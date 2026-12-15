@@ -134,6 +134,8 @@ class ClientSettings {
     this.notifyPermissionPrompt = true,
     this.notifySound = false,
     this.executionMode = 'local',
+    this.patchWalPassive = false,
+    this.killOnExitJob = true,
   });
 
   final String? languageServerPath;
@@ -157,6 +159,8 @@ class ClientSettings {
   final bool notifyPermissionPrompt;
   final bool notifySound;
   final String executionMode; // local | cloud
+  final bool patchWalPassive;
+  final bool killOnExitJob;
 
   ClientSettings copyWith({
     String? languageServerPath,
@@ -182,6 +186,8 @@ class ClientSettings {
     bool? notifyPermissionPrompt,
     bool? notifySound,
     String? executionMode,
+    bool? patchWalPassive,
+    bool? killOnExitJob,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -211,6 +217,8 @@ class ClientSettings {
           notifyPermissionPrompt ?? this.notifyPermissionPrompt,
       notifySound: notifySound ?? this.notifySound,
       executionMode: executionMode ?? this.executionMode,
+      patchWalPassive: patchWalPassive ?? this.patchWalPassive,
+      killOnExitJob: killOnExitJob ?? this.killOnExitJob,
     );
   }
 
@@ -242,6 +250,8 @@ class ClientSettings {
         notifyPermissionPrompt: json['notifyPermissionPrompt'] as bool? ?? true,
         notifySound: json['notifySound'] as bool? ?? false,
         executionMode: json['executionMode'] as String? ?? 'local',
+        patchWalPassive: json['patchWalPassive'] as bool? ?? false,
+        killOnExitJob: json['killOnExitJob'] as bool? ?? true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -266,7 +276,51 @@ class ClientSettings {
         'notifyPermissionPrompt': notifyPermissionPrompt,
         'notifySound': notifySound,
         'executionMode': executionMode,
+        'patchWalPassive': patchWalPassive,
+        'killOnExitJob': killOnExitJob,
       };
+}
+
+class PatchStatusReport {
+  const PatchStatusReport({
+    this.originalBinaryPath,
+    this.activeBinaryPath,
+    this.patchedBinaryPath,
+    this.walPassiveSupported = false,
+    this.walPassiveEnabled = false,
+    this.usingPatchedBinary = false,
+    this.pid,
+    this.workingSetBytes = 0,
+    this.readTransferBytes = 0,
+    this.writeTransferBytes = 0,
+  });
+
+  final String? originalBinaryPath;
+  final String? activeBinaryPath;
+  final String? patchedBinaryPath;
+  final bool walPassiveSupported;
+  final bool walPassiveEnabled;
+  final bool usingPatchedBinary;
+  final int? pid;
+  final int workingSetBytes;
+  final int readTransferBytes;
+  final int writeTransferBytes;
+
+  factory PatchStatusReport.fromJson(Map<String, dynamic> json) {
+    final ps = json['processStats'] as Map<String, dynamic>? ?? const {};
+    return PatchStatusReport(
+      originalBinaryPath: json['originalBinaryPath'] as String?,
+      activeBinaryPath: json['activeBinaryPath'] as String?,
+      patchedBinaryPath: json['patchedBinaryPath'] as String?,
+      walPassiveSupported: json['walPassiveSupported'] == true,
+      walPassiveEnabled: json['walPassiveEnabled'] == true,
+      usingPatchedBinary: json['usingPatchedBinary'] == true,
+      pid: (ps['pid'] as num?)?.toInt(),
+      workingSetBytes: (ps['workingSetBytes'] as num?)?.toInt() ?? 0,
+      readTransferBytes: (ps['readTransferBytes'] as num?)?.toInt() ?? 0,
+      writeTransferBytes: (ps['writeTransferBytes'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 /// Persisted `userSettings` section inside `~/.gemini/config/config.json`,

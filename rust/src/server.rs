@@ -235,6 +235,7 @@ pub async fn spawn_language_server<F>(
     app_data_dir: Option<String>,
     profile_home_dir: Option<PathBuf>,
     force_file_token_storage: bool,
+    kill_on_exit_job: bool,
     logs: Arc<Mutex<VecDeque<String>>>,
     on_event: Arc<F>,
 ) -> CoreResult<RunningServer>
@@ -308,7 +309,13 @@ where
     let pid = child.id();
 
     #[cfg(target_os = "windows")]
-    let job_guard = pid.and_then(attach_kill_on_close_job);
+    let job_guard = if kill_on_exit_job {
+        pid.and_then(attach_kill_on_close_job)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "windows"))]
+    let _ = kill_on_exit_job;
 
     // Desktop local mode: close stdin immediately so language_server does not block waiting for stdin metadata.
     drop(child.stdin.take());
