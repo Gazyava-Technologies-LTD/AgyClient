@@ -335,6 +335,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             child: AgyMarkdownView(
               data: step.text,
               codeFontSize: widget.codeFontSize,
+              onOpenFile: widget.onOpenFile,
             ),
           ),
           if (!step.isRunning) _buildAssistantActionBar(context, step),
@@ -480,6 +481,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             AgyMarkdownView(
               data: step.text,
               codeFontSize: widget.codeFontSize,
+              onOpenFile: widget.onOpenFile,
             ),
           ],
           if (step.fileUri != null && widget.onOpenFile != null) ...[

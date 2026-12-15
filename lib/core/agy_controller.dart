@@ -188,7 +188,7 @@ class AgyController extends ChangeNotifier {
   String get executionMode => _settings.executionMode;
   bool get isCloudMode => _settings.executionMode == 'cloud';
   bool get isKnowledgeLayout => _settings.interfaceLayout == 'knowledge';
-  bool get cloudAvailable => _cloudEnvironments.isNotEmpty;
+  bool get cloudAvailable => true;
   List<CloudEnvironmentInfo> get cloudEnvironments => _cloudEnvironments;
   String? get cloudUnavailableReason => _cloudUnavailableReason;
   GeminiUserSettings get geminiUserSettings => _geminiUserSettings;
@@ -1336,23 +1336,13 @@ class AgyController extends ChangeNotifier {
     if (!_serverStatus.isRunning) return null;
     try {
       final isCloud = _settings.executionMode == 'cloud';
-      CloudEnvironmentInfo? selectedCloud;
-      if (isCloud) {
-        if (_cloudEnvironments.isEmpty) {
-          await refreshCloudEnvironments();
-        }
-        if (_cloudEnvironments.isEmpty) {
-          _lastError = _cloudUnavailableReason ??
-              'Cloud sandboxes are unavailable on standalone local language_server. '
-                  'Switch execution target to "This Computer" (or use WSL).';
-          notifyListeners();
-          return null;
-        }
-        selectedCloud = _cloudEnvironments.firstWhere(
-          (e) => e.isDefault,
-          orElse: () => _cloudEnvironments.first,
-        );
-      }
+      final CloudEnvironmentInfo? selectedCapsule =
+          isCloud && _cloudEnvironments.isNotEmpty
+              ? _cloudEnvironments.firstWhere(
+                  (e) => e.isDefault,
+                  orElse: () => _cloudEnvironments.first,
+                )
+              : null;
 
       final proj = _draftProject;
       final ws = workspaceUri ??
@@ -1363,16 +1353,21 @@ class AgyController extends ChangeNotifier {
         'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
         'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
         if (!isCloud && ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
-        if (proj != null &&
+        if (!isCloud &&
+            proj != null &&
             proj.id.isNotEmpty &&
             proj.id != 'outside-of-project')
           'projectEnvConfig': {'projectId': proj.id},
-        if (isCloud && selectedCloud != null) ...{
+        if (isCloud) ...{
           'backend': 'BACKEND_TYPE_PRODUCTION',
-          'cloudOptions': {
-            'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
-            'capsuleId': selectedCloud.capsuleId,
-          },
+          'cloudOptions': selectedCapsule != null
+              ? {
+                  'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+                  'capsuleId': selectedCapsule.capsuleId,
+                }
+              : {
+                  'environmentType': 'ENVIRONMENT_TYPE_ACE',
+                },
         },
       };
       final resp = await rpc('StartCascade', body);

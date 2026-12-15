@@ -369,13 +369,8 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                       _envOption(
                         context,
                         icon: Icons.cloud_outlined,
-                        title: widget.cloudAvailable
-                            ? 'Cloud'
-                            : 'Cloud (Unavailable)',
-                        subtitle: widget.cloudAvailable
-                            ? 'Run in a remote sandbox environment.'
-                            : (widget.cloudUnavailableReason ??
-                                'Requires Cloud Capsule backend (unavailable on standalone local server).'),
+                        title: 'Cloud',
+                        subtitle: 'Run in a remote sandbox environment.',
                         selected: widget.isCloud,
                         onTap: () {
                           _close();

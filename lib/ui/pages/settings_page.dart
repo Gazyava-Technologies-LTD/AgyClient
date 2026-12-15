@@ -1759,10 +1759,9 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                         ),
                         Text(
-                          ctrl.cloudAvailable
-                              ? '${ctrl.cloudEnvironments.length} Cloud Capsule environment(s) available.'
-                              : (ctrl.cloudUnavailableReason ??
-                                  'Local machine active (Cloud Capsule unavailable on standalone backend).'),
+                          ctrl.cloudEnvironments.isNotEmpty
+                              ? '${ctrl.cloudEnvironments.length} Capsule environment(s) + ACE Cloud ready.'
+                              : 'Local machine or Cloud sandbox (ACE / Production backend).',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -1792,15 +1791,15 @@ class _SettingsPageState extends State<SettingsPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Cloud sandbox status',
+                          'Cloud sandbox backend',
                           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                 fontWeight: FontWeight.w600,
                               ),
                         ),
                         Text(
-                          ctrl.cloudAvailable
-                              ? 'Connected: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
-                              : 'Not available on standalone local language_server',
+                          ctrl.cloudEnvironments.isNotEmpty
+                              ? 'Capsule: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
+                              : 'ACE Cloud Sandbox (BACKEND_TYPE_PRODUCTION)',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
