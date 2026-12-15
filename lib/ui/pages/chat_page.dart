@@ -49,12 +49,36 @@ class _ChatPageState extends State<ChatPage> {
   final ScrollController _scrollCtrl = ScrollController();
   final List<PendingAttachment> _attachments = [];
   String _slashQuery = '';
+  String? _lastCascadeId;
+  bool _showScrollToBottom = false;
 
   @override
   void initState() {
     super.initState();
     _inputCtrl.addListener(_onInputChanged);
+    _scrollCtrl.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final show = _scrollCtrl.offset > 220;
+    if (show != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = show);
+    }
+  }
+
+  void _scrollToBottom({bool animate = true}) {
+    if (!_scrollCtrl.hasClients) return;
+    if (animate) {
+      _scrollCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      _scrollCtrl.jumpTo(0.0);
+    }
   }
 
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
@@ -142,6 +166,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     _inputCtrl.removeListener(_onInputChanged);
+    _scrollCtrl.removeListener(_onScrollChanged);
     _inputCtrl.dispose();
     _inputFocusNode.dispose();
     _scrollCtrl.dispose();
@@ -158,13 +183,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     await widget.controller.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOutCubic,
-        );
-      }
+      _scrollToBottom(animate: true);
     });
   }
 
@@ -258,6 +277,16 @@ class _ChatPageState extends State<ChatPage> {
     }).toList();
 
     final isEmptyDraft = ctrl.activeCascadeId == null && steps.isEmpty;
+
+    if (ctrl.activeCascadeId != _lastCascadeId) {
+      _lastCascadeId = ctrl.activeCascadeId;
+      if (_showScrollToBottom) {
+        _showScrollToBottom = false;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToBottom(animate: false);
+      });
+    }
 
     return Column(
       children: [
@@ -376,12 +405,14 @@ class _ChatPageState extends State<ChatPage> {
                   const SizedBox(width: 10),
                   Tooltip(
                     message:
-                        'Context window: ${(ctxUsage.estimatedTokensUsed / 1000).toStringAsFixed(1)}k / ${(ctxUsage.maxContextTokens / 1000).toStringAsFixed(0)}k tokens',
+                        'Context window: ${formatTokenCount(ctxUsage.estimatedTokensUsed)} used / '
+                        '${formatTokenCount(ctxUsage.maxContextTokens)} max '
+                        '(${formatTokenCount(ctxUsage.remainingTokens)} left)',
                     child: Material(
                       color: scheme.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(999),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -397,9 +428,12 @@ class _ChatPageState extends State<ChatPage> {
                                     : scheme.primary,
                               ),
                             ),
-                            const SizedBox(width: 5),
+                            const SizedBox(width: 6),
                             Text(
-                              '${(ctxUsage.fraction * 100).round()}%',
+                              '${(ctxUsage.fraction * 100).round()}% · '
+                              '${formatTokenCount(ctxUsage.estimatedTokensUsed)} / '
+                              '${formatTokenCount(ctxUsage.maxContextTokens)} · '
+                              '${formatTokenCount(ctxUsage.remainingTokens)} left',
                               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -574,39 +608,69 @@ class _ChatPageState extends State<ChatPage> {
       );
     }
 
-    return ListView.separated(
-      controller: _scrollCtrl,
-      padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
-      itemCount: steps.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final step = steps[index];
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
-            child: ChatStepCard(
-              step: step,
-              showThinking: ctrl.settings.showThinking,
-              codeFontSize: ctrl.settings.codeFontSize,
-              onOpenFile: (uri) {
-                ctrl.openFile(uri);
-                widget.onOpenInspectorTab(InspectorTab.files);
-              },
-              onApproveInteraction: () => _handleInteraction(ctrl, step, allow: true),
-              onRejectInteraction: () => _handleInteraction(ctrl, step, allow: false),
-              onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
-                  ctrl.submitAskQuestion(step.index, responses, cancelled: cancelled),
-              onRevertHere: step.kind == ChatStepKind.userInput ||
-                      step.kind == ChatStepKind.plannerResponse
-                  ? () => _confirmRevert(context, ctrl, step.index)
-                  : null,
-              onFeedback: step.messageId.isNotEmpty
-                  ? (pos) => ctrl.sendFeedback(step.messageId, positive: pos)
-                  : null,
+    return Stack(
+      children: [
+        ListView.separated(
+          controller: _scrollCtrl,
+          reverse: true,
+          padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
+          itemCount: steps.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemBuilder: (context, index) {
+            final step = steps[steps.length - 1 - index];
+            return Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: ChatStepCard(
+                  step: step,
+                  showThinking: ctrl.settings.showThinking,
+                  codeFontSize: ctrl.settings.codeFontSize,
+                  tokenUsage: ctrl.tokenUsageForStep(step.index),
+                  onOpenFile: (uri) {
+                    ctrl.openFile(uri);
+                    widget.onOpenInspectorTab(InspectorTab.files);
+                  },
+                  onApproveInteraction: () =>
+                      _handleInteraction(ctrl, step, allow: true),
+                  onRejectInteraction: () =>
+                      _handleInteraction(ctrl, step, allow: false),
+                  onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
+                      ctrl.submitAskQuestion(
+                    step.index,
+                    responses,
+                    cancelled: cancelled,
+                  ),
+                  onRevertHere: step.kind == ChatStepKind.userInput ||
+                          step.kind == ChatStepKind.plannerResponse
+                      ? () => _confirmRevert(context, ctrl, step.index)
+                      : null,
+                  onFeedback: step.messageId.isNotEmpty
+                      ? (pos) => ctrl.sendFeedback(step.messageId, positive: pos)
+                      : null,
+                ),
+              ),
+            );
+          },
+        ),
+        if (_showScrollToBottom)
+          Positioned(
+            right: 28,
+            bottom: 14,
+            child: Tooltip(
+              message: 'Scroll to latest message',
+              child: FilledButton.tonal(
+                onPressed: () => _scrollToBottom(animate: true),
+                style: FilledButton.styleFrom(
+                  shape: const CircleBorder(),
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(36, 36),
+                  maximumSize: const Size(36, 36),
+                ),
+                child: const Icon(Icons.arrow_downward_rounded, size: 18),
+              ),
             ),
           ),
-        );
-      },
+      ],
     );
   }
 

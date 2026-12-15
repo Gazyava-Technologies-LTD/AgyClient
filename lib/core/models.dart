@@ -769,6 +769,23 @@ class PendingAttachment {
       };
 }
 
+String formatTokenCount(int n) {
+  if (n >= 1000000) {
+    return '${(n / 1000000).toStringAsFixed(1)}M';
+  }
+  if (n >= 1000) {
+    final k = n / 1000;
+    return k >= 100 ? '${k.round()}k' : '${k.toStringAsFixed(1)}k';
+  }
+  return '$n';
+}
+
+int _parseInt64(dynamic value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value) ?? 0;
+  return 0;
+}
+
 class ContextUsage {
   const ContextUsage({
     this.estimatedTokensUsed = 0,
@@ -780,14 +797,68 @@ class ContextUsage {
   final int maxContextTokens;
   final bool estimatedAfterCompaction;
 
+  int get remainingTokens =>
+      (maxContextTokens - estimatedTokensUsed).clamp(0, maxContextTokens);
+
   double get fraction => maxContextTokens > 0
       ? (estimatedTokensUsed / maxContextTokens).clamp(0.0, 1.0)
       : 0.0;
 
   factory ContextUsage.fromJson(Map<String, dynamic> json) => ContextUsage(
-        estimatedTokensUsed: (json['estimatedTokensUsed'] as num?)?.toInt() ?? 0,
-        maxContextTokens: (json['maxContextTokens'] as num?)?.toInt() ?? 0,
+        estimatedTokensUsed: _parseInt64(json['estimatedTokensUsed']),
+        maxContextTokens: _parseInt64(json['maxContextTokens']),
         estimatedAfterCompaction: json['estimatedAfterCompaction'] == true,
+      );
+}
+
+class StepTokenUsage {
+  const StepTokenUsage({
+    this.inputTokens = 0,
+    this.outputTokens = 0,
+    this.thinkingOutputTokens = 0,
+    this.cacheReadTokens = 0,
+    this.cacheWriteTokens = 0,
+  });
+
+  final int inputTokens;
+  final int outputTokens;
+  final int thinkingOutputTokens;
+  final int cacheReadTokens;
+  final int cacheWriteTokens;
+
+  int get totalTokens => inputTokens + outputTokens;
+  bool get hasData => inputTokens > 0 || outputTokens > 0;
+
+  String get compactLabel {
+    final parts = <String>[
+      if (inputTokens > 0) '${formatTokenCount(inputTokens)} in',
+      if (outputTokens > 0) '${formatTokenCount(outputTokens)} out',
+    ];
+    return parts.join(' · ');
+  }
+
+  String get tooltipText {
+    final lines = <String>[
+      'Input: ${formatTokenCount(inputTokens)} ($inputTokens)',
+      'Output: ${formatTokenCount(outputTokens)} ($outputTokens)',
+      if (thinkingOutputTokens > 0)
+        'Thinking: ${formatTokenCount(thinkingOutputTokens)} ($thinkingOutputTokens)',
+      if (cacheReadTokens > 0)
+        'Cache read: ${formatTokenCount(cacheReadTokens)} ($cacheReadTokens)',
+      if (cacheWriteTokens > 0)
+        'Cache write: ${formatTokenCount(cacheWriteTokens)} ($cacheWriteTokens)',
+      'Total: ${formatTokenCount(totalTokens)} ($totalTokens)',
+    ];
+    return lines.join('\n');
+  }
+
+  factory StepTokenUsage.fromUsageJson(Map<String, dynamic> json) =>
+      StepTokenUsage(
+        inputTokens: _parseInt64(json['inputTokens']),
+        outputTokens: _parseInt64(json['outputTokens']),
+        thinkingOutputTokens: _parseInt64(json['thinkingOutputTokens']),
+        cacheReadTokens: _parseInt64(json['cacheReadTokens']),
+        cacheWriteTokens: _parseInt64(json['cacheWriteTokens']),
       );
 }
 

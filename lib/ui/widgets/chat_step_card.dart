@@ -18,6 +18,7 @@ class ChatStepCard extends StatefulWidget {
     required this.step,
     required this.showThinking,
     required this.codeFontSize,
+    this.tokenUsage,
     this.onOpenFile,
     this.onApproveInteraction,
     this.onRejectInteraction,
@@ -29,6 +30,7 @@ class ChatStepCard extends StatefulWidget {
   final ChatStep step;
   final bool showThinking;
   final double codeFontSize;
+  final StepTokenUsage? tokenUsage;
   final ValueChanged<String>? onOpenFile;
   final VoidCallback? onApproveInteraction;
   final VoidCallback? onRejectInteraction;
@@ -401,6 +403,19 @@ class _ChatStepCardState extends State<ChatStepCard> {
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
                   ),
+            ),
+          ],
+          if (widget.tokenUsage != null && widget.tokenUsage!.hasData) ...[
+            const SizedBox(width: 10),
+            Tooltip(
+              message: widget.tokenUsage!.tooltipText,
+              child: Text(
+                widget.tokenUsage!.compactLabel,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+              ),
             ),
           ],
         ],

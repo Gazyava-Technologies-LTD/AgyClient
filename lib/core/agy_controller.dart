@@ -58,6 +58,7 @@ class AgyController extends ChangeNotifier {
   final Map<String, ConversationSummary> _sessionCloudConversations = {};
   String? _activeCascadeId;
   final Map<int, ChatStep> _activeSteps = {};
+  final Map<int, StepTokenUsage> _stepTokenUsage = {};
   String _activeRunStatus = '';
   bool _activeFullyIdle = true;
   ContextUsage? _activeContextUsage;
@@ -224,6 +225,7 @@ class AgyController extends ChangeNotifier {
   bool get activeIsRunning =>
       !_activeFullyIdle || _activeRunStatus.contains('RUNNING');
   ContextUsage? get activeContextUsage => _activeContextUsage;
+  StepTokenUsage? tokenUsageForStep(int stepIndex) => _stepTokenUsage[stepIndex];
   String get activeExecutionStatus => _activeExecutionStatus;
   List<FileDiffItem> get activeDiffs => _activeDiffs;
   List<SlashCommandItem> get slashCommands => _slashCommands;
@@ -826,6 +828,7 @@ class AgyController extends ChangeNotifier {
     _sessionCloudConversations.clear();
     _activeCascadeId = null;
     _activeSteps.clear();
+    _stepTokenUsage.clear();
     _activeDiffs = const [];
     _activeContextUsage = null;
     _activeExecutionStatus = '';
@@ -1416,6 +1419,7 @@ class AgyController extends ChangeNotifier {
     if (!_serverStatus.isRunning) return;
     _activeCascadeId = cascadeId;
     _activeSteps.clear();
+    _stepTokenUsage.clear();
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;
@@ -1459,7 +1463,44 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
 
     await refreshActiveDiffs();
+    unawaited(_loadGeneratorMetadata(cascadeId));
     notifyListeners();
+  }
+
+  Future<void> _loadGeneratorMetadata(String cascadeId) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      final resp = await rpc(
+        'GetCascadeTrajectoryGeneratorMetadata',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_activeCascadeId != cascadeId) return;
+      final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
+      _ingestGeneratorMetadatas(list);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void _ingestGeneratorMetadatas(List<dynamic> list) {
+    for (final item in list) {
+      if (item is! Map<String, dynamic>) continue;
+      final chatModel = item['chatModel'] as Map<String, dynamic>?;
+      final usageMap = chatModel?['usage'] as Map<String, dynamic>?;
+      if (usageMap == null) continue;
+      final usage = StepTokenUsage.fromUsageJson(usageMap);
+      if (!usage.hasData) continue;
+      final indices = item['stepIndices'] as List<dynamic>? ?? const [];
+      for (final rawIdx in indices) {
+        final idx = rawIdx is num
+            ? rawIdx.toInt()
+            : int.tryParse(rawIdx.toString());
+        if (idx != null) {
+          _stepTokenUsage[idx] = usage;
+        }
+      }
+    }
   }
 
   void startNewDraft({ProjectItem? project}) {
@@ -1468,6 +1509,7 @@ class AgyController extends ChangeNotifier {
     _draftProject = project;
     _localPermissionPreset = null;
     _activeSteps.clear();
+    _stepTokenUsage.clear();
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;
@@ -2292,6 +2334,13 @@ class AgyController extends ChangeNotifier {
               }
             }
           }
+        }
+        final genUpd =
+            mainUpd['generatorMetadatasUpdate'] as Map<String, dynamic>?;
+        if (genUpd != null && genUpd['generatorMetadatas'] is List) {
+          _ingestGeneratorMetadatas(
+            genUpd['generatorMetadatas'] as List<dynamic>,
+          );
         }
       }
 
