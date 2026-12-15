@@ -57,10 +57,42 @@ pub struct ClientSettings {
     pub active_account_id: String,
     #[serde(default)]
     pub accounts: Vec<AccountProfile>,
+    #[serde(default = "default_interface_layout")]
+    pub interface_layout: String,
+    #[serde(default = "default_queued_delivery")]
+    pub queued_message_delivery: String,
+    #[serde(default = "default_send_key_mode")]
+    pub send_key_mode: String,
+    #[serde(default)]
+    pub prevent_sleep: bool,
+    #[serde(default = "default_true")]
+    pub notify_task_complete: bool,
+    #[serde(default = "default_true")]
+    pub notify_permission_prompt: bool,
+    #[serde(default)]
+    pub notify_sound: bool,
+    #[serde(default = "default_execution_mode")]
+    pub execution_mode: String,
 }
 
 fn default_account_id() -> String {
     "default".to_string()
+}
+
+fn default_interface_layout() -> String {
+    "engineering".to_string()
+}
+
+fn default_queued_delivery() -> String {
+    "queue".to_string()
+}
+
+fn default_send_key_mode() -> String {
+    "enter".to_string()
+}
+
+fn default_execution_mode() -> String {
+    "local".to_string()
 }
 
 fn default_theme_mode() -> String {
@@ -95,7 +127,40 @@ impl Default for ClientSettings {
             auto_start_server: true,
             active_account_id: default_account_id(),
             accounts: Vec::new(),
+            interface_layout: default_interface_layout(),
+            queued_message_delivery: default_queued_delivery(),
+            send_key_mode: default_send_key_mode(),
+            prevent_sleep: false,
+            notify_task_complete: true,
+            notify_permission_prompt: true,
+            notify_sound: false,
+            execution_mode: default_execution_mode(),
         }
+    }
+}
+
+/// Applies or clears OS sleep prevention while AgyClient is running.
+pub fn apply_prevent_sleep(enabled: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        const ES_CONTINUOUS: u32 = 0x8000_0000;
+        const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetThreadExecutionState(es_flags: u32) -> u32;
+        }
+        let flags = if enabled {
+            ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        } else {
+            ES_CONTINUOUS
+        };
+        unsafe {
+            SetThreadExecutionState(flags);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
     }
 }
 

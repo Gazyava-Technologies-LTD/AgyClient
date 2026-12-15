@@ -28,6 +28,7 @@ class ChatPage extends StatefulWidget {
     required this.inspectorOpen,
     required this.inspectorTab,
     required this.onOpenInspectorTab,
+    this.onOpenPlugins,
   });
 
   final AgyController controller;
@@ -36,6 +37,7 @@ class ChatPage extends StatefulWidget {
   final bool inspectorOpen;
   final InspectorTab inspectorTab;
   final ValueChanged<InspectorTab> onOpenInspectorTab;
+  final VoidCallback? onOpenPlugins;
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -59,8 +61,13 @@ class _ChatPageState extends State<ChatPage> {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      final sendWithCtrl =
+          widget.controller.settings.sendKeyMode == 'ctrl_enter';
       final isShift = HardwareKeyboard.instance.isShiftPressed;
-      if (!isShift) {
+      final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed;
+      final shouldSend = sendWithCtrl ? isCtrlOrMeta : !isShift;
+      if (shouldSend) {
         if (widget.controller.serverStatus.isRunning) {
           _submit();
         }
@@ -186,8 +193,9 @@ class _ChatPageState extends State<ChatPage> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    final showTools = ctrl.settings.showToolSteps && !ctrl.isKnowledgeLayout;
     final steps = ctrl.activeSteps.where((s) {
-      if (!ctrl.settings.showToolSteps &&
+      if (!showTools &&
           s.kind != ChatStepKind.userInput &&
           s.kind != ChatStepKind.plannerResponse &&
           s.kind != ChatStepKind.notifyUser &&
@@ -354,33 +362,35 @@ class _ChatPageState extends State<ChatPage> {
               ],
             ),
           ),
-          _topActionPill(
-            context,
-            icon: Icons.folder_copy_outlined,
-            tooltip: 'Files & Editor',
-            active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.files,
-            onTap: () => widget.onOpenInspectorTab(InspectorTab.files),
-          ),
-          const SizedBox(width: 6),
-          Badge(
-            isLabelVisible: ctrl.activeDiffs.isNotEmpty,
-            label: Text('${ctrl.activeDiffs.length}'),
-            child: _topActionPill(
+          if (!ctrl.isKnowledgeLayout) ...[
+            _topActionPill(
               context,
-              icon: Icons.difference_outlined,
-              tooltip: 'Changes & Diffs',
-              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.diffs,
-              onTap: () => widget.onOpenInspectorTab(InspectorTab.diffs),
+              icon: Icons.folder_copy_outlined,
+              tooltip: 'Files & Editor',
+              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.files,
+              onTap: () => widget.onOpenInspectorTab(InspectorTab.files),
             ),
-          ),
-          const SizedBox(width: 6),
-          _topActionPill(
-            context,
-            icon: Icons.terminal_rounded,
-            tooltip: 'Terminal',
-            active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.terminal,
-            onTap: () => widget.onOpenInspectorTab(InspectorTab.terminal),
-          ),
+            const SizedBox(width: 6),
+            Badge(
+              isLabelVisible: ctrl.activeDiffs.isNotEmpty,
+              label: Text('${ctrl.activeDiffs.length}'),
+              child: _topActionPill(
+                context,
+                icon: Icons.difference_outlined,
+                tooltip: 'Changes & Diffs',
+                active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.diffs,
+                onTap: () => widget.onOpenInspectorTab(InspectorTab.diffs),
+              ),
+            ),
+            const SizedBox(width: 6),
+            _topActionPill(
+              context,
+              icon: Icons.terminal_rounded,
+              tooltip: 'Terminal',
+              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.terminal,
+              onTap: () => widget.onOpenInspectorTab(InspectorTab.terminal),
+            ),
+          ],
           if (ctrl.activeCascadeId != null) ...[
             const SizedBox(width: 4),
             PopupMenuButton<String>(
@@ -745,12 +755,9 @@ class _ChatPageState extends State<ChatPage> {
                   onInsertAction: () => _insertInputPrefix('/'),
                   onInsertBrowser: () => _insertInputPrefix('/browser '),
                   onSetupDrive: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Configure Google Drive under Plugins'),
-                        duration: Duration(seconds: 2),
-                      ),
-                    );
+                    if (widget.onOpenPlugins != null) {
+                      widget.onOpenPlugins!();
+                    }
                   },
                 ),
                 const SizedBox(width: 4),
@@ -784,7 +791,9 @@ class _ChatPageState extends State<ChatPage> {
                   )
                 else
                   Tooltip(
-                    message: 'Send (Enter)',
+                    message: ctrl.settings.sendKeyMode == 'ctrl_enter'
+                        ? 'Send (Ctrl+Enter)'
+                        : 'Send (Enter)',
                     child: FilledButton(
                       onPressed: ctrl.serverStatus.isRunning ? () => _submit() : null,
                       style: FilledButton.styleFrom(
@@ -813,6 +822,8 @@ class _ChatPageState extends State<ChatPage> {
       children: [
         EnvironmentPickerButton(
           isCloud: ctrl.isCloudMode,
+          cloudAvailable: ctrl.cloudAvailable,
+          cloudUnavailableReason: ctrl.cloudUnavailableReason,
           onSelected: ctrl.setExecutionMode,
         ),
         const SizedBox(width: 4),

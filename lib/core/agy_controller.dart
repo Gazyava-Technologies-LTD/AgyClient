@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'agy_ffi.dart';
@@ -34,14 +36,20 @@ class AgyController extends ChangeNotifier {
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
-  String _executionMode = 'local'; // local | cloud
   ProjectItem? _draftProject;
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String? _localPermissionPreset;
   Map<String, dynamic> _quotaRaw = const {};
   List<QuotaSummaryGroup> _quotaGroups = const [];
-  Map<String, dynamic> _userSettingsRaw = const {};
   Map<String, dynamic> _permissionSettingsRaw = const {};
+  GeminiUserSettings _geminiUserSettings = const GeminiUserSettings();
+  RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
+  List<CloudEnvironmentInfo> _cloudEnvironments = const [];
+  String? _cloudUnavailableReason;
+  List<String> _wslDistros = const [];
+  String? _inAppNotice;
+  Timer? _noticeTimer;
+  int _lastWaitingStepIndex = -1;
 
   // Conversations, projects & active trajectory
   List<ProjectItem> _projects = const [];
@@ -177,15 +185,23 @@ class AgyController extends ChangeNotifier {
   List<ModelOption> get models => _models;
   List<ModelModeOption> get modelModes => _modelModes;
   String get plannerMode => _plannerMode;
-  String get executionMode => _executionMode;
-  bool get isCloudMode => _executionMode == 'cloud';
+  String get executionMode => _settings.executionMode;
+  bool get isCloudMode => _settings.executionMode == 'cloud';
+  bool get isKnowledgeLayout => _settings.interfaceLayout == 'knowledge';
+  bool get cloudAvailable => _cloudEnvironments.isNotEmpty;
+  List<CloudEnvironmentInfo> get cloudEnvironments => _cloudEnvironments;
+  String? get cloudUnavailableReason => _cloudUnavailableReason;
+  GeminiUserSettings get geminiUserSettings => _geminiUserSettings;
+  RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
+  List<String> get wslDistros => _wslDistros;
+  String? get inAppNotice => _inAppNotice;
   ProjectItem? get draftProject => _draftProject;
   String get globalPermissionPreset => _globalPermissionPreset;
   String get effectivePermissionPreset =>
       _localPermissionPreset ?? _globalPermissionPreset;
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
-  Map<String, dynamic> get userSettingsRaw => _userSettingsRaw;
+  Map<String, dynamic> get userSettingsRaw => _geminiUserSettings.toJsonPatch();
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
   List<ProjectItem> get projects => _projects;
   List<ProjectItem> get visibleProjects => _projects
@@ -250,6 +266,162 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearInAppNotice() {
+    _noticeTimer?.cancel();
+    _inAppNotice = null;
+    notifyListeners();
+  }
+
+  void _triggerNotification({
+    required bool isPermission,
+    required String message,
+  }) {
+    final enabled = isPermission
+        ? _settings.notifyPermissionPrompt
+        : _settings.notifyTaskComplete;
+    if (!enabled) return;
+
+    if (_settings.notifySound || _geminiUserSettings.enableSoundsForSpecialEvents) {
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    }
+    _inAppNotice = message;
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 6), () {
+      if (!_disposed) {
+        _inAppNotice = null;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+  }
+
+  void triggerTestNotification() {
+    if (_settings.notifySound || _geminiUserSettings.enableSoundsForSpecialEvents) {
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    }
+    _inAppNotice = 'Notifications are active';
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 4), () {
+      if (!_disposed) {
+        _inAppNotice = null;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+  }
+
+  File? _geminiConfigFile() {
+    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    if (home == null || home.isEmpty) return null;
+    final sep = Platform.pathSeparator;
+    return File('$home$sep.gemini${sep}config${sep}config.json');
+  }
+
+  Future<void> loadGeminiUserSettings() async {
+    try {
+      final file = _geminiConfigFile();
+      if (file == null || !await file.exists()) return;
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final us = decoded['userSettings'];
+        if (us is Map<String, dynamic>) {
+          _geminiUserSettings = GeminiUserSettings.fromJson(us);
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> updateGeminiUserSettings(GeminiUserSettings next) async {
+    _geminiUserSettings = next;
+    notifyListeners();
+    try {
+      final file = _geminiConfigFile();
+      if (file == null) return;
+      await file.parent.create(recursive: true);
+      Map<String, dynamic> root = {};
+      if (await file.exists()) {
+        try {
+          final decoded = jsonDecode(await file.readAsString());
+          if (decoded is Map<String, dynamic>) {
+            root = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+      final existingUs = root['userSettings'] is Map<String, dynamic>
+          ? Map<String, dynamic>.from(root['userSettings'] as Map<String, dynamic>)
+          : <String, dynamic>{};
+      existingUs.addAll(next.toJsonPatch());
+      root['userSettings'] = existingUs;
+      const encoder = JsonEncoder.withIndent('  ');
+      await file.writeAsString(encoder.convert(root));
+    } catch (e) {
+      _lastError = 'Failed to save ~/.gemini/config/config.json: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshWslDistros() async {
+    if (!Platform.isWindows) return;
+    try {
+      final res = await Process.run(
+        'wsl.exe',
+        ['--list', '--quiet'],
+        stdoutEncoding: null,
+        stderrEncoding: null,
+      );
+      if (res.exitCode != 0) return;
+      final bytes = res.stdout is List<int> ? res.stdout as List<int> : const <int>[];
+      if (bytes.isEmpty) return;
+      // wsl.exe outputs UTF-16LE on Windows; decode cleanly by stripping null bytes.
+      final decoded = String.fromCharCodes(bytes.where((b) => b != 0));
+      final distros = decoded
+          .split(RegExp(r'[\r\n]+'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      _wslDistros = distros;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> openWslTerminal(String distro) async {
+    if (!Platform.isWindows || distro.isEmpty) return;
+    try {
+      await Process.start('wt.exe', ['wsl.exe', '-d', distro]);
+    } catch (_) {
+      try {
+        await Process.start('cmd.exe', ['/c', 'start', 'wsl.exe', '-d', distro]);
+      } catch (e) {
+        _lastError = 'Could not launch WSL terminal for $distro: $e';
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> openWslFiles(String distro) async {
+    if (!Platform.isWindows || distro.isEmpty) return;
+    try {
+      await Process.start('explorer.exe', ['\\\\wsl.localhost\\$distro']);
+    } catch (e) {
+      _lastError = 'Could not open WSL folder for $distro: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> openSystemNotificationSettings() async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', ['ms-settings:notifications']);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', ['x-apple.systempreferences:com.apple.preference.notifications']);
+      } else {
+        await Process.start('xdg-open', ['settings://notifications']);
+      }
+    } catch (_) {}
+  }
+
   Future<void> initialize({String? dataDir}) async {
     try {
       _settings = _backend.init(dataDir: dataDir);
@@ -261,6 +433,9 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       _lastError = e.toString();
     }
+
+    unawaited(loadGeminiUserSettings());
+    unawaited(refreshWslDistros());
 
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
@@ -864,8 +1039,7 @@ class AgyController extends ChangeNotifier {
 
   void setExecutionMode(String mode) {
     if (mode != 'local' && mode != 'cloud') return;
-    _executionMode = mode;
-    notifyListeners();
+    updateClientSettings(_settings.copyWith(executionMode: mode));
   }
 
   void setDraftProject(ProjectItem? proj) {
@@ -1102,6 +1276,7 @@ class AgyController extends ChangeNotifier {
     _activeFullyIdle = true;
     _activeContextUsage = null;
     _activeExecutionStatus = '';
+    _lastWaitingStepIndex = -1;
     notifyListeners();
 
     // Subscribe to live agent state stream.
@@ -1153,12 +1328,32 @@ class AgyController extends ChangeNotifier {
     _activeFullyIdle = true;
     _activeContextUsage = null;
     _activeExecutionStatus = '';
+    _lastWaitingStepIndex = -1;
     notifyListeners();
   }
 
   Future<String?> createNewConversation({String? workspaceUri}) async {
     if (!_serverStatus.isRunning) return null;
     try {
+      final isCloud = _settings.executionMode == 'cloud';
+      CloudEnvironmentInfo? selectedCloud;
+      if (isCloud) {
+        if (_cloudEnvironments.isEmpty) {
+          await refreshCloudEnvironments();
+        }
+        if (_cloudEnvironments.isEmpty) {
+          _lastError = _cloudUnavailableReason ??
+              'Cloud sandboxes are unavailable on standalone local language_server. '
+                  'Switch execution target to "This Computer" (or use WSL).';
+          notifyListeners();
+          return null;
+        }
+        selectedCloud = _cloudEnvironments.firstWhere(
+          (e) => e.isDefault,
+          orElse: () => _cloudEnvironments.first,
+        );
+      }
+
       final proj = _draftProject;
       final ws = workspaceUri ??
           (proj != null && proj.workspaceUris.isNotEmpty
@@ -1167,15 +1362,18 @@ class AgyController extends ChangeNotifier {
       final body = <String, dynamic>{
         'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
         'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
-        if (ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
+        if (!isCloud && ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
         if (proj != null &&
             proj.id.isNotEmpty &&
             proj.id != 'outside-of-project')
           'projectEnvConfig': {'projectId': proj.id},
-        if (_executionMode == 'cloud')
+        if (isCloud && selectedCloud != null) ...{
+          'backend': 'BACKEND_TYPE_PRODUCTION',
           'cloudOptions': {
             'environmentType': 'ENVIRONMENT_TYPE_CAPSULE',
+            'capsuleId': selectedCloud.capsuleId,
           },
+        },
       };
       final resp = await rpc('StartCascade', body);
       final id = resp['cascadeId']?.toString();
@@ -1214,8 +1412,12 @@ class AgyController extends ChangeNotifier {
         },
       },
     };
+    final deliveryStrategy = _settings.queuedMessageDelivery == 'immediate'
+        ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+        : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
     final body = <String, dynamic>{
       'cascadeId': cascadeId,
+      'deliveryStrategy': deliveryStrategy,
       'items': [
         if (trimmed.isNotEmpty) {'text': trimmed},
       ],
@@ -1782,11 +1984,40 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshServerSettings() async {
+  Future<void> refreshCloudEnvironments() async {
     if (!_serverStatus.isRunning) return;
     try {
-      _userSettingsRaw = await rpc('GetUserSettings');
-    } catch (_) {}
+      final resp = await rpc(
+        'ListEnvironments',
+        {'backend': 'BACKEND_TYPE_PRODUCTION'},
+        kLanguageServerService,
+        const Duration(seconds: 10),
+      );
+      final list = (resp['environments'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CloudEnvironmentInfo.fromJson)
+          .where((e) => e.capsuleId.isNotEmpty)
+          .toList();
+      _cloudEnvironments = list;
+      _cloudUnavailableReason = list.isEmpty
+          ? 'No active Cloud sandbox (Capsule) environments returned for this account.'
+          : null;
+    } catch (e) {
+      _cloudEnvironments = const [];
+      final msg = e.toString().toLowerCase();
+      if (msg.contains('unimplemented')) {
+        _cloudUnavailableReason =
+            'Cloud sandboxes are not supported by standalone local language_server (local backend only).';
+      } else {
+        _cloudUnavailableReason = 'Cloud environments unavailable: $e';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshServerSettings() async {
+    if (!_serverStatus.isRunning) return;
+    unawaited(loadGeminiUserSettings());
     try {
       _permissionSettingsRaw = await rpc('GetPermissionSettings');
       final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
@@ -1794,6 +2025,16 @@ class AgyController extends ChangeNotifier {
         _globalPermissionPreset = gp;
       }
     } catch (_) {}
+    try {
+      final rc = await rpc(
+        'GetRemoteControlInfo',
+        const {},
+        kLanguageServerService,
+        const Duration(seconds: 8),
+      );
+      _remoteControlInfo = RemoteControlInfo.fromJson(rc);
+    } catch (_) {}
+    unawaited(refreshCloudEnvironments());
     notifyListeners();
   }
 
@@ -1817,6 +2058,10 @@ class AgyController extends ChangeNotifier {
         _activeFullyIdle = update['fullyIdle'] == true;
         if (wasRunning && _activeFullyIdle) {
           unawaited(refreshConversations());
+          _triggerNotification(
+            isPermission: false,
+            message: 'Agent completed response',
+          );
         }
       }
       if (update['contextWindowUsage'] is Map<String, dynamic>) {
@@ -1854,7 +2099,15 @@ class AgyController extends ChangeNotifier {
             final stepMap = steps[i];
             if (stepMap is Map<String, dynamic>) {
               final stepIdx = i < indices.length ? indices[i] : i;
-              _activeSteps[stepIdx] = ChatStep.fromJson(stepIdx, stepMap);
+              final parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+              _activeSteps[stepIdx] = parsedStep;
+              if (parsedStep.waitingForInteraction && stepIdx > _lastWaitingStepIndex) {
+                _lastWaitingStepIndex = stepIdx;
+                _triggerNotification(
+                  isPermission: true,
+                  message: 'Agent is waiting for your confirmation',
+                );
+              }
             }
           }
         }
@@ -1939,6 +2192,7 @@ class AgyController extends ChangeNotifier {
     _disposed = true;
     _pollTimer?.cancel();
     _followupTimer?.cancel();
+    _noticeTimer?.cancel();
     _clearPendingRpcs('Controller disposed');
     _backend.shutdown();
     super.dispose();

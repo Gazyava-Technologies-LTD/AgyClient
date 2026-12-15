@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -49,27 +50,14 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _authCodeCtrl = TextEditingController();
+  final TextEditingController _deviceNameCtrl = TextEditingController();
 
   late _SettingsPageId _activePage;
   String? _selectedProjectId;
   String _searchQuery = '';
   bool _showAllProjects = false;
   bool _showAdvancedLogs = false;
-
-  // UI-level preferences matching Antigravity 2.0 General / Application / Browser / Notifications
-  String _interfaceLayout = 'engineering'; // knowledge | engineering
-  String _remotePermissionPreset = kPresetTurbo;
-  String _queuedDelivery = 'queue'; // queue | immediate
-  String _sendKeyMode = 'enter'; // enter | ctrl_enter
-  double _voiceVolume = 1.0;
-  bool _preventSleep = false;
-  bool _keepInMenuBar = false;
-  bool _remoteControlEnabled = true;
-  bool _notifyTaskComplete = true;
-  bool _notifyPermissionPrompt = true;
-  bool _notifySound = false;
-  bool _browserToolsEnabled = true;
-  bool _browserHeadless = false;
+  bool _deviceNameInitialized = false;
 
   @override
   void initState() {
@@ -83,6 +71,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _searchCtrl.dispose();
     _authCodeCtrl.dispose();
+    _deviceNameCtrl.dispose();
     super.dispose();
   }
 
@@ -436,11 +425,11 @@ class _SettingsPageState extends State<SettingsPage> {
       _SettingsPageId.general => _buildGeneralPage(context, ctrl),
       _SettingsPageId.application => _buildApplicationPage(context, ctrl),
       _SettingsPageId.appearance => _buildAppearancePage(context, ctrl),
-      _SettingsPageId.shortcuts => _buildShortcutsPage(context),
-      _SettingsPageId.notifications => _buildNotificationsPage(context),
+      _SettingsPageId.shortcuts => _buildShortcutsPage(context, ctrl),
+      _SettingsPageId.notifications => _buildNotificationsPage(context, ctrl),
       _SettingsPageId.models => _buildModelsPage(context, ctrl),
       _SettingsPageId.environment => _buildEnvironmentPage(context, ctrl),
-      _SettingsPageId.browser => _buildBrowserPage(context),
+      _SettingsPageId.browser => _buildBrowserPage(context, ctrl),
       _SettingsPageId.project => _buildProjectPage(context, ctrl),
       _SettingsPageId.conversations => _buildConversationsPage(context, ctrl),
       _SettingsPageId.account => _buildAccountPage(context, ctrl),
@@ -520,6 +509,9 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------------------
   Widget _buildGeneralPage(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
+    final settings = ctrl.settings;
+    final gus = ctrl.geminiUserSettings;
+
     return _pageShell(
       context,
       title: 'General',
@@ -536,8 +528,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: 'Knowledge Work',
                 description:
                     'Simplified interface for research, writing, and everyday tasks.',
-                selected: _interfaceLayout == 'knowledge',
-                onTap: () => setState(() => _interfaceLayout = 'knowledge'),
+                selected: settings.interfaceLayout == 'knowledge',
+                onTap: () => ctrl.updateClientSettings(
+                  settings.copyWith(interfaceLayout: 'knowledge'),
+                ),
               ),
             ),
             const SizedBox(width: 10),
@@ -548,8 +542,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: 'Software Engineering',
                 description:
                     'Full interface for coding, developer tools, and managing agents.',
-                selected: _interfaceLayout == 'engineering',
-                onTap: () => setState(() => _interfaceLayout = 'engineering'),
+                selected: settings.interfaceLayout != 'knowledge',
+                onTap: () => ctrl.updateClientSettings(
+                  settings.copyWith(interfaceLayout: 'engineering'),
+                ),
               ),
             ),
           ],
@@ -558,7 +554,7 @@ class _SettingsPageState extends State<SettingsPage> {
           context,
           'Permissions',
           subtitle:
-              'Configure what the agent can do in local and remote conversations.',
+              'Synced with language_server and ~/.gemini/config/config.json.',
         ),
         ExpressiveGroup(
           children: [
@@ -596,6 +592,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
+            _switchTile(
+              context,
+              title: 'Terminal sandbox',
+              subtitle: 'Isolate shell commands executed by the agent (config.json).',
+              value: gus.enableTerminalSandbox,
+              onChanged: (v) => ctrl.updateGeminiUserSettings(
+                gus.copyWith(enableTerminalSandbox: v),
+              ),
+            ),
             ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
               child: Row(
@@ -605,13 +610,13 @@ class _SettingsPageState extends State<SettingsPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Remote',
+                          'Non-workspace file access',
                           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                 fontWeight: FontWeight.w600,
                               ),
                         ),
                         Text(
-                          'Controls permissions for remote conversations.',
+                          'Policy for reading/writing files outside the active project.',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -620,12 +625,56 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  _permissionDropdown(
+                  _inlinePillToggle(
                     context,
-                    value: _remotePermissionPreset,
-                    enabled: true,
-                    onChanged: (p) =>
-                        setState(() => _remotePermissionPreset = p),
+                    options: const [
+                      ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
+                      ('AGENT_SETTING_POLICY_ASK', 'Ask'),
+                      ('AGENT_SETTING_POLICY_DENY', 'Deny'),
+                    ],
+                    selected: gus.nonWorkspaceFileAccessPolicy,
+                    onSelected: (v) => ctrl.updateGeminiUserSettings(
+                      gus.copyWith(nonWorkspaceFileAccessPolicy: v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Command auto-execution',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          'How aggressively the agent runs terminal commands.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _inlinePillToggle(
+                    context,
+                    options: const [
+                      ('CASCADE_COMMANDS_AUTO_EXECUTION_OFF', 'Off'),
+                      ('CASCADE_COMMANDS_AUTO_EXECUTION_AUTO', 'Auto'),
+                      ('CASCADE_COMMANDS_AUTO_EXECUTION_EAGER', 'Eager'),
+                    ],
+                    selected: gus.autoExecutionPolicy,
+                    onSelected: (v) => ctrl.updateGeminiUserSettings(
+                      gus.copyWith(autoExecutionPolicy: v),
+                    ),
                   ),
                 ],
               ),
@@ -650,7 +699,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                         ),
                         Text(
-                          'Configure when follow-up messages are sent.',
+                          'Configure when follow-up messages are delivered to the running agent.',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -665,8 +714,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       ('queue', 'Queue'),
                       ('immediate', 'Send Immediately'),
                     ],
-                    selected: _queuedDelivery,
-                    onSelected: (v) => setState(() => _queuedDelivery = v),
+                    selected: settings.queuedMessageDelivery,
+                    onSelected: (v) => ctrl.updateClientSettings(
+                      settings.copyWith(queuedMessageDelivery: v),
+                    ),
                   ),
                 ],
               ),
@@ -701,52 +752,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       ('enter', 'Enter'),
                       ('ctrl_enter', 'Ctrl+Enter'),
                     ],
-                    selected: _sendKeyMode,
-                    onSelected: (v) => setState(() => _sendKeyMode = v),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        _groupTitle(context, 'Voice mode'),
-        ExpressiveGroup(
-          children: [
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Volume',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          'How loud Antigravity\'s voice is.',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
+                    selected: settings.sendKeyMode,
+                    onSelected: (v) => ctrl.updateClientSettings(
+                      settings.copyWith(sendKeyMode: v),
                     ),
-                  ),
-                  SizedBox(
-                    width: 150,
-                    child: Slider(
-                      value: _voiceVolume,
-                      onChanged: (v) => setState(() => _voiceVolume = v),
-                    ),
-                  ),
-                  Text(
-                    '${(_voiceVolume * 100).round()}%',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
                   ),
                 ],
               ),
@@ -909,6 +918,15 @@ class _SettingsPageState extends State<SettingsPage> {
     final scheme = Theme.of(context).colorScheme;
     final status = ctrl.serverStatus;
     final settings = ctrl.settings;
+    final gus = ctrl.geminiUserSettings;
+    final rcInfo = ctrl.remoteControlInfo;
+    final currentHost = gus.remoteControlHostname.isNotEmpty
+        ? gus.remoteControlHostname
+        : Platform.localHostname;
+    if (!_deviceNameInitialized) {
+      _deviceNameCtrl.text = currentHost;
+      _deviceNameInitialized = true;
+    }
 
     return _pageShell(
       context,
@@ -921,17 +939,12 @@ class _SettingsPageState extends State<SettingsPage> {
             _switchTile(
               context,
               title: 'Prevent sleep',
-              subtitle: 'Prevent the computer from sleeping while the app is running.',
-              value: _preventSleep,
-              onChanged: (v) => setState(() => _preventSleep = v),
-            ),
-            _switchTile(
-              context,
-              title: 'Keep in menu bar',
               subtitle:
-                  'Keep the app accessible from the tray when all windows are closed.',
-              value: _keepInMenuBar,
-              onChanged: (v) => setState(() => _keepInMenuBar = v),
+                  'Uses OS sleep lock (SetThreadExecutionState) while AgyClient is running.',
+              value: settings.preventSleep,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(preventSleep: v),
+              ),
             ),
             _switchTile(
               context,
@@ -950,10 +963,102 @@ class _SettingsPageState extends State<SettingsPage> {
             _switchTile(
               context,
               title: 'Enable Remote Control',
-              subtitle: 'Work with local agents from another device.',
-              value: _remoteControlEnabled,
-              onChanged: (v) => setState(() => _remoteControlEnabled = v),
+              subtitle:
+                  'Work with local agents from another device (persisted in config.json).',
+              value: gus.remoteControlEnabled,
+              onChanged: (v) => ctrl.updateGeminiUserSettings(
+                gus.copyWith(remoteControlEnabled: v),
+              ),
             ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Device name',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _deviceNameCtrl,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                fontFamily: 'Consolas',
+                              ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            filled: true,
+                            fillColor: scheme.surfaceContainer,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              borderSide: BorderSide.none,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () {
+                          final trimmed = _deviceNameCtrl.text.trim();
+                          if (trimmed.isNotEmpty) {
+                            ctrl.updateGeminiUserSettings(
+                              gus.copyWith(remoteControlHostname: trimmed),
+                            );
+                          }
+                        },
+                        child: const Text('Save'),
+                      ),
+                    ],
+                  ),
+                  if (rcInfo.companionLink.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            rcInfo.companionLink,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  fontFamily: 'Consolas',
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(text: rcInfo.companionLink),
+                            );
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Remote Control link copied'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                          child: const Text('Copy link'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+        _groupTitle(context, 'Notifications'),
+        ExpressiveGroup(
+          children: [
             ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
               child: Row(
@@ -963,27 +1068,87 @@ class _SettingsPageState extends State<SettingsPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Device name',
+                          'Notification settings',
                           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                 fontWeight: FontWeight.w600,
                               ),
                         ),
-                        const SizedBox(height: 2),
                         Text(
-                          Platform.localHostname,
+                          'Open your operating system\'s notification preferences.',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                fontFamily: 'Consolas',
                                 color: scheme.onSurfaceVariant,
                               ),
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  FilledButton.tonal(
+                    onPressed: ctrl.openSystemNotificationSettings,
+                    child: const Text('Open System Preferences'),
+                  ),
                 ],
               ),
             ),
           ],
         ),
+        if (Platform.isWindows) ...[
+          _groupTitle(
+            context,
+            'Windows Subsystem for Linux',
+            subtitle: 'Detected local WSL distributions on this machine.',
+          ),
+          ExpressiveGroup(
+            children: [
+              if (ctrl.wslDistros.isEmpty)
+                ExpressiveGroupTile(
+                  color: scheme.surfaceContainerLow,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'No WSL distributions detected.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: ctrl.refreshWslDistros,
+                        child: const Text('Refresh'),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                for (final distro in ctrl.wslDistros)
+                  ExpressiveGroupTile(
+                    color: scheme.surfaceContainerLow,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            distro,
+                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => ctrl.openWslFiles(distro),
+                          child: const Text('Files'),
+                        ),
+                        const SizedBox(width: 4),
+                        FilledButton.tonal(
+                          onPressed: () => ctrl.openWslTerminal(distro),
+                          child: const Text('Open Terminal'),
+                        ),
+                      ],
+                    ),
+                  ),
+            ],
+          ),
+        ],
         _groupTitle(context, 'Language Server'),
         ExpressiveGroup(
           children: [
@@ -1319,12 +1484,13 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------------------
   // 4. Shortcuts
   // ---------------------------------------------------------------------------
-  Widget _buildShortcutsPage(BuildContext context) {
+  Widget _buildShortcutsPage(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
-    const rows = [
+    final ctrlEnter = ctrl.settings.sendKeyMode == 'ctrl_enter';
+    final rows = [
       ('Toggle sidebar', 'Ctrl + B'),
-      ('Send message', 'Enter'),
-      ('Insert new line', 'Shift + Enter'),
+      ('Send message', ctrlEnter ? 'Ctrl + Enter' : 'Enter'),
+      ('Insert new line', ctrlEnter ? 'Enter' : 'Shift + Enter'),
       ('Close settings / return to chat', 'Esc'),
       ('Slash commands', '/'),
       ('Mention file or folder', '@'),
@@ -1376,7 +1542,10 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------------------
   // 5. Notifications
   // ---------------------------------------------------------------------------
-  Widget _buildNotificationsPage(BuildContext context) {
+  Widget _buildNotificationsPage(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final settings = ctrl.settings;
+    final gus = ctrl.geminiUserSettings;
     return _pageShell(
       context,
       title: 'Notifications',
@@ -1387,23 +1556,51 @@ class _SettingsPageState extends State<SettingsPage> {
             _switchTile(
               context,
               title: 'Agent completed task',
-              subtitle: 'Show a desktop notification when a run finishes.',
-              value: _notifyTaskComplete,
-              onChanged: (v) => setState(() => _notifyTaskComplete = v),
+              subtitle: 'Alert when an active agent run finishes responding.',
+              value: settings.notifyTaskComplete,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(notifyTaskComplete: v),
+              ),
             ),
             _switchTile(
               context,
               title: 'Permission & question prompts',
-              subtitle: 'Notify when the agent is waiting for your input.',
-              value: _notifyPermissionPrompt,
-              onChanged: (v) => setState(() => _notifyPermissionPrompt = v),
+              subtitle: 'Alert when the agent is waiting for your confirmation.',
+              value: settings.notifyPermissionPrompt,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(notifyPermissionPrompt: v),
+              ),
             ),
             _switchTile(
               context,
               title: 'Notification sounds',
-              subtitle: 'Play a subtle chime for alerts.',
-              value: _notifySound,
-              onChanged: (v) => setState(() => _notifySound = v),
+              subtitle: 'Play a system chime for alerts (synced with config.json).',
+              value: settings.notifySound,
+              onChanged: (v) {
+                ctrl.updateClientSettings(settings.copyWith(notifySound: v));
+                ctrl.updateGeminiUserSettings(
+                  gus.copyWith(enableSoundsForSpecialEvents: v),
+                );
+              },
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Test alerts & sound',
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
+                  FilledButton.tonal(
+                    onPressed: ctrl.triggerTestNotification,
+                    child: const Text('Test'),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -1542,7 +1739,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return _pageShell(
       context,
       title: 'Environment',
-      subtitle: 'Default execution target and language_server diagnostics.',
+      subtitle: 'Execution targets, Cloud availability, and language_server diagnostics.',
       children: [
         _groupTitle(context, 'Default Execution Target'),
         ExpressiveGroup(
@@ -1562,7 +1759,10 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                         ),
                         Text(
-                          'Switch between local machine and remote Cloud sandbox.',
+                          ctrl.cloudAvailable
+                              ? '${ctrl.cloudEnvironments.length} Cloud Capsule environment(s) available.'
+                              : (ctrl.cloudUnavailableReason ??
+                                  'Local machine active (Cloud Capsule unavailable on standalone backend).'),
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -1583,6 +1783,40 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Cloud sandbox status',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          ctrl.cloudAvailable
+                              ? 'Connected: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
+                              : 'Not available on standalone local language_server',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: ctrl.serverStatus.isRunning
+                        ? ctrl.refreshCloudEnvironments
+                        : null,
+                    child: const Text('Re-check'),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
         _groupTitle(context, 'Language Server Logs (${ctrl.logs.length})'),
@@ -1594,27 +1828,46 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------------------
   // 8. Browser
   // ---------------------------------------------------------------------------
-  Widget _buildBrowserPage(BuildContext context) {
+  Widget _buildBrowserPage(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final gus = ctrl.geminiUserSettings;
     return _pageShell(
       context,
-      title: 'Browser',
-      subtitle: 'Configure built-in browser subagent settings.',
+      title: 'Browser & Billing',
+      subtitle: 'Real standalone backend flags stored in ~/.gemini/config/config.json.',
       children: [
         ExpressiveGroup(
           children: [
             _switchTile(
               context,
-              title: 'Enable browser tools',
-              subtitle: 'Allow agents to open pages and inspect live web UIs.',
-              value: _browserToolsEnabled,
-              onChanged: (v) => setState(() => _browserToolsEnabled = v),
+              title: 'Use AI Credits',
+              subtitle:
+                  'Allow overage usage with Google AI Credits when plan quota is exhausted.',
+              value: gus.useAiCredits,
+              onChanged: (v) => ctrl.updateGeminiUserSettings(
+                gus.copyWith(useAiCredits: v),
+              ),
             ),
-            _switchTile(
-              context,
-              title: 'Headless browser mode',
-              subtitle: 'Run browser automation without showing a visible window.',
-              value: _browserHeadless,
-              onChanged: (v) => setState(() => _browserHeadless = v),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Browser subagent',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Managed directly by language_server. Use /browser in chat or install the Chrome DevTools plugin under Plugins.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

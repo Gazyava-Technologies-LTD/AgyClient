@@ -126,6 +126,14 @@ class ClientSettings {
     this.autoStartServer = true,
     this.activeAccountId = 'default',
     this.accounts = const [],
+    this.interfaceLayout = 'engineering',
+    this.queuedMessageDelivery = 'queue',
+    this.sendKeyMode = 'enter',
+    this.preventSleep = false,
+    this.notifyTaskComplete = true,
+    this.notifyPermissionPrompt = true,
+    this.notifySound = false,
+    this.executionMode = 'local',
   });
 
   final String? languageServerPath;
@@ -141,6 +149,14 @@ class ClientSettings {
   final bool autoStartServer;
   final String activeAccountId;
   final List<AccountProfile> accounts;
+  final String interfaceLayout; // engineering | knowledge
+  final String queuedMessageDelivery; // queue | immediate
+  final String sendKeyMode; // enter | ctrl_enter
+  final bool preventSleep;
+  final bool notifyTaskComplete;
+  final bool notifyPermissionPrompt;
+  final bool notifySound;
+  final String executionMode; // local | cloud
 
   ClientSettings copyWith({
     String? languageServerPath,
@@ -158,6 +174,14 @@ class ClientSettings {
     bool? autoStartServer,
     String? activeAccountId,
     List<AccountProfile>? accounts,
+    String? interfaceLayout,
+    String? queuedMessageDelivery,
+    String? sendKeyMode,
+    bool? preventSleep,
+    bool? notifyTaskComplete,
+    bool? notifyPermissionPrompt,
+    bool? notifySound,
+    String? executionMode,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
@@ -177,6 +201,16 @@ class ClientSettings {
       autoStartServer: autoStartServer ?? this.autoStartServer,
       activeAccountId: activeAccountId ?? this.activeAccountId,
       accounts: accounts ?? this.accounts,
+      interfaceLayout: interfaceLayout ?? this.interfaceLayout,
+      queuedMessageDelivery:
+          queuedMessageDelivery ?? this.queuedMessageDelivery,
+      sendKeyMode: sendKeyMode ?? this.sendKeyMode,
+      preventSleep: preventSleep ?? this.preventSleep,
+      notifyTaskComplete: notifyTaskComplete ?? this.notifyTaskComplete,
+      notifyPermissionPrompt:
+          notifyPermissionPrompt ?? this.notifyPermissionPrompt,
+      notifySound: notifySound ?? this.notifySound,
+      executionMode: executionMode ?? this.executionMode,
     );
   }
 
@@ -199,6 +233,15 @@ class ClientSettings {
             .whereType<Map<String, dynamic>>()
             .map(AccountProfile.fromJson)
             .toList(),
+        interfaceLayout: json['interfaceLayout'] as String? ?? 'engineering',
+        queuedMessageDelivery:
+            json['queuedMessageDelivery'] as String? ?? 'queue',
+        sendKeyMode: json['sendKeyMode'] as String? ?? 'enter',
+        preventSleep: json['preventSleep'] as bool? ?? false,
+        notifyTaskComplete: json['notifyTaskComplete'] as bool? ?? true,
+        notifyPermissionPrompt: json['notifyPermissionPrompt'] as bool? ?? true,
+        notifySound: json['notifySound'] as bool? ?? false,
+        executionMode: json['executionMode'] as String? ?? 'local',
       );
 
   Map<String, dynamic> toJson() => {
@@ -215,7 +258,135 @@ class ClientSettings {
         'autoStartServer': autoStartServer,
         'activeAccountId': activeAccountId,
         'accounts': [for (final a in accounts) a.toJson()],
+        'interfaceLayout': interfaceLayout,
+        'queuedMessageDelivery': queuedMessageDelivery,
+        'sendKeyMode': sendKeyMode,
+        'preventSleep': preventSleep,
+        'notifyTaskComplete': notifyTaskComplete,
+        'notifyPermissionPrompt': notifyPermissionPrompt,
+        'notifySound': notifySound,
+        'executionMode': executionMode,
       };
+}
+
+/// Persisted `userSettings` section inside `~/.gemini/config/config.json`,
+/// read directly by `language_server` (Antigravity 2.0 standalone).
+class GeminiUserSettings {
+  const GeminiUserSettings({
+    this.remoteControlEnabled = false,
+    this.remoteControlHostname = '',
+    this.enableSoundsForSpecialEvents = false,
+    this.enableTerminalSandbox = false,
+    this.nonWorkspaceFileAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
+    this.autoExecutionPolicy = 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+    this.useAiCredits = false,
+  });
+
+  final bool remoteControlEnabled;
+  final String remoteControlHostname;
+  final bool enableSoundsForSpecialEvents;
+  final bool enableTerminalSandbox;
+  final String nonWorkspaceFileAccessPolicy;
+  final String autoExecutionPolicy;
+  final bool useAiCredits;
+
+  GeminiUserSettings copyWith({
+    bool? remoteControlEnabled,
+    String? remoteControlHostname,
+    bool? enableSoundsForSpecialEvents,
+    bool? enableTerminalSandbox,
+    String? nonWorkspaceFileAccessPolicy,
+    String? autoExecutionPolicy,
+    bool? useAiCredits,
+  }) =>
+      GeminiUserSettings(
+        remoteControlEnabled: remoteControlEnabled ?? this.remoteControlEnabled,
+        remoteControlHostname:
+            remoteControlHostname ?? this.remoteControlHostname,
+        enableSoundsForSpecialEvents:
+            enableSoundsForSpecialEvents ?? this.enableSoundsForSpecialEvents,
+        enableTerminalSandbox:
+            enableTerminalSandbox ?? this.enableTerminalSandbox,
+        nonWorkspaceFileAccessPolicy:
+            nonWorkspaceFileAccessPolicy ?? this.nonWorkspaceFileAccessPolicy,
+        autoExecutionPolicy: autoExecutionPolicy ?? this.autoExecutionPolicy,
+        useAiCredits: useAiCredits ?? this.useAiCredits,
+      );
+
+  factory GeminiUserSettings.fromJson(Map<String, dynamic> json) =>
+      GeminiUserSettings(
+        remoteControlEnabled: json['remoteControlEnabled'] as bool? ?? false,
+        remoteControlHostname: json['remoteControlHostname'] as String? ?? '',
+        enableSoundsForSpecialEvents:
+            json['enableSoundsForSpecialEvents'] as bool? ?? false,
+        enableTerminalSandbox: json['enableTerminalSandbox'] as bool? ?? false,
+        nonWorkspaceFileAccessPolicy:
+            json['nonWorkspaceFileAccessPolicy'] as String? ??
+                'AGENT_SETTING_POLICY_ASK',
+        autoExecutionPolicy: json['autoExecutionPolicy'] as String? ??
+            'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+        useAiCredits: json['useAiCredits'] as bool? ?? false,
+      );
+
+  Map<String, dynamic> toJsonPatch() => {
+        'remoteControlEnabled': remoteControlEnabled,
+        if (remoteControlHostname.isNotEmpty)
+          'remoteControlHostname': remoteControlHostname,
+        'enableSoundsForSpecialEvents': enableSoundsForSpecialEvents,
+        'enableTerminalSandbox': enableTerminalSandbox,
+        'nonWorkspaceFileAccessPolicy': nonWorkspaceFileAccessPolicy,
+        'autoExecutionPolicy': autoExecutionPolicy,
+        'useAiCredits': useAiCredits,
+      };
+}
+
+class RemoteControlInfo {
+  const RemoteControlInfo({
+    this.enabled = false,
+    this.instanceId = '',
+    this.companionOrigin = '',
+  });
+
+  final bool enabled;
+  final String instanceId;
+  final String companionOrigin;
+
+  String get companionLink {
+    if (companionOrigin.isEmpty) return '';
+    if (instanceId.isEmpty) return companionOrigin;
+    final base = companionOrigin.endsWith('/')
+        ? companionOrigin.substring(0, companionOrigin.length - 1)
+        : companionOrigin;
+    return '$base/?instance=$instanceId';
+  }
+
+  factory RemoteControlInfo.fromJson(Map<String, dynamic> json) =>
+      RemoteControlInfo(
+        enabled: json['enabled'] as bool? ?? false,
+        instanceId: json['instanceId'] as String? ?? '',
+        companionOrigin: json['companionOrigin'] as String? ?? '',
+      );
+}
+
+class CloudEnvironmentInfo {
+  const CloudEnvironmentInfo({
+    required this.capsuleId,
+    this.isDefault = false,
+    this.connectionState = '',
+  });
+
+  final String capsuleId;
+  final bool isDefault;
+  final String connectionState;
+
+  factory CloudEnvironmentInfo.fromJson(Map<String, dynamic> json) {
+    final cap = json['capsule'] as Map<String, dynamic>?;
+    return CloudEnvironmentInfo(
+      capsuleId: cap?['capsuleId']?.toString() ?? '',
+      isDefault: json['isDefault'] as bool? ?? false,
+      connectionState: json['connectionState']?.toString() ?? '',
+    );
+  }
 }
 
 class AuthStatus {

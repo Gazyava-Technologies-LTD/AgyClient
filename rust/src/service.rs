@@ -8,8 +8,8 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::config::{
-    discover_language_server_binary, load_settings, profile_gemini_dir, save_settings,
-    ClientSettings,
+    apply_prevent_sleep, discover_language_server_binary, load_settings, profile_gemini_dir,
+    save_settings, ClientSettings,
 };
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
@@ -124,6 +124,7 @@ impl AgyService {
             *guard = dir.clone();
         }
         let loaded = load_settings(dir.as_deref());
+        apply_prevent_sleep(loaded.prevent_sleep);
         if let Ok(mut guard) = self.settings.lock() {
             *guard = loaded.clone();
         }
@@ -140,6 +141,7 @@ impl AgyService {
     pub fn save_settings(&self, next: ClientSettings) -> CoreResult<ClientSettings> {
         let dir = self.data_dir.lock().ok().and_then(|g| g.clone());
         save_settings(dir.as_deref(), &next)?;
+        apply_prevent_sleep(next.prevent_sleep);
         if let Ok(mut guard) = self.settings.lock() {
             *guard = next.clone();
         }
@@ -576,6 +578,7 @@ impl AgyService {
     }
 
     pub fn shutdown(&self) {
+        apply_prevent_sleep(false);
         let _ = self.stop_server();
     }
 }

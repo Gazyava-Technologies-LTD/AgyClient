@@ -124,7 +124,20 @@ class _AgyAppShellState extends State<AgyAppShell> {
                           ),
                         ),
                       )
-                    : const SizedBox.shrink(),
+                    : ctrl.inAppNotice != null
+                        ? Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+                            child: ExpressiveNotice(
+                              color: scheme.primary,
+                              icon: Icons.notifications_active_outlined,
+                              text: ctrl.inAppNotice!,
+                              action: TextButton(
+                                onPressed: ctrl.clearInAppNotice,
+                                child: const Text('Dismiss'),
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
               ),
               Expanded(
                 child: Padding(
@@ -193,6 +206,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
                                   inspectorOpen: _inspectorOpen,
                                   inspectorTab: _inspectorTab,
                                   onOpenInspectorTab: _openInspectorTab,
+                                  onOpenPlugins: () => setState(() {
+                                    _section = _ShellSection.tools;
+                                    _extensionsTab = 1;
+                                  }),
                                 ),
                               _ShellSection.tools => ExtensionsPage(
                                   key: const ValueKey(_ShellSection.tools),

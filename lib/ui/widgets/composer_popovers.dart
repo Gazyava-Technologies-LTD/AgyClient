@@ -239,10 +239,14 @@ class EnvironmentPickerButton extends StatefulWidget {
     super.key,
     required this.isCloud,
     required this.onSelected,
+    this.cloudAvailable = false,
+    this.cloudUnavailableReason,
   });
 
   final bool isCloud;
   final ValueChanged<String> onSelected;
+  final bool cloudAvailable;
+  final String? cloudUnavailableReason;
 
   @override
   State<EnvironmentPickerButton> createState() => _EnvironmentPickerButtonState();
@@ -365,8 +369,13 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                       _envOption(
                         context,
                         icon: Icons.cloud_outlined,
-                        title: 'Cloud',
-                        subtitle: 'Run in a remote sandbox environment.',
+                        title: widget.cloudAvailable
+                            ? 'Cloud'
+                            : 'Cloud (Unavailable)',
+                        subtitle: widget.cloudAvailable
+                            ? 'Run in a remote sandbox environment.'
+                            : (widget.cloudUnavailableReason ??
+                                'Requires Cloud Capsule backend (unavailable on standalone local server).'),
                         selected: widget.isCloud,
                         onTap: () {
                           _close();
