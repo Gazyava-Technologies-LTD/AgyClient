@@ -89,6 +89,124 @@ pub struct RunningServer {
     pub csrf_token: String,
     pub binary_path: PathBuf,
     pub client: ConnectClient,
+    #[cfg(target_os = "windows")]
+    _job_guard: Option<WinJobGuard>,
+}
+
+#[cfg(target_os = "windows")]
+struct WinJobGuard(*mut std::ffi::c_void);
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for WinJobGuard {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for WinJobGuard {}
+
+#[cfg(target_os = "windows")]
+impl Drop for WinJobGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+            }
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Attaches a spawned child process to a Win32 Job Object configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, guaranteeing that `language_server.exe`
+/// and all of its child processes (sidecars/node) are terminated by the OS if
+/// `agy_client.exe` exits or crashes.
+#[cfg(target_os = "windows")]
+fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    unsafe {
+        let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+        );
+        if ok == 0 {
+            CloseHandle(job);
+            return None;
+        }
+        let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+        if proc_handle.is_null() {
+            CloseHandle(job);
+            return None;
+        }
+        let assigned = AssignProcessToJobObject(job, proc_handle);
+        CloseHandle(proc_handle);
+        if assigned == 0 {
+            CloseHandle(job);
+            return None;
+        }
+        Some(WinJobGuard(job))
+    }
 }
 
 impl RunningServer {
@@ -188,6 +306,9 @@ where
     })?;
 
     let pid = child.id();
+
+    #[cfg(target_os = "windows")]
+    let job_guard = pid.and_then(attach_kill_on_close_job);
 
     // Desktop local mode: close stdin immediately so language_server does not block waiting for stdin metadata.
     drop(child.stdin.take());
@@ -298,6 +419,8 @@ where
         csrf_token,
         binary_path,
         client,
+        #[cfg(target_os = "windows")]
+        _job_guard: job_guard,
     })
 }
 
