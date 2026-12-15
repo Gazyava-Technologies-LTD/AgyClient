@@ -627,6 +627,7 @@ class ProjectItem {
     this.conversationIds = const [],
     this.workspaceUris = const [],
     this.archived = false,
+    this.isCloud = false,
     this.updatedAt,
   });
 
@@ -635,6 +636,7 @@ class ProjectItem {
   final List<String> conversationIds;
   final List<String> workspaceUris;
   final bool archived;
+  final bool isCloud;
   final DateTime? updatedAt;
 
   factory ProjectItem.fromJson(Map<String, dynamic> json) {
@@ -662,12 +664,20 @@ class ProjectItem {
             ? _shortFileName(ws.first)
             : (id == 'outside-of-project' ? 'General' : id));
 
+    final bt = json['backendType'];
+    final btStr = bt?.toString() ?? '';
+    final isCloud = bt == 2 ||
+        bt == 3 ||
+        btStr == 'BACKEND_TYPE_REMOTE_AICODE' ||
+        btStr == 'BACKEND_TYPE_REMOTE_ENTERPRISE';
+
     return ProjectItem(
       id: id,
       name: displayName,
       conversationIds: convs,
       workspaceUris: ws,
       archived: json['archived'] == true,
+      isCloud: isCloud,
       updatedAt: _parseTimestamp(json['updatedAt']),
     );
   }
@@ -868,6 +878,7 @@ class ConversationSummary {
     this.starred = false,
     this.archived = false,
     this.isCloud = false,
+    this.projectId = '',
   });
 
   final String cascadeId;
@@ -888,6 +899,7 @@ class ConversationSummary {
   final bool starred;
   final bool archived;
   final bool isCloud;
+  final String projectId;
 
   bool get isRunning =>
       status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
@@ -923,6 +935,7 @@ class ConversationSummary {
       isCloud: json['cloud'] == true ||
           json['isCloud'] == true ||
           json['remoteControlDetails'] != null,
+      projectId: json['projectId']?.toString() ?? '',
     );
   }
 
@@ -946,6 +959,10 @@ class ConversationSummary {
         ? annTitle
         : (summary.isNotEmpty ? summary : 'New Conversation');
     final wsName = workspaces.isNotEmpty ? _shortFileName(workspaces.first) : '';
+    final trajMeta = json['trajectoryMetadata'] as Map<String, dynamic>?;
+    final projId = trajMeta?['projectId']?.toString() ??
+        json['projectId']?.toString() ??
+        '';
     final isCloud = json['cloud'] == true ||
         json['cloudOptions'] != null ||
         json['remoteControlDetails'] != null ||
@@ -968,6 +985,7 @@ class ConversationSummary {
       starred: ann?['starred'] == true,
       archived: ann?['archived'] == true,
       isCloud: isCloud,
+      projectId: projId,
     );
   }
 }

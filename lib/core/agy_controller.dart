@@ -1128,7 +1128,8 @@ class AgyController extends ChangeNotifier {
   }
 
   void startNewConversationInProject(ProjectItem proj) {
-    if (proj.workspaceUris.isNotEmpty) {
+    setExecutionMode(proj.isCloud ? 'cloud' : 'local');
+    if (!proj.isCloud && proj.workspaceUris.isNotEmpty) {
       unawaited(openWorkspace(proj.workspaceUris.first));
     }
     startNewDraft(project: proj);
@@ -1229,7 +1230,8 @@ class AgyController extends ChangeNotifier {
           final parsedProjects = <ProjectItem>[];
           for (final raw in rawProjects.whereType<Map<String, dynamic>>()) {
             final proj = ProjectItem.fromJson(raw);
-            final isCloudProj = cloudIds.contains(proj.id) && !localIds.contains(proj.id);
+            final isCloudProj =
+                proj.isCloud || (cloudIds.contains(proj.id) && !localIds.contains(proj.id));
             if (isCloudProj) {
               for (final cid in proj.conversationIds) {
                 if (cid.isEmpty) continue;
@@ -1241,8 +1243,9 @@ class AgyController extends ChangeNotifier {
                     title: 'Cloud Conversation',
                     lastModifiedTime: proj.updatedAt,
                     isCloud: true,
+                    projectId: proj.id,
                   );
-                } else if (!ex.isCloud) {
+                } else if (!ex.isCloud || ex.projectId.isEmpty) {
                   byId[cid] = ConversationSummary(
                     cascadeId: ex.cascadeId,
                     trajectoryId: ex.trajectoryId,
@@ -1262,6 +1265,7 @@ class AgyController extends ChangeNotifier {
                     starred: ex.starred,
                     archived: ex.archived,
                     isCloud: true,
+                    projectId: ex.projectId.isNotEmpty ? ex.projectId : proj.id,
                   );
                 }
               }
@@ -1280,8 +1284,11 @@ class AgyController extends ChangeNotifier {
             };
             for (final conv in byId.values) {
               final wn = conv.workspaceName.toLowerCase();
-              if (wn.isNotEmpty &&
-                  projKeys.contains(wn) &&
+              final matchesByProject =
+                  conv.projectId.isNotEmpty && conv.projectId == proj.id;
+              final matchesByWorkspace =
+                  !isCloudProj && wn.isNotEmpty && projKeys.contains(wn);
+              if ((matchesByProject || matchesByWorkspace) &&
                   !matchedIds.contains(conv.cascadeId)) {
                 matchedIds.add(conv.cascadeId);
               }
@@ -1298,6 +1305,7 @@ class AgyController extends ChangeNotifier {
               conversationIds: matchedIds,
               workspaceUris: proj.workspaceUris,
               archived: proj.archived,
+              isCloud: isCloudProj,
               updatedAt: matchedIds.isNotEmpty
                   ? (byId[matchedIds.first]?.lastModifiedTime ?? proj.updatedAt)
                   : proj.updatedAt,
@@ -1446,10 +1454,10 @@ class AgyController extends ChangeNotifier {
         'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
         if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
         if (!isCloud && ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
-        if (!isCloud &&
-            proj != null &&
+        if (proj != null &&
             proj.id.isNotEmpty &&
-            proj.id != 'outside-of-project')
+            proj.id != 'outside-of-project' &&
+            proj.isCloud == isCloud)
           'projectEnvConfig': {'projectId': proj.id},
         if (isCloud) ...{
           'backend': 'BACKEND_TYPE_REMOTE_AICODE',

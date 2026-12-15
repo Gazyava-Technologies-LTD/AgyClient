@@ -1136,9 +1136,13 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
                   ),
                   const SizedBox(width: 4),
                   Icon(
-                    widget.expanded ? Icons.folder_open_rounded : Icons.folder_outlined,
+                    widget.project.isCloud
+                        ? Icons.cloud_outlined
+                        : (widget.expanded
+                            ? Icons.folder_open_rounded
+                            : Icons.folder_outlined),
                     size: 15,
-                    color: widget.expanded
+                    color: widget.expanded || widget.project.isCloud
                         ? scheme.primary
                         : scheme.onSurfaceVariant,
                   ),
