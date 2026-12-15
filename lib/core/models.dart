@@ -1322,10 +1322,22 @@ class ChatStep {
 
     if (json['errorMessage'] is Map<String, dynamic> || json['error'] is Map<String, dynamic>) {
       final err = (json['errorMessage']?['error'] ?? json['error']) as Map<String, dynamic>?;
-      final msg = err?['userErrorMessage']?.toString() ??
-          err?['shortError']?.toString() ??
-          err?['fullError']?.toString() ??
-          'Error';
+      final userMsg = err?['userErrorMessage']?.toString() ?? '';
+      final shortErr = err?['shortError']?.toString() ?? '';
+      final fullErr = err?['fullError']?.toString() ?? '';
+      final details = err?['details']?.toString() ?? '';
+      final errId = err?['errorId']?.toString() ?? '';
+      final msg = userMsg.isNotEmpty
+          ? userMsg
+          : (shortErr.isNotEmpty
+              ? shortErr
+              : (fullErr.isNotEmpty ? fullErr : 'Error'));
+      final extraParts = <String>[
+        if (shortErr.isNotEmpty && shortErr != msg) shortErr,
+        if (fullErr.isNotEmpty && fullErr != msg && fullErr != shortErr) fullErr,
+        if (details.isNotEmpty && details != msg) details,
+        if (errId.isNotEmpty) 'Error ID: $errId',
+      ];
       return ChatStep(
         index: index,
         kind: ChatStepKind.error,
@@ -1333,6 +1345,7 @@ class ChatStep {
         status: status,
         title: 'Error',
         text: msg,
+        codeOrOutput: extraParts.join('\n'),
         startedAt: startedAt,
         completedAt: completedAt,
         raw: json,

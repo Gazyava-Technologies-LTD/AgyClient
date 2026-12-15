@@ -1350,9 +1350,11 @@ class AgyController extends ChangeNotifier {
           (proj != null && proj.workspaceUris.isNotEmpty
               ? proj.workspaceUris.first
               : null);
+      final selModel = selectedModelOption;
       final body = <String, dynamic>{
         'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
         'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_CASCADE',
+        if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
         if (!isCloud && ws != null && ws.isNotEmpty) 'workspaceUris': [ws],
         if (!isCloud &&
             proj != null &&
@@ -1371,6 +1373,11 @@ class AgyController extends ChangeNotifier {
       final resp = await rpc('StartCascade', body);
       final id = resp['cascadeId']?.toString();
       if (id != null && id.isNotEmpty) {
+        if (isCloud) {
+          unawaited(
+            rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((_) => const <String, dynamic>{}),
+          );
+        }
         await refreshConversations();
         await selectConversation(id);
       }
@@ -1393,17 +1400,25 @@ class AgyController extends ChangeNotifier {
     cascadeId ??= await createNewConversation();
     if (cascadeId == null) return;
 
+    final activeConv = _conversations
+        .where((c) => c.cascadeId == cascadeId)
+        .firstOrNull;
+    final isCloudConv =
+        activeConv?.isCloud == true || (_activeCascadeId == null && isCloudMode);
     final model = selectedModelOption;
     final plannerConfig = <String, dynamic>{
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      'supportsLatexRendering': true,
       'conversational': {
+        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
         'agenticMode': _plannerMode != 'fast',
       },
-      'toolConfig': {
-        'permissionConfig': {
-          'effectivePermissionPreset': effectivePermissionPreset,
+      if (!isCloudConv)
+        'toolConfig': {
+          'permissionConfig': {
+            'effectivePermissionPreset': effectivePermissionPreset,
+          },
         },
-      },
     };
     final deliveryStrategy = _settings.queuedMessageDelivery == 'immediate'
         ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'

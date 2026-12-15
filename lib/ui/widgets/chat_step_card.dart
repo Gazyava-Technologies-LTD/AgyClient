@@ -540,10 +540,43 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildErrorCard(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    return ExpressiveNotice(
-      color: scheme.error,
-      icon: Icons.error_outline_rounded,
-      text: step.text,
+    final hasDetails = step.codeOrOutput.trim().isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ExpressiveNotice(
+          color: scheme.error,
+          icon: Icons.error_outline_rounded,
+          text: step.text,
+          action: hasDetails
+              ? TextButton(
+                  onPressed: () =>
+                      setState(() => _detailsExpanded = !_detailsExpanded),
+                  child: Text(_detailsExpanded ? 'Hide details' : 'Details'),
+                )
+              : null,
+        ),
+        if (hasDetails && _detailsExpanded)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Material(
+              color: scheme.surfaceContainerLow,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: SelectableText(
+                  step.codeOrOutput,
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: widget.codeFontSize - 0.5,
+                    height: 1.45,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
