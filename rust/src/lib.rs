@@ -1,5 +1,6 @@
 #![allow(clippy::missing_safety_doc)]
 
+pub mod clipboard;
 pub mod config;
 pub mod connect;
 pub mod error;
@@ -251,6 +252,11 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
         Ok(s) => ok_json(s.poll_events()),
         Err(e) => err_json(e),
     }
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_read_clipboard_media() -> *mut c_char {
+    ok_json(crate::clipboard::read_clipboard_media())
 }
 
 #[no_mangle]

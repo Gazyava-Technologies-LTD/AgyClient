@@ -59,13 +59,44 @@ class _ChatPageState extends State<ChatPage> {
 
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+
+    // Native Ctrl+V / Cmd+V paste for screenshots (CF_DIB / PNG) & Explorer files (CF_HDROP).
+    if (isCtrlOrMeta && event.logicalKey == LogicalKeyboardKey.keyV) {
+      final clip = widget.controller.readClipboardMediaSync();
+      final kind = clip['kind']?.toString() ?? 'none';
+      if (kind == 'image') {
+        final b64 = clip['base64Data']?.toString() ?? '';
+        final mime = clip['mimeType']?.toString() ?? 'image/png';
+        if (b64.isNotEmpty) {
+          final ts = DateTime.now().millisecondsSinceEpoch;
+          setState(() {
+            _attachments.add(PendingAttachment(
+              name: 'pasted_image_$ts.png',
+              mimeType: mime,
+              base64Data: b64,
+            ));
+          });
+          return KeyEventResult.handled;
+        }
+      } else if (kind == 'files') {
+        final rawPaths = clip['paths'] as List<dynamic>? ?? const [];
+        final paths = rawPaths.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+        if (paths.isNotEmpty) {
+          _attachFilePaths(paths);
+          return KeyEventResult.handled;
+        }
+      }
+      return KeyEventResult.ignored;
+    }
+
     if (event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter) {
       final sendWithCtrl =
           widget.controller.settings.sendKeyMode == 'ctrl_enter';
       final isShift = HardwareKeyboard.instance.isShiftPressed;
-      final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
-          HardwareKeyboard.instance.isMetaPressed;
       final shouldSend = sendWithCtrl ? isCtrlOrMeta : !isShift;
       if (shouldSend) {
         if (widget.controller.serverStatus.isRunning) {
@@ -75,6 +106,27 @@ class _ChatPageState extends State<ChatPage> {
       }
     }
     return KeyEventResult.ignored;
+  }
+
+  Future<void> _attachFilePaths(List<String> paths) async {
+    final added = <PendingAttachment>[];
+    for (final path in paths) {
+      try {
+        final f = File(path);
+        if (!await f.exists()) continue;
+        final bytes = await f.readAsBytes();
+        if (bytes.length > 15 * 1024 * 1024) continue;
+        added.add(PendingAttachment(
+          name: p.basename(path),
+          mimeType: _guessMime(path),
+          base64Data: base64Encode(bytes),
+          filePath: path,
+        ));
+      } catch (_) {}
+    }
+    if (added.isNotEmpty && mounted) {
+      setState(() => _attachments.addAll(added));
+    }
   }
 
   void _onInputChanged() {

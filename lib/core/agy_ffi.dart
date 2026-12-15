@@ -32,6 +32,7 @@ abstract class AgyCoreBackend {
   void startStream(String streamId, String service, String method, Map<String, dynamic> body);
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
+  Map<String, dynamic> readClipboardMedia();
   void shutdown();
 }
 
@@ -72,6 +73,8 @@ class AgyCoreFfi implements AgyCoreBackend {
     _streamStart = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_stream_start');
     _streamStop = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_stream_stop');
     _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
+    _readClipboardMedia =
+        _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_read_clipboard_media');
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
   }
 
@@ -89,6 +92,7 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _Str4Dart _streamStart;
   late final _Str1Dart _streamStop;
   late final _NoArgDart _pollEvents;
+  late final _NoArgDart _readClipboardMedia;
   late final _NoArgDart _shutdown;
 
   @override
@@ -267,6 +271,16 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
+  Map<String, dynamic> readClipboardMedia() {
+    try {
+      final data = _consume(_readClipboardMedia());
+      return data is Map<String, dynamic> ? data : const {'kind': 'none'};
+    } catch (_) {
+      return const {'kind': 'none'};
+    }
+  }
+
+  @override
   void shutdown() {
     _consume(_shutdown());
   }
@@ -372,6 +386,9 @@ class MockAgyCoreBackend implements AgyCoreBackend {
     _queue.clear();
     return copy;
   }
+
+  @override
+  Map<String, dynamic> readClipboardMedia() => const {'kind': 'none'};
 
   @override
   void shutdown() {}

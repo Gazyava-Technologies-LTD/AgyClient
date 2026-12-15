@@ -54,6 +54,7 @@ class AgyController extends ChangeNotifier {
   // Conversations, projects & active trajectory
   List<ProjectItem> _projects = const [];
   List<ConversationSummary> _conversations = const [];
+  final Map<String, ConversationSummary> _streamedSummaries = {};
   final Map<String, ConversationSummary> _sessionCloudConversations = {};
   String? _activeCascadeId;
   final Map<int, ChatStep> _activeSteps = {};
@@ -261,6 +262,8 @@ class AgyController extends ChangeNotifier {
     }
     return _models.firstWhere((m) => !m.disabled, orElse: () => _models.first);
   }
+
+  Map<String, dynamic> readClipboardMediaSync() => _backend.readClipboardMedia();
 
   void clearError() {
     _lastError = null;
@@ -627,7 +630,19 @@ class AgyController extends ChangeNotifier {
         refreshServerSettings(),
       ]);
 
-      // Start live subscriptions for MCP and plugins.
+      // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
+      _backend.startStream(
+        'summaries_local',
+        kLanguageServerService,
+        'JetboxSubscribeToSummaries',
+        const {},
+      );
+      _backend.startStream(
+        'summaries_cloud',
+        kLanguageServerService,
+        'JetboxSubscribeToSummaries',
+        const {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
+      );
       _backend.startStream('mcp_states', kLanguageServerService, 'SubscribeToMcpServerStates', {});
       _backend.startStream('plugins', kLanguageServerService, 'SubscribeToPlugins', {});
 
@@ -792,6 +807,8 @@ class AgyController extends ChangeNotifier {
     }
 
     _backend.stopStream('agent_state');
+    _backend.stopStream('summaries_local');
+    _backend.stopStream('summaries_cloud');
     _backend.stopStream('mcp_states');
     _backend.stopStream('plugins');
     _backend.stopStream('vcs_state');
@@ -805,6 +822,7 @@ class AgyController extends ChangeNotifier {
     _quotaRaw = const {};
     _projects = const [];
     _conversations = const [];
+    _streamedSummaries.clear();
     _sessionCloudConversations.clear();
     _activeCascadeId = null;
     _activeSteps.clear();
@@ -1151,11 +1169,39 @@ class AgyController extends ChangeNotifier {
         {'excludeSubtrajectories': true},
       );
       final summaries = resp['trajectorySummaries'];
-      final byId = <String, ConversationSummary>{};
+      final byId = <String, ConversationSummary>{
+        ..._streamedSummaries,
+      };
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
-            byId[id] = ConversationSummary.fromMapEntry(id, val);
+            final parsed = ConversationSummary.fromMapEntry(id, val);
+            final prev = byId[id];
+            byId[id] = prev != null && prev.isCloud && !parsed.isCloud
+                ? ConversationSummary(
+                    cascadeId: parsed.cascadeId,
+                    trajectoryId: parsed.trajectoryId,
+                    title: parsed.title,
+                    snippet: parsed.snippet,
+                    workspaceName: parsed.workspaceName,
+                    stepCount: parsed.stepCount,
+                    status: parsed.status,
+                    lastModifiedTime: parsed.lastModifiedTime,
+                    createdTime: parsed.createdTime,
+                    workspaceUris: parsed.workspaceUris,
+                    notFullyIdle: parsed.notFullyIdle,
+                    waitingStepCount: parsed.waitingStepCount,
+                    backgroundTaskCount: parsed.backgroundTaskCount,
+                    hasRunningSubagents: parsed.hasRunningSubagents,
+                    pinned: parsed.pinned,
+                    starred: parsed.starred,
+                    archived: parsed.archived,
+                    isCloud: true,
+                    projectId: parsed.projectId.isNotEmpty
+                        ? parsed.projectId
+                        : prev.projectId,
+                  )
+                : parsed;
           }
         });
       }
@@ -1656,6 +1702,7 @@ class AgyController extends ChangeNotifier {
     if (!_serverStatus.isRunning) return;
     try {
       await rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
+      _streamedSummaries.remove(cascadeId);
       _sessionCloudConversations.remove(cascadeId);
       if (_activeCascadeId == cascadeId) {
         _backend.stopStream('agent_state');
@@ -2259,6 +2306,58 @@ class AgyController extends ChangeNotifier {
       return;
     }
 
+    if (streamId == 'summaries_local' || streamId == 'summaries_cloud') {
+      final isCloudStream = streamId == 'summaries_cloud';
+      final updates = payload['updates'];
+      final deletes = payload['deletes'] as List<dynamic>? ?? const [];
+      var changed = false;
+
+      if (updates is Map<String, dynamic>) {
+        updates.forEach((id, val) {
+          if (val is Map<String, dynamic>) {
+            final parsed = ConversationSummary.fromMapEntry(id, val);
+            _streamedSummaries[id] = isCloudStream && !parsed.isCloud
+                ? ConversationSummary(
+                    cascadeId: parsed.cascadeId,
+                    trajectoryId: parsed.trajectoryId,
+                    title: parsed.title,
+                    snippet: parsed.snippet,
+                    workspaceName: parsed.workspaceName,
+                    stepCount: parsed.stepCount,
+                    status: parsed.status,
+                    lastModifiedTime: parsed.lastModifiedTime,
+                    createdTime: parsed.createdTime,
+                    workspaceUris: parsed.workspaceUris,
+                    notFullyIdle: parsed.notFullyIdle,
+                    waitingStepCount: parsed.waitingStepCount,
+                    backgroundTaskCount: parsed.backgroundTaskCount,
+                    hasRunningSubagents: parsed.hasRunningSubagents,
+                    pinned: parsed.pinned,
+                    starred: parsed.starred,
+                    archived: parsed.archived,
+                    isCloud: true,
+                    projectId: parsed.projectId,
+                  )
+                : parsed;
+            changed = true;
+          }
+        });
+      }
+
+      for (final d in deletes) {
+        final id = d.toString();
+        if (_streamedSummaries.remove(id) != null) {
+          changed = true;
+        }
+        _sessionCloudConversations.remove(id);
+      }
+
+      if (changed) {
+        _mergeStreamedSummariesIntoState();
+      }
+      return;
+    }
+
     if (streamId == 'vcs_state') {
       _vcsState = VcsState.fromJson(payload);
       return;
@@ -2311,6 +2410,82 @@ class AgyController extends ChangeNotifier {
       }
       _terminals[tid] = next;
     }
+  }
+
+  void _mergeStreamedSummariesIntoState() {
+    final byId = <String, ConversationSummary>{
+      for (final c in _conversations) c.cascadeId: c,
+    };
+    for (final entry in _streamedSummaries.entries) {
+      final prev = byId[entry.key];
+      final next = entry.value;
+      if (prev != null && prev.workspaceName.isNotEmpty && next.workspaceName.isEmpty) {
+        byId[entry.key] = ConversationSummary(
+          cascadeId: next.cascadeId,
+          trajectoryId: next.trajectoryId,
+          title: next.title != 'New Conversation' ? next.title : prev.title,
+          snippet: next.snippet.isNotEmpty ? next.snippet : prev.snippet,
+          workspaceName: prev.workspaceName,
+          stepCount: next.stepCount,
+          status: next.status,
+          lastModifiedTime: next.lastModifiedTime ?? prev.lastModifiedTime,
+          createdTime: next.createdTime ?? prev.createdTime,
+          workspaceUris: next.workspaceUris.isNotEmpty
+              ? next.workspaceUris
+              : prev.workspaceUris,
+          notFullyIdle: next.notFullyIdle,
+          waitingStepCount: next.waitingStepCount,
+          backgroundTaskCount: next.backgroundTaskCount,
+          hasRunningSubagents: next.hasRunningSubagents,
+          pinned: next.pinned,
+          starred: next.starred,
+          archived: next.archived,
+          isCloud: next.isCloud || prev.isCloud,
+          projectId: next.projectId.isNotEmpty ? next.projectId : prev.projectId,
+        );
+      } else {
+        byId[entry.key] = next;
+      }
+    }
+
+    // Re-link newly arrived cloud/local conversations into existing projects by projectId.
+    if (_projects.isNotEmpty) {
+      final updatedProjects = <ProjectItem>[];
+      for (final proj in _projects) {
+        final matched = List<String>.from(proj.conversationIds);
+        for (final conv in byId.values) {
+          if (conv.projectId.isNotEmpty &&
+              conv.projectId == proj.id &&
+              !matched.contains(conv.cascadeId)) {
+            matched.add(conv.cascadeId);
+          }
+        }
+        matched.sort((a, b) {
+          final ta = byId[a]?.lastModifiedTime ?? DateTime(1970);
+          final tb = byId[b]?.lastModifiedTime ?? DateTime(1970);
+          return tb.compareTo(ta);
+        });
+        updatedProjects.add(ProjectItem(
+          id: proj.id,
+          name: proj.name,
+          conversationIds: matched,
+          workspaceUris: proj.workspaceUris,
+          archived: proj.archived,
+          isCloud: proj.isCloud,
+          updatedAt: matched.isNotEmpty
+              ? (byId[matched.first]?.lastModifiedTime ?? proj.updatedAt)
+              : proj.updatedAt,
+        ));
+      }
+      _projects = updatedProjects;
+    }
+
+    _conversations = byId.values.toList()
+      ..sort((a, b) {
+        final ta = a.lastModifiedTime ?? a.createdTime ?? DateTime(1970);
+        final tb = b.lastModifiedTime ?? b.createdTime ?? DateTime(1970);
+        return tb.compareTo(ta);
+      });
   }
 
   void _clearPendingRpcs(String reason) {
