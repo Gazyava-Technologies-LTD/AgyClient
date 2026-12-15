@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod config;
 pub mod connect;
 pub mod error;
+pub mod opcodes;
 pub mod patcher;
 pub mod server;
 pub mod service;
