@@ -1,0 +1,435 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// Native interactive ANSI PTY terminal surface (zero WebView):
+/// - Full SGR ANSI color & style parser (16-color, bright, 256-color, 24-bit RGB,
+///   bold, dim, italic, underline, inverse, reset).
+/// - VT100 carriage-return (`\r`) line overwrite & clear-screen (`\x1b[2J`) handling.
+/// - Direct keyboard forwarding: printable text, Enter, Backspace, Tab completion,
+///   Arrow keys (`\x1b[A/B/C/D`), Home/End/Esc, `Ctrl+C` (`\x03`), `Ctrl+D` (`\x04`),
+///   `Ctrl+L` (`\x0c`), `Ctrl+Z` (`\x1a`), and `Ctrl+V` clipboard paste.
+class AnsiTerminalView extends StatefulWidget {
+  const AnsiTerminalView({
+    super.key,
+    required this.output,
+    required this.onSendInput,
+    this.fontSize = 12.0,
+    this.scrollController,
+  });
+
+  final String output;
+  final ValueChanged<String> onSendInput;
+  final double fontSize;
+  final ScrollController? scrollController;
+
+  @override
+  State<AnsiTerminalView> createState() => _AnsiTerminalViewState();
+}
+
+class _AnsiTerminalViewState extends State<AnsiTerminalView> {
+  final FocusNode _focusNode = FocusNode();
+  late final ScrollController _scrollCtrl;
+  bool _ownsScrollCtrl = false;
+  bool _focused = false;
+  int _lastOutputLen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.scrollController != null) {
+      _scrollCtrl = widget.scrollController!;
+    } else {
+      _scrollCtrl = ScrollController();
+      _ownsScrollCtrl = true;
+    }
+    _focusNode.addListener(() {
+      if (mounted && _focused != _focusNode.hasFocus) {
+        setState(() => _focused = _focusNode.hasFocus);
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant AnsiTerminalView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.output.length != _lastOutputLen) {
+      _lastOutputLen = widget.output.length;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollCtrl.hasClients) {
+          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    if (_ownsScrollCtrl) {
+      _scrollCtrl.dispose();
+    }
+    super.dispose();
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final key = event.logicalKey;
+
+    if (ctrl) {
+      if (key == LogicalKeyboardKey.keyC) {
+        widget.onSendInput('\x03');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyD) {
+        widget.onSendInput('\x04');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyL) {
+        widget.onSendInput('\x0c');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyZ) {
+        widget.onSendInput('\x1a');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyV) {
+        Clipboard.getData(Clipboard.kTextPlain).then((data) {
+          final txt = data?.text;
+          if (txt != null && txt.isNotEmpty) {
+            widget.onSendInput(txt.replaceAll('\n', '\r'));
+          }
+        });
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      widget.onSendInput('\r');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.backspace) {
+      widget.onSendInput('\x7f');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.tab) {
+      widget.onSendInput('\t');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      widget.onSendInput('\x1b');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      widget.onSendInput('\x1b[A');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      widget.onSendInput('\x1b[B');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      widget.onSendInput('\x1b[C');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      widget.onSendInput('\x1b[D');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.home) {
+      widget.onSendInput('\x1b[H');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.end) {
+      widget.onSendInput('\x1b[F');
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.delete) {
+      widget.onSendInput('\x1b[3~');
+      return KeyEventResult.handled;
+    }
+
+    final ch = event.character;
+    if (ch != null && ch.isNotEmpty && ch.codeUnitAt(0) >= 0x20) {
+      widget.onSendInput(ch);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final defaultFg = isDark ? const Color(0xFFE2E8F0) : scheme.onSurface;
+    final baseStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize,
+      height: 1.4,
+      color: defaultFg,
+    );
+
+    final spans = parseAnsiToTextSpans(
+      widget.output,
+      baseStyle: baseStyle,
+      isDark: isDark,
+    );
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _focusNode.requestFocus(),
+      child: Focus(
+        focusNode: _focusNode,
+        onKeyEvent: _handleKeyEvent,
+        child: Container(
+          decoration: BoxDecoration(
+            color: isDark ? const Color(0xFF0E1116) : scheme.surfaceContainerLowest,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _focused
+                  ? scheme.primary.withValues(alpha: 0.65)
+                  : scheme.outlineVariant.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: SingleChildScrollView(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.all(12),
+                  child: SelectionArea(
+                    child: Text.rich(
+                      TextSpan(
+                        style: baseStyle,
+                        children: spans.isEmpty
+                            ? [
+                                TextSpan(
+                                  text: 'Click here and type directly (Ctrl+C, Tab, ↑/↓)…',
+                                  style: baseStyle.copyWith(
+                                    color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                                  ),
+                                ),
+                              ]
+                            : spans,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (_focused)
+                Positioned(
+                  right: 8,
+                  top: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'TTY ACTIVE',
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+const List<Color> _kAnsiStandardDark = [
+  Color(0xFF1E293B), // 0 black
+  Color(0xFFF87171), // 1 red
+  Color(0xFF4ADE80), // 2 green
+  Color(0xFFFACC15), // 3 yellow
+  Color(0xFF60A5FA), // 4 blue
+  Color(0xFFC084FC), // 5 magenta
+  Color(0xFF22D3EE), // 6 cyan
+  Color(0xFFE2E8F0), // 7 white
+];
+
+const List<Color> _kAnsiBrightDark = [
+  Color(0xFF64748B), // 8 bright black
+  Color(0xFFFCA5A5), // 9 bright red
+  Color(0xFF86EFAC), // 10 bright green
+  Color(0xFFFDE047), // 11 bright yellow
+  Color(0xFF93C5FD), // 12 bright blue
+  Color(0xFFD8B4FE), // 13 bright magenta
+  Color(0xFF67E8F9), // 14 bright cyan
+  Color(0xFFFFFFFF), // 15 bright white
+];
+
+Color _ansi256Color(int n) {
+  if (n < 8) return _kAnsiStandardDark[n];
+  if (n < 16) return _kAnsiBrightDark[n - 8];
+  if (n < 232) {
+    final idx = n - 16;
+    final r = (idx ~/ 36) * 51;
+    final g = ((idx % 36) ~/ 6) * 51;
+    final b = (idx % 6) * 51;
+    return Color.fromARGB(255, r, g, b);
+  }
+  final gray = 8 + (n - 232) * 10;
+  return Color.fromARGB(255, gray, gray, gray);
+}
+
+final RegExp _kAnsiSeqRe = RegExp(
+  r'\x1B\[([0-?]*[ -/]*)([@-~])|\x1B\][^\x07]*(?:\x07|\x1B\\)',
+);
+
+/// Parses ANSI SGR escape sequences and basic VT100 control sequences into
+/// styled Flutter [TextSpan]s.
+List<TextSpan> parseAnsiToTextSpans(
+  String raw, {
+  required TextStyle baseStyle,
+  required bool isDark,
+}) {
+  if (raw.isEmpty) return const [];
+
+  // Handle clear screen (`\x1b[2J`) by keeping output after the last clear.
+  var text = raw;
+  final lastClear = text.lastIndexOf('\x1B[2J');
+  if (lastClear >= 0) {
+    text = text.substring(lastClear + 4);
+  }
+  // Normalize CRLF -> LF, and handle lone CR (`\r`) overwriting current line.
+  text = text.replaceAll('\r\n', '\n');
+  if (text.contains('\r')) {
+    final lines = text.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].contains('\r')) {
+        final parts = lines[i].split('\r');
+        lines[i] = parts.last;
+      }
+    }
+    text = lines.join('\n');
+  }
+
+  Color? fg;
+  Color? bg;
+  var bold = false;
+  var dim = false;
+  var italic = false;
+  var underline = false;
+  var inverse = false;
+
+  TextStyle currentStyle() {
+    var effFg = fg ?? baseStyle.color;
+    var effBg = bg;
+    if (inverse) {
+      final tmp = effFg;
+      effFg = effBg ?? (isDark ? const Color(0xFF0E1116) : Colors.white);
+      effBg = tmp;
+    }
+    if (dim && effFg != null) {
+      effFg = effFg.withValues(alpha: 0.6);
+    }
+    return baseStyle.copyWith(
+      color: effFg,
+      backgroundColor: effBg,
+      fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+      fontStyle: italic ? FontStyle.italic : FontStyle.normal,
+      decoration: underline ? TextDecoration.underline : TextDecoration.none,
+    );
+  }
+
+  final spans = <TextSpan>[];
+  var cursor = 0;
+  for (final m in _kAnsiSeqRe.allMatches(text)) {
+    if (m.start > cursor) {
+      spans.add(TextSpan(
+        text: text.substring(cursor, m.start),
+        style: currentStyle(),
+      ));
+    }
+    cursor = m.end;
+    final cmd = m.group(2);
+    if (cmd != 'm') continue; // Skip non-SGR CSI/OSC sequences cleanly.
+    final paramsRaw = m.group(1) ?? '';
+    final codes = paramsRaw.isEmpty
+        ? const [0]
+        : paramsRaw.split(';').map((s) => int.tryParse(s) ?? 0).toList();
+    for (var i = 0; i < codes.length; i++) {
+      final c = codes[i];
+      if (c == 0) {
+        fg = null;
+        bg = null;
+        bold = false;
+        dim = false;
+        italic = false;
+        underline = false;
+        inverse = false;
+      } else if (c == 1) {
+        bold = true;
+      } else if (c == 2) {
+        dim = true;
+      } else if (c == 3) {
+        italic = true;
+      } else if (c == 4) {
+        underline = true;
+      } else if (c == 7) {
+        inverse = true;
+      } else if (c == 22) {
+        bold = false;
+        dim = false;
+      } else if (c == 23) {
+        italic = false;
+      } else if (c == 24) {
+        underline = false;
+      } else if (c == 27) {
+        inverse = false;
+      } else if (c >= 30 && c <= 37) {
+        fg = _kAnsiStandardDark[c - 30];
+      } else if (c == 39) {
+        fg = null;
+      } else if (c >= 40 && c <= 47) {
+        bg = _kAnsiStandardDark[c - 40].withValues(alpha: 0.35);
+      } else if (c == 49) {
+        bg = null;
+      } else if (c >= 90 && c <= 97) {
+        fg = _kAnsiBrightDark[c - 90];
+      } else if (c >= 100 && c <= 107) {
+        bg = _kAnsiBrightDark[c - 100].withValues(alpha: 0.35);
+      } else if (c == 38 || c == 48) {
+        final isFg = c == 38;
+        if (i + 2 < codes.length && codes[i + 1] == 5) {
+          final col = _ansi256Color(codes[i + 2].clamp(0, 255));
+          if (isFg) {
+            fg = col;
+          } else {
+            bg = col.withValues(alpha: 0.35);
+          }
+          i += 2;
+        } else if (i + 4 < codes.length && codes[i + 1] == 2) {
+          final col = Color.fromARGB(
+            255,
+            codes[i + 2].clamp(0, 255),
+            codes[i + 3].clamp(0, 255),
+            codes[i + 4].clamp(0, 255),
+          );
+          if (isFg) {
+            fg = col;
+          } else {
+            bg = col.withValues(alpha: 0.35);
+          }
+          i += 4;
+        }
+      }
+    }
+  }
+  if (cursor < text.length) {
+    spans.add(TextSpan(text: text.substring(cursor), style: currentStyle()));
+  }
+  return spans;
+}

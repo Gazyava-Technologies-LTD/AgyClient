@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -8,8 +9,14 @@ import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../widgets/ansi_terminal_view.dart';
+import '../widgets/code_syntax.dart';
+import '../widgets/editor_tools.dart';
+import '../widgets/markdown_view.dart';
+import '../widgets/sidecar_panel.dart';
+import '../widgets/swarm_panel.dart';
 
-enum InspectorTab { files, diffs, git, terminal }
+enum InspectorTab { overview, swarm, files, diffs, git, terminal, sidecars }
 
 /// Floating borderless right-side inspector pane (Antigravity 2.0 style)
 /// combining Files/Editor, Diffs, Git/VCS, and built-in PTY Terminal.
@@ -20,40 +27,147 @@ class InspectorPanel extends StatefulWidget {
     required this.activeTab,
     required this.onTabChanged,
     required this.onClose,
+    this.focusDiffUri,
+    this.isExpandedWidth = false,
+    this.onToggleExpandWidth,
+    this.onOpenPlugins,
   });
 
   final AgyController controller;
   final InspectorTab activeTab;
   final ValueChanged<InspectorTab> onTabChanged;
   final VoidCallback onClose;
+  final String? focusDiffUri;
+  final bool isExpandedWidth;
+  final VoidCallback? onToggleExpandWidth;
+  final VoidCallback? onOpenPlugins;
 
   @override
   State<InspectorPanel> createState() => _InspectorPanelState();
 }
 
 class _InspectorPanelState extends State<InspectorPanel> {
-  final TextEditingController _editorCtrl = TextEditingController();
+  final CodeEditingController _editorCtrl = CodeEditingController();
+  final FocusNode _editorFocusNode = FocusNode();
   final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _findCtrl = TextEditingController();
+  final TextEditingController _replaceCtrl = TextEditingController();
   final TextEditingController _commitCtrl = TextEditingController();
   final TextEditingController _termInputCtrl = TextEditingController();
-  final ScrollController _termScrollCtrl = ScrollController();
+  final ScrollController _termScrollCtrl = SmoothScrollController();
+  final ScrollController _diffScrollCtrl = SmoothScrollController();
 
   String? _lastSyncedFileUri;
   String? _selectedDiffUri;
+  final List<String> _openFileTabs = [];
+  bool _previewMode = true;
+  bool _editMode = false;
+  bool _fileFindOpen = false;
+  bool _workspaceGrepMode = false;
+  bool _grepSearching = false;
+  List<WorkspaceGrepHit> _grepHits = const [];
+  String? _splitFileUri;
+  String _splitFileContent = '';
+  bool _splitTerminalMode = false;
+  String? _secondaryTerminalId;
+  bool _showReviewSidebar = true;
+  bool _expandAllDiffHunks = false;
+  int? _selectedTurnStepIndex; // null = All Changes
+  final Set<String> _collapsedDiffUris = {};
+  final Set<String> _acceptedDiffUris = {};
+  final GlobalKey<VirtualizedReviewDiffListState> _reviewListKey = GlobalKey();
+  final Map<String, ({int origHash, int modHash, ComputedDiff diff})> _diffCache = {};
+  final Set<String> _diffComputingKeys = {};
+  bool _bgTasksExpanded = false;
+  bool _goalsExpanded = false;
+  final Map<String, Uint8List?> _headImageBytesCache = {};
+  List<({String path, String branch})> _worktrees = const [];
+  String? _worktreesRepoPath;
+  bool _loadingWorktrees = false;
+  List<({String name, bool isCurrent})> _gitBranches = const [];
+  List<({String hash, String subject, String author, String when})> _gitCommits = const [];
+  String? _gitInlineDiffPath;
+  String _gitInlineDiffOrig = '';
+  String _gitInlineDiffMod = '';
+  bool _gitBusy = false;
 
   static final RegExp _ansiRe = RegExp(
     r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
   );
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.focusDiffUri != null) {
+      _selectedDiffUri = widget.focusDiffUri;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToDiffFile(widget.focusDiffUri!);
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant InspectorPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.focusDiffUri != null &&
+        widget.focusDiffUri != oldWidget.focusDiffUri) {
+      _selectedDiffUri = widget.focusDiffUri;
+      _collapsedDiffUris.remove(widget.focusDiffUri);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToDiffFile(widget.focusDiffUri!);
+      });
+    }
+  }
+
+  @override
   void dispose() {
     _editorCtrl.dispose();
+    _editorFocusNode.dispose();
     _searchCtrl.dispose();
+    _findCtrl.dispose();
+    _replaceCtrl.dispose();
     _commitCtrl.dispose();
     _termInputCtrl.dispose();
     _termScrollCtrl.dispose();
+    _diffScrollCtrl.dispose();
     super.dispose();
   }
+
+  void _scrollToDiffFile(String uri) {
+    _reviewListKey.currentState?.scrollToFile(uri);
+  }
+
+  ComputedDiff? _cachedDiffOrScheduleAsync(FileDiffItem d) {
+    final oHash = d.originalContent.hashCode;
+    final mHash = d.modifiedContent.hashCode;
+    final hit = _diffCache[d.uri];
+    if (hit != null && hit.origHash == oHash && hit.modHash == mHash) {
+      return hit.diff;
+    }
+    // Tiny files compute in < 0.2ms synchronously with zero frame drop.
+    if (d.originalContent.length + d.modifiedContent.length < 4096) {
+      final computed = computeUnifiedDiff(d.originalContent, d.modifiedContent);
+      _diffCache[d.uri] = (origHash: oHash, modHash: mHash, diff: computed);
+      return computed;
+    }
+    final key = '${d.uri}|$oHash|$mHash';
+    if (_diffComputingKeys.add(key)) {
+      final orig = d.originalContent;
+      final mod = d.modifiedContent;
+      final uri = d.uri;
+      computeUnifiedDiffAsync(orig, mod).then((computed) {
+        _diffComputingKeys.remove(key);
+        if (!mounted) return;
+        _diffCache[uri] = (origHash: oHash, modHash: mHash, diff: computed);
+        setState(() {});
+      });
+    }
+    return null;
+  }
+
+  ComputedDiff _cachedDiffFor(FileDiffItem d) =>
+      _cachedDiffOrScheduleAsync(d) ??
+      const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0);
 
   Future<void> _pickFolder() async {
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Select workspace folder');
@@ -168,8 +282,26 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scheme = Theme.of(context).colorScheme;
     if (_lastSyncedFileUri != ctrl.openedFileUri) {
       _lastSyncedFileUri = ctrl.openedFileUri;
+      final uri = ctrl.openedFileUri;
+      _editorCtrl.language = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
       _editorCtrl.text = ctrl.openedFileContent;
+      if (uri != null && uri.isNotEmpty && !_openFileTabs.contains(uri)) {
+        _openFileTabs.add(uri);
+        if (_openFileTabs.length > 12) {
+          _openFileTabs.removeAt(0);
+        }
+      }
     }
+
+    final (tabIcon, tabLabel) = switch (widget.activeTab) {
+      InspectorTab.overview => (Icons.dashboard_outlined, 'Overview'),
+      InspectorTab.swarm => (Icons.hub_outlined, 'Swarm'),
+      InspectorTab.files => (Icons.folder_outlined, 'Files'),
+      InspectorTab.diffs => (Icons.difference_outlined, 'Review'),
+      InspectorTab.git => (Icons.commit_rounded, 'Git'),
+      InspectorTab.terminal => (Icons.terminal_rounded, 'Terminal'),
+      InspectorTab.sidecars => (Icons.devices_other_rounded, 'Sidecars'),
+    };
 
     return Material(
       color: scheme.surfaceContainerLow,
@@ -178,106 +310,895 @@ class _InspectorPanelState extends State<InspectorPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Top pill tab switcher (no divider line)
+          // Clean Antigravity 2.0 pane header: `Open File | Review` when in Files/Review,
+          // or single active tab pill otherwise (zero cramped multi-tab strip).
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
+            padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
             child: Row(
               children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainer,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Row(
-                      children: [
-                        _tabPill(context, InspectorTab.files, Icons.folder_outlined, 'Files'),
-                        _tabPill(
-                          context,
-                          InspectorTab.diffs,
-                          Icons.difference_outlined,
-                          ctrl.activeDiffs.isEmpty ? 'Diffs' : 'Diffs (${ctrl.activeDiffs.length})',
-                        ),
-                        _tabPill(context, InspectorTab.git, Icons.commit_rounded, 'Git'),
-                        _tabPill(context, InspectorTab.terminal, Icons.terminal_rounded, 'Term'),
-                      ],
+                if (widget.activeTab == InspectorTab.files ||
+                    widget.activeTab == InspectorTab.diffs) ...[
+                  _headerTabPill(
+                    context,
+                    icon: Icons.description_outlined,
+                    label: ctrl.openedFileUri != null
+                        ? p.basename(fileUriToPath(ctrl.openedFileUri!))
+                        : 'Open File',
+                    selected: widget.activeTab == InspectorTab.files,
+                    onTap: () => widget.onTabChanged(InspectorTab.files),
+                  ),
+                  const SizedBox(width: 6),
+                  _headerTabPill(
+                    context,
+                    icon: Icons.difference_outlined,
+                    label: 'Review',
+                    selected: widget.activeTab == InspectorTab.diffs,
+                    onTap: () {
+                      ctrl.refreshActiveDiffs();
+                      widget.onTabChanged(InspectorTab.diffs);
+                    },
+                  ),
+                ] else
+                  Material(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            tabIcon,
+                            size: 14,
+                            color: scheme.onSurface,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            tabLabel,
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface,
+                                ),
+                          ),
+                          const SizedBox(width: 6),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: widget.onClose,
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 13,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
+                const Spacer(),
+                if (widget.onToggleExpandWidth != null)
+                  IconButton(
+                    tooltip: widget.isExpandedWidth
+                        ? 'Restore panel width'
+                        : 'Expand panel',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: widget.onToggleExpandWidth,
+                    icon: Icon(
+                      widget.isExpandedWidth
+                          ? Icons.close_fullscreen_rounded
+                          : Icons.open_in_full_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
                 IconButton(
                   tooltip: 'Close panel',
                   visualDensity: VisualDensity.compact,
                   onPressed: widget.onClose,
-                  icon: const Icon(Icons.close_rounded, size: 18),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
           ),
           Expanded(
-            child: switch (widget.activeTab) {
-              InspectorTab.files => _buildFilesTab(context, ctrl),
-              InspectorTab.diffs => _buildDiffsTab(context, ctrl),
-              InspectorTab.git => _buildGitTab(context, ctrl),
-              InspectorTab.terminal => _buildTerminalTab(context, ctrl),
-            },
+            child: AnimatedSwitcher(
+              duration: ExpressiveMotion.durationFast,
+              switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+              switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+              transitionBuilder: (child, anim) {
+                final slide = Tween<Offset>(
+                  begin: const Offset(0, 0.014),
+                  end: Offset.zero,
+                ).animate(anim);
+                return FadeTransition(
+                  opacity: anim,
+                  child: SlideTransition(position: slide, child: child),
+                );
+              },
+              child: KeyedSubtree(
+                key: ValueKey(widget.activeTab),
+                child: switch (widget.activeTab) {
+                  InspectorTab.overview => _buildOverviewTab(context, ctrl),
+                  InspectorTab.swarm => SwarmPanel(controller: ctrl),
+                  InspectorTab.files => _buildFilesTab(context, ctrl),
+                  InspectorTab.diffs => _buildDiffsTab(context, ctrl),
+                  InspectorTab.git => _buildGitTab(context, ctrl),
+                  InspectorTab.terminal => _buildTerminalTab(context, ctrl),
+                  InspectorTab.sidecars => NativeSidecarsPanel(controller: ctrl),
+                },
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _tabPill(
-    BuildContext context,
-    InspectorTab tab,
-    IconData icon,
-    String label,
-  ) {
+  Widget _headerTabPill(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    final selected = widget.activeTab == tab;
-    return Expanded(
-      child: Material(
-        color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () {
-            widget.onTabChanged(tab);
-            if (tab == InspectorTab.diffs) {
-              widget.controller.refreshActiveDiffs();
-            }
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  icon,
-                  size: 14,
-                  color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+    return Material(
+      color: selected ? scheme.surfaceContainerHigh : Colors.transparent,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        color: selected
+                            ? scheme.onSurface
+                            : scheme.onSurfaceVariant,
+                      ),
                 ),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                          color: selected
-                              ? scheme.onSecondaryContainer
-                              : scheme.onSurfaceVariant,
-                        ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOverviewTab(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final steps = ctrl.activeSteps;
+    final artifacts = steps.where((s) => s.isArtifact && s.fileUri != null).toList();
+    final ctx = ctrl.activeContextUsage;
+
+    // Aggregate total +added / -removed from cached diffs (scheduling async compute without blocking UI).
+    var totalAdded = 0;
+    var totalRemoved = 0;
+    for (final d in ctrl.activeDiffs) {
+      final cached = _cachedDiffOrScheduleAsync(d);
+      if (cached != null) {
+        totalAdded += cached.addedCount;
+        totalRemoved += cached.removedCount;
+      }
+    }
+
+    // Collect Side Questions from session + any SIDE_QUESTION trajectories.
+    final sideQuestions = <({String cascadeId, String title})>[];
+    final seenSq = <String>{};
+    for (final sq in ctrl.sideQuestions) {
+      if (seenSq.add(sq.cascadeId)) sideQuestions.add(sq);
+    }
+    for (final c in ctrl.conversations) {
+      if (c.trajectoryType.toUpperCase().contains('SIDE_QUESTION') &&
+          seenSq.add(c.cascadeId)) {
+        sideQuestions.add((cascadeId: c.cascadeId, title: c.title));
+      }
+    }
+
+    // Collect Background Tasks (all runCommand steps with a toolSummary or running).
+    final bgTasks = steps
+        .where((s) =>
+            s.kind == ChatStepKind.runCommand &&
+            (s.isRunning || (s.title.isNotEmpty && s.title != 'Run Command')))
+        .toList()
+        .reversed
+        .toList();
+
+    // Collect /goal turns in this conversation.
+    final goals = <({int stepIndex, String title, bool active})>[];
+    for (var i = 0; i < steps.length; i++) {
+      final s = steps[i];
+      if (s.kind == ChatStepKind.userInput) {
+        final raw = s.text.trim();
+        if (raw.toLowerCase().startsWith('/goal')) {
+          final body = raw
+              .replaceFirst(RegExp(r'^/goal\s*', caseSensitive: false), '')
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+          final hasLaterUser = steps
+              .skip(i + 1)
+              .any((later) => later.kind == ChatStepKind.userInput);
+          final isActiveGoal = !hasLaterUser && ctrl.activeIsRunning;
+          goals.add((
+            stepIndex: s.index,
+            title: body.isNotEmpty ? body : 'Goal',
+            active: isActiveGoal,
+          ));
+        }
+      }
+    }
+
+    Widget navRow({
+      required IconData icon,
+      required String label,
+      Widget? trailing,
+      required VoidCallback onTap,
+    }) {
+      return InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              Text(
+                label,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing,
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget countPill(int count) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          '$count',
+          style: textTheme.labelSmall?.copyWith(
+            fontSize: 10.5,
+            color: scheme.onSurfaceVariant,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+      children: [
+        // 1. Context Window (preserved per user request)
+        if (ctx != null && ctx.maxContextTokens > 0) ...[
+          ExpressiveCard(
+            color: scheme.surfaceContainer,
+            corner: ExpressiveShape.medium,
+            padding: const EdgeInsets.all(11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'Context Window',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '${(ctx.fraction * 100).round()}%',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: ctx.fraction,
+                  borderRadius: BorderRadius.circular(4),
+                  color: ctx.fraction > 0.85 ? scheme.error : scheme.primary,
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  '${formatTokenCount(ctx.estimatedTokensUsed)} / '
+                  '${formatTokenCount(ctx.maxContextTokens)} '
+                  '(${formatTokenCount(ctx.remainingTokens)} left)',
+                  style: textTheme.labelSmall?.copyWith(
+                    fontSize: 10.5,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               ],
             ),
           ),
+          const SizedBox(height: 8),
+        ],
+
+        // 2. Antigravity 2.0 Overview Primary Navigation Card
+        ExpressiveCard(
+          color: scheme.surfaceContainer,
+          corner: ExpressiveShape.large,
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              navRow(
+                icon: Icons.difference_outlined,
+                label: 'Review',
+                trailing: (totalAdded > 0 || totalRemoved > 0)
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '+$totalAdded',
+                            style: textTheme.labelSmall?.copyWith(
+                              fontFamily: 'Consolas',
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF4CAF50),
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '-$totalRemoved',
+                            style: textTheme.labelSmall?.copyWith(
+                              fontFamily: 'Consolas',
+                              fontWeight: FontWeight.w600,
+                              color: scheme.error,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      )
+                    : (ctrl.activeDiffs.isNotEmpty
+                        ? countPill(ctrl.activeDiffs.length)
+                        : null),
+                onTap: () {
+                  ctrl.refreshActiveDiffs();
+                  widget.onTabChanged(InspectorTab.diffs);
+                },
+              ),
+              navRow(
+                icon: Icons.description_outlined,
+                label: 'Files',
+                onTap: () => widget.onTabChanged(InspectorTab.files),
+              ),
+              navRow(
+                icon: Icons.terminal_rounded,
+                label: 'Terminal',
+                trailing: ctrl.terminals.isNotEmpty
+                    ? countPill(ctrl.terminals.length)
+                    : null,
+                onTap: () => widget.onTabChanged(InspectorTab.terminal),
+              ),
+              if (widget.onOpenPlugins != null)
+                navRow(
+                  icon: Icons.extension_outlined,
+                  label: 'Plugins',
+                  onTap: widget.onOpenPlugins!,
+                ),
+            ],
+          ),
         ),
-      ),
+
+        const SizedBox(height: 10),
+
+        // 3. Side Questions (1:1 Antigravity 2.0)
+        ExpressiveCard(
+          color: scheme.surfaceContainer,
+          corner: ExpressiveShape.large,
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'Side Questions',
+                    style: textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  countPill(sideQuestions.length),
+                  const Spacer(),
+                  Tooltip(
+                    message: 'New side question (/btw)',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => ctrl.askSideQuestion(''),
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.add_rounded,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (sideQuestions.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                for (final sq in sideQuestions)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => ctrl.openSplitConversation(
+                      sq.cascadeId,
+                      isSideQuestion: true,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 14,
+                            color: ctrl.splitCascadeId == sq.cascadeId
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              sq.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 10),
+
+        // 4. Collapsible Background Tasks & Goals Card (1:1 Screenshots 4 & 5)
+        ExpressiveCard(
+          color: scheme.surfaceContainer,
+          corner: ExpressiveShape.large,
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                onTap: () => setState(() => _bgTasksExpanded = !_bgTasksExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        'Background Tasks',
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      countPill(bgTasks.length),
+                      const SizedBox(width: 4),
+                      AnimatedRotation(
+                        turns: _bgTasksExpanded ? 0.25 : 0.0,
+                        duration: ExpressiveMotion.durationFast,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        child: Icon(
+                          Icons.keyboard_arrow_right_rounded,
+                          size: 16,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              AnimatedSize(
+                duration: ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: Alignment.topCenter,
+                child: !_bgTasksExpanded
+                    ? const SizedBox.shrink()
+                    : (bgTasks.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                            child: Text(
+                              'No background tasks recorded yet.',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                            child: Column(
+                              children: [
+                                for (final task in bgTasks.take(15))
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(8),
+                                    onTap: () {
+                                      showDialog<void>(
+                                        context: context,
+                                        builder: (dCtx) => AlertDialog(
+                                          title: Text(task.title),
+                                          content: SizedBox(
+                                            width: 520,
+                                            height: 320,
+                                            child: SingleChildScrollView(
+                                              child: SelectableText(
+                                                task.codeOrOutput.isNotEmpty
+                                                    ? task.codeOrOutput
+                                                    : task.text,
+                                                style: const TextStyle(
+                                                  fontFamily: 'Consolas',
+                                                  fontSize: 12,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.of(dCtx).pop(),
+                                              child: const Text('Close'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 5,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          if (task.isRunning)
+                                            SizedBox(
+                                              width: 13,
+                                              height: 13,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 1.8,
+                                                color: scheme.primary,
+                                              ),
+                                            )
+                                          else
+                                            Icon(
+                                              Icons.terminal_rounded,
+                                              size: 14,
+                                              color: task.exitCode != null &&
+                                                      task.exitCode != 0
+                                                  ? scheme.error
+                                                  : scheme.onSurfaceVariant,
+                                            ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              task.title != 'Run Command'
+                                                  ? task.title
+                                                  : task.text,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodySmall?.copyWith(
+                                                color: scheme.onSurface,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          )),
+              ),
+              Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.25),
+              ),
+              InkWell(
+                onTap: () => setState(() => _goalsExpanded = !_goalsExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        'Goals',
+                        style: textTheme.labelMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      countPill(goals.length),
+                      const SizedBox(width: 4),
+                      AnimatedRotation(
+                        turns: _goalsExpanded ? 0.25 : 0.0,
+                        duration: ExpressiveMotion.durationFast,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        child: Icon(
+                          Icons.keyboard_arrow_right_rounded,
+                          size: 16,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              AnimatedSize(
+                duration: ExpressiveMotion.durationFast,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                alignment: Alignment.topCenter,
+                child: !_goalsExpanded
+                    ? const SizedBox.shrink()
+                    : (goals.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                            child: Text(
+                              'Start a goal with /goal to track it here.',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                            child: Column(
+                              children: [
+                                for (final g in goals.reversed)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 5,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        if (g.active)
+                                          SizedBox(
+                                            width: 13,
+                                            height: 13,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 1.8,
+                                              color: scheme.primary,
+                                            ),
+                                          )
+                                        else
+                                          Icon(
+                                            Icons.check_circle_outline_rounded,
+                                            size: 15,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            g.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: textTheme.bodySmall?.copyWith(
+                                              color: g.active
+                                                  ? scheme.onSurface
+                                                  : scheme.onSurfaceVariant,
+                                              fontWeight: g.active
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          )),
+              ),
+            ],
+          ),
+        ),
+
+        if (artifacts.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          ExpressiveCard(
+            color: scheme.surfaceContainer,
+            corner: ExpressiveShape.large,
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'Artifacts',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    countPill(artifacts.length),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                for (final art in artifacts)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () {
+                      ctrl.openFile(art.fileUri!);
+                      widget.onTabChanged(InspectorTab.files);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 14,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              art.text.isNotEmpty ? art.text : art.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
+  }
+
+  Future<void> _runWorkspaceSearch(AgyController ctrl, String query) async {
+    final q = query.trim();
+    if (!_workspaceGrepMode) {
+      await ctrl.searchFilesInWorkspace(q);
+      return;
+    }
+    final wsUri = ctrl.settings.activeWorkspaceUri ?? ctrl.currentDirUri;
+    if (wsUri == null || q.isEmpty) {
+      setState(() => _grepHits = const []);
+      return;
+    }
+    setState(() => _grepSearching = true);
+    final hits = await grepWorkspaceFiles(fileUriToPath(wsUri), q);
+    if (!mounted) return;
+    setState(() {
+      _grepHits = hits;
+      _grepSearching = false;
+    });
+  }
+
+  Future<void> _runSymbolLookup(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool definitionsOnly,
+  }) async {
+    final sel = _editorCtrl.selection;
+    var symbol = (sel.isValid &&
+            !sel.isCollapsed &&
+            sel.start >= 0 &&
+            sel.end <= _editorCtrl.text.length)
+        ? _editorCtrl.text.substring(sel.start, sel.end).trim()
+        : '';
+    if (symbol.isEmpty) {
+      final symCtrl = TextEditingController();
+      final res = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(definitionsOnly ? 'Go to Definition' : 'Find References'),
+          content: TextField(
+            controller: symCtrl,
+            autofocus: true,
+            onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
+            decoration: const InputDecoration(hintText: 'Symbol name…'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dCtx).pop(symCtrl.text.trim()),
+              child: const Text('Search'),
+            ),
+          ],
+        ),
+      );
+      symCtrl.dispose();
+      symbol = res ?? '';
+    }
+    if (symbol.isEmpty) return;
+    final wsUri = ctrl.settings.activeWorkspaceUri ?? ctrl.currentDirUri;
+    if (wsUri == null) return;
+    setState(() {
+      _workspaceGrepMode = true;
+      _searchCtrl.text = symbol;
+      _grepSearching = true;
+    });
+    final hits = await grepWorkspaceFiles(
+      fileUriToPath(wsUri),
+      symbol,
+      definitionsOnly: definitionsOnly,
+    );
+    if (!mounted) return;
+    setState(() {
+      _grepHits = hits;
+      _grepSearching = false;
+    });
+    if (definitionsOnly && hits.length == 1) {
+      await ctrl.openFile('${pathToFileUri(hits.first.filePath)}#L${hits.first.lineNumber}');
+    }
+  }
+
+  void _replaceInFile({required bool all}) {
+    final find = _findCtrl.text;
+    if (find.isEmpty) return;
+    final rep = _replaceCtrl.text;
+    final cur = _editorCtrl.text;
+    final next = all ? cur.replaceAll(find, rep) : cur.replaceFirst(find, rep);
+    if (next != cur) {
+      _editorCtrl.text = next;
+      widget.controller.updateOpenedFileContent(next);
+      setState(() {});
+    }
   }
 
   Widget _buildFilesTab(BuildContext context, AgyController ctrl) {
@@ -300,32 +1221,144 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   borderRadius: BorderRadius.circular(999),
                   child: TextField(
                     controller: _searchCtrl,
-                    onSubmitted: ctrl.searchFilesInWorkspace,
+                    onSubmitted: (q) => _runWorkspaceSearch(ctrl, q),
                     style: Theme.of(context).textTheme.bodySmall,
-                    decoration: const InputDecoration(
-                      hintText: 'Search workspace files…',
-                      prefixIcon: Icon(Icons.search_rounded, size: 17),
+                    decoration: InputDecoration(
+                      hintText: _workspaceGrepMode
+                          ? 'Grep text across workspace…'
+                          : 'Search workspace files…',
+                      prefixIcon: Icon(
+                        _workspaceGrepMode
+                            ? Icons.manage_search_rounded
+                            : Icons.search_rounded,
+                        size: 17,
+                      ),
                       border: InputBorder.none,
                       isDense: true,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              Tooltip(
+                message: _workspaceGrepMode
+                    ? 'Full-text grep mode (click for filename search)'
+                    : 'Filename search (click for full-text grep)',
+                child: FilledButton.tonal(
+                  onPressed: () => setState(() {
+                    _workspaceGrepMode = !_workspaceGrepMode;
+                    _grepHits = const [];
+                  }),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _workspaceGrepMode
+                        ? scheme.primaryContainer
+                        : null,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  ),
+                  child: Icon(
+                    Icons.text_snippet_outlined,
+                    size: 17,
+                    color: _workspaceGrepMode ? scheme.onPrimaryContainer : null,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
               FilledButton.tonal(
                 onPressed: _pickFolder,
                 style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                 ),
-                child: const Icon(Icons.folder_open_rounded, size: 18),
+                child: const Icon(Icons.folder_open_rounded, size: 17),
               ),
             ],
           ),
+          if (_workspaceGrepMode && (_grepSearching || _grepHits.isNotEmpty)) ...[
+            const SizedBox(height: 6),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 150),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              ),
+              child: _grepSearching
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: _grepHits.length,
+                      itemBuilder: (context, idx) {
+                        final hit = _grepHits[idx];
+                        return ListTile(
+                          dense: true,
+                          visualDensity: VisualDensity.compact,
+                          leading: Icon(
+                            hit.isDefinition
+                                ? Icons.data_object_rounded
+                                : Icons.subdirectory_arrow_right_rounded,
+                            size: 14,
+                            color: hit.isDefinition
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                          title: Text(
+                            '${hit.relativePath}:${hit.lineNumber}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  fontFamily: 'Consolas',
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                          subtitle: Text(
+                            hit.lineText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  fontFamily: 'Consolas',
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                          ),
+                          onTap: () => ctrl.openFile(
+                            '${pathToFileUri(hit.filePath)}#L${hit.lineNumber}',
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
           if (currentPath.isNotEmpty) ...[
             const SizedBox(height: 8),
             Row(
               children: [
+                if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    tooltip: 'Previous file',
+                    onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 16,
+                    tooltip: 'Next file',
+                    onPressed:
+                        ctrl.canNavigateFileForward ? ctrl.navigateFileForward : null,
+                    icon: const Icon(Icons.arrow_forward_rounded),
+                  ),
+                ],
                 if (canGoUp)
                   IconButton(
                     visualDensity: VisualDensity.compact,
@@ -416,6 +1449,71 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
+                    if (_openFileTabs.length > 1)
+                      Container(
+                        height: 32,
+                        color: scheme.surfaceContainerLow,
+                        child: ListView.builder(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          itemCount: _openFileTabs.length,
+                          itemBuilder: (context, i) {
+                            final tabUri = _openFileTabs[i];
+                            final active = tabUri == ctrl.openedFileUri;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Material(
+                                color: active
+                                    ? scheme.surfaceContainerHigh
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: () => ctrl.openFile(tabUri),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          p.basename(fileUriToPath(tabUri)),
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                fontFamily: 'Consolas',
+                                                fontWeight: active
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w400,
+                                                color: active
+                                                    ? scheme.onSurface
+                                                    : scheme.onSurfaceVariant,
+                                              ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        InkWell(
+                                          borderRadius: BorderRadius.circular(999),
+                                          onTap: () {
+                                            setState(() => _openFileTabs.removeAt(i));
+                                            if (active && _openFileTabs.isNotEmpty) {
+                                              ctrl.openFile(_openFileTabs.last);
+                                            }
+                                          },
+                                          child: Icon(
+                                            Icons.close_rounded,
+                                            size: 12,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
                     Container(
                       color: scheme.surfaceContainer,
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -432,6 +1530,112 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                   ),
                             ),
                           ),
+                          if (ctrl.openedFileKind == FilePreviewKind.markdown ||
+                              ctrl.openedFileKind == FilePreviewKind.notebook) ...[
+                            TextButton(
+                              onPressed: () =>
+                                  setState(() => _previewMode = !_previewMode),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              child: Text(
+                                _previewMode
+                                    ? (ctrl.openedFileKind == FilePreviewKind.notebook
+                                        ? 'Raw JSON'
+                                        : 'Raw')
+                                    : 'Preview',
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
+                            TextButton(
+                              onPressed: () =>
+                                  setState(() => _editMode = !_editMode),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              child: Text(_editMode ? 'View' : 'Edit'),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Tooltip(
+                            message: 'Quote selection or file in chat',
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: () {
+                                final filePath = fileUriToPath(ctrl.openedFileUri!);
+                                final sel = _editorCtrl.selection;
+                                final selectedText = (sel.isValid &&
+                                        !sel.isCollapsed &&
+                                        sel.start >= 0 &&
+                                        sel.end <= _editorCtrl.text.length)
+                                    ? _editorCtrl.text
+                                        .substring(sel.start, sel.end)
+                                        .trim()
+                                    : '';
+                                final snippet = selectedText.isNotEmpty
+                                    ? '@$filePath\n```\n$selectedText\n```\n'
+                                    : '@$filePath ';
+                                final cur = ctrl.getDraftText(ctrl.activeCascadeId);
+                                ctrl.setDraftText(
+                                  ctrl.activeCascadeId,
+                                  cur.isEmpty ? snippet : '$cur\n$snippet',
+                                );
+                              },
+                              icon: const Icon(Icons.add_comment_outlined),
+                            ),
+                          ),
+                          Tooltip(
+                            message: 'Find & Replace in file',
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: () =>
+                                  setState(() => _fileFindOpen = !_fileFindOpen),
+                              icon: Icon(
+                                Icons.find_replace_rounded,
+                                color: _fileFindOpen ? scheme.primary : null,
+                              ),
+                            ),
+                          ),
+                          Tooltip(
+                            message: 'Go to Definition',
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: () => _runSymbolLookup(
+                                context,
+                                ctrl,
+                                definitionsOnly: true,
+                              ),
+                              icon: const Icon(Icons.travel_explore_rounded),
+                            ),
+                          ),
+                          Tooltip(
+                            message: _splitFileUri == null
+                                ? 'Pin file in split view'
+                                : 'Close split file view',
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              iconSize: 16,
+                              onPressed: () => setState(() {
+                                if (_splitFileUri == null) {
+                                  _splitFileUri = ctrl.openedFileUri;
+                                  _splitFileContent = _editorCtrl.text;
+                                } else {
+                                  _splitFileUri = null;
+                                  _splitFileContent = '';
+                                }
+                              }),
+                              icon: Icon(
+                                Icons.vertical_split_outlined,
+                                color: _splitFileUri != null ? scheme.primary : null,
+                              ),
+                            ),
+                          ),
                           if (ctrl.openedFileDirty)
                             FilledButton.tonal(
                               onPressed: ctrl.saveOpenedFile,
@@ -444,23 +1648,234 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         ],
                       ),
                     ),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.all(10),
-                        child: TextField(
-                          controller: _editorCtrl,
-                          onChanged: ctrl.updateOpenedFileContent,
-                          expands: true,
-                          maxLines: null,
-                          minLines: null,
-                          textAlignVertical: TextAlignVertical.top,
-                          style: TextStyle(
-                            fontFamily: 'Consolas',
-                            fontSize: ctrl.settings.codeFontSize - 0.5,
-                            height: 1.45,
-                          ),
-                          decoration: const InputDecoration(border: InputBorder.none),
+                    if (_fileFindOpen)
+                      Container(
+                        color: scheme.surfaceContainerLow,
+                        padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _findCtrl,
+                                    style: Theme.of(context).textTheme.bodySmall,
+                                    onChanged: (v) {
+                                      _editorCtrl.searchQuery = v;
+                                      setState(() {});
+                                    },
+                                    decoration: const InputDecoration(
+                                      hintText: 'Find in file…',
+                                      isDense: true,
+                                      border: InputBorder.none,
+                                    ),
+                                  ),
+                                ),
+                                if (_findCtrl.text.isNotEmpty)
+                                  Text(
+                                    '${RegExp(RegExp.escape(_findCtrl.text), caseSensitive: false).allMatches(_editorCtrl.text).length} hits',
+                                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 14,
+                                  onPressed: () {
+                                    _findCtrl.clear();
+                                    _editorCtrl.searchQuery = '';
+                                    setState(() => _fileFindOpen = false);
+                                  },
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                              ],
+                            ),
+                            if (_editMode)
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _replaceCtrl,
+                                      style: Theme.of(context).textTheme.bodySmall,
+                                      decoration: const InputDecoration(
+                                        hintText: 'Replace with…',
+                                        isDense: true,
+                                        border: InputBorder.none,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _replaceInFile(all: false),
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    child: const Text('Replace'),
+                                  ),
+                                  TextButton(
+                                    onPressed: () => _replaceInFile(all: true),
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    child: const Text('All'),
+                                  ),
+                                ],
+                              ),
+                          ],
                         ),
+                      ),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: switch (ctrl.openedFileKind) {
+                              FilePreviewKind.image => _buildImagePreview(
+                                  context,
+                                  fileUriToPath(ctrl.openedFileUri!),
+                                  ctrl.openedFileSizeBytes,
+                                ),
+                              FilePreviewKind.binary => _buildBinaryFileCard(
+                                  context,
+                                  fileUriToPath(ctrl.openedFileUri!),
+                                  ctrl.openedFileSizeBytes,
+                                ),
+                              FilePreviewKind.markdown ||
+                              FilePreviewKind.notebook when _previewMode =>
+                                _buildRichFilePreview(
+                                  context,
+                                  ctrl.openedFileUri!,
+                                  _editorCtrl.text,
+                                  ctrl.settings.codeFontSize,
+                                ),
+                              _ => !_editMode
+                                  ? HighlightedCodeViewer(
+                                      content: _editorCtrl.text,
+                                      filePath: fileUriToPath(ctrl.openedFileUri!),
+                                      fontSize: ctrl.settings.codeFontSize - 0.5,
+                                      highlightStartLine: ctrl.openedFileHighlightStart,
+                                      highlightEndLine: ctrl.openedFileHighlightEnd,
+                                      addedLineNumbers: _addedLinesForUri(
+                                        ctrl,
+                                        ctrl.openedFileUri!,
+                                      ),
+                                      onAddLineComment: (lineNo, comment) {
+                                        final fsPath =
+                                            fileUriToPath(ctrl.openedFileUri!);
+                                        final note = '@$fsPath#L$lineNo $comment';
+                                        final cur =
+                                            ctrl.getDraftText(ctrl.activeCascadeId);
+                                        ctrl.setDraftText(
+                                          ctrl.activeCascadeId,
+                                          cur.isEmpty ? note : '$cur\n$note',
+                                        );
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                'Added comment on line $lineNo to chat draft',
+                                              ),
+                                              duration: const Duration(seconds: 2),
+                                            ),
+                                          );
+                                        }
+                                      },
+                                    )
+                                  : Focus(
+                                      onKeyEvent: (node, event) {
+                                        if (event is! KeyDownEvent) {
+                                          return KeyEventResult.ignored;
+                                        }
+                                        if (event.logicalKey == LogicalKeyboardKey.tab) {
+                                          _editorCtrl.insertTab();
+                                          ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          return KeyEventResult.handled;
+                                        }
+                                        if (event.logicalKey == LogicalKeyboardKey.enter) {
+                                          _editorCtrl.insertNewlineWithAutoIndent();
+                                          ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          return KeyEventResult.handled;
+                                        }
+                                        final ch = event.character;
+                                        if (ch != null &&
+                                            _editorCtrl.tryAutoClosePair(ch)) {
+                                          ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          return KeyEventResult.handled;
+                                        }
+                                        return KeyEventResult.ignored;
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(10),
+                                        child: TextField(
+                                          controller: _editorCtrl,
+                                          focusNode: _editorFocusNode,
+                                          onChanged: ctrl.updateOpenedFileContent,
+                                          expands: true,
+                                          maxLines: null,
+                                          minLines: null,
+                                          textAlignVertical: TextAlignVertical.top,
+                                          style: TextStyle(
+                                            fontFamily: 'Consolas',
+                                            fontSize: ctrl.settings.codeFontSize - 0.5,
+                                            height: 1.45,
+                                          ),
+                                          decoration: const InputDecoration(
+                                            border: InputBorder.none,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                            },
+                          ),
+                          if (_splitFileUri != null &&
+                              _splitFileUri != ctrl.openedFileUri) ...[
+                            VerticalDivider(
+                              width: 1,
+                              color: scheme.outlineVariant.withValues(alpha: 0.35),
+                            ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Container(
+                                    color: scheme.surfaceContainerLow,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            p.basename(fileUriToPath(_splitFileUri!)),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelSmall
+                                                ?.copyWith(fontFamily: 'Consolas'),
+                                          ),
+                                        ),
+                                        InkWell(
+                                          onTap: () => setState(() {
+                                            _splitFileUri = null;
+                                            _splitFileContent = '';
+                                          }),
+                                          child: const Icon(Icons.close_rounded, size: 14),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: HighlightedCodeViewer(
+                                      content: _splitFileContent,
+                                      filePath: fileUriToPath(_splitFileUri!),
+                                      fontSize: ctrl.settings.codeFontSize - 0.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
@@ -473,89 +1888,1364 @@ class _InspectorPanelState extends State<InspectorPanel> {
     );
   }
 
+  Future<void> _revealInFileManager(String fsPath) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', ['/select,$fsPath']);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', ['-R', fsPath]);
+      } else {
+        await Process.start('xdg-open', [p.dirname(fsPath)]);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openExternally(String fsPath) async {
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', fsPath]);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [fsPath]);
+      } else {
+        await Process.start('xdg-open', [fsPath]);
+      }
+    } catch (_) {}
+  }
+
+  String _formatBytes(int? bytes) {
+    if (bytes == null) return '';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  Widget _buildImagePreview(
+    BuildContext context,
+    String fsPath,
+    int? sizeBytes,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final file = File(fsPath);
+    final exists = file.existsSync();
+    final sizeLabel = _formatBytes(sizeBytes);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: exists
+              ? InteractiveViewer(
+                  minScale: 0.25,
+                  maxScale: 5.0,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Image.file(
+                        file,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => Text(
+                          'Unable to decode image.',
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.error,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : Center(
+                  child: Text(
+                    'File not found on disk.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          color: scheme.surfaceContainerLow,
+          child: Row(
+            children: [
+              Text(
+                '${p.extension(fsPath).toUpperCase().replaceFirst('.', '')}'
+                '${sizeLabel.isNotEmpty ? ' · $sizeLabel' : ''}',
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: () => _revealInFileManager(fsPath),
+                icon: const Icon(Icons.folder_open_outlined, size: 15),
+                label: const Text('Reveal'),
+                style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              ),
+              const SizedBox(width: 4),
+              FilledButton.tonalIcon(
+                onPressed: () => _openExternally(fsPath),
+                icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                label: const Text('Open'),
+                style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBinaryFileCard(
+    BuildContext context,
+    String fsPath,
+    int? sizeBytes,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final ext = p.extension(fsPath).toLowerCase();
+    final icon = switch (ext) {
+      '.pdf' => Icons.picture_as_pdf_outlined,
+      '.zip' || '.7z' || '.rar' || '.tar' || '.gz' => Icons.folder_zip_outlined,
+      '.mp4' || '.mkv' || '.avi' || '.mov' || '.webm' => Icons.video_file_outlined,
+      '.mp3' || '.wav' || '.flac' || '.ogg' => Icons.audio_file_outlined,
+      _ => Icons.insert_drive_file_outlined,
+    };
+    final sizeLabel = _formatBytes(sizeBytes);
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ExpressiveCard(
+          color: scheme.surfaceContainerLow,
+          corner: ExpressiveShape.large,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 42, color: scheme.primary),
+              const SizedBox(height: 12),
+              Text(
+                p.basename(fsPath),
+                textAlign: TextAlign.center,
+                style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '${ext.isNotEmpty ? ext.substring(1).toUpperCase() : 'Binary'} file'
+                '${sizeLabel.isNotEmpty ? ' · $sizeLabel' : ''}',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'This file cannot be displayed in the text editor.',
+                textAlign: TextAlign.center,
+                style: textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => _revealInFileManager(fsPath),
+                    icon: const Icon(Icons.folder_open_outlined, size: 16),
+                    label: const Text('Reveal in File Manager'),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: () => _openExternally(fsPath),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                    label: const Text('Open Externally'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Set<int> _addedLinesForUri(AgyController ctrl, String uri) {
+    final norm = fileUriToPath(uri).replaceAll('\\', '/').toLowerCase();
+    final match = ctrl.activeDiffs
+        .where((d) =>
+            fileUriToPath(d.uri).replaceAll('\\', '/').toLowerCase() == norm)
+        .firstOrNull;
+    if (match == null) return const {};
+    final diff = _cachedDiffFor(match);
+    final out = <int>{};
+    for (final r in diff.rawRows) {
+      if (r.kind == DiffRowKind.added && r.newLine != null) {
+        out.add(r.newLine!);
+      }
+    }
+    return out;
+  }
+
+  Widget _buildRichFilePreview(
+    BuildContext context,
+    String uri,
+    String content,
+    double codeFontSize,
+  ) {
+    final lower = uri.toLowerCase();
+    if (lower.endsWith('.ipynb')) {
+      return _buildNotebookPreview(context, content, codeFontSize);
+    }
+    final isArtifactDoc = lower.contains('/brain/') ||
+        lower.contains('\\brain\\') ||
+        lower.endsWith('implementation_plan.md') ||
+        lower.endsWith('walkthrough.md');
+    final scheme = Theme.of(context).colorScheme;
+    final mdScroll = SingleChildScrollView(
+      padding: const EdgeInsets.all(14),
+      child: AgyMarkdownView(
+        data: content,
+        codeFontSize: codeFontSize,
+        onOpenFile: widget.controller.openFile,
+        onAddToChat: (quote) {
+          final fsPath = fileUriToPath(uri);
+          final note = '@$fsPath\n> ${quote.replaceAll('\n', '\n> ')}\n';
+          final cur = widget.controller.getDraftText(widget.controller.activeCascadeId);
+          widget.controller.setDraftText(
+            widget.controller.activeCascadeId,
+            cur.isEmpty ? note : '$cur\n$note',
+          );
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Added selection comment to chat draft'),
+                duration: Duration(seconds: 2),
+              ),
+            );
+          }
+        },
+      ),
+    );
+    if (!isArtifactDoc) return mdScroll;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: mdScroll),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainer,
+            border: Border(
+              top: BorderSide(
+                color: scheme.outlineVariant.withValues(alpha: 0.3),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.auto_awesome_outlined, size: 15, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Select any text to add review feedback, or proceed.',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: () => widget.controller.sendMessage('Proceed'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                ),
+                child: const Text('Proceed'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNotebookPreview(
+    BuildContext context,
+    String rawJson,
+    double codeFontSize,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    try {
+      final decoded = jsonDecode(rawJson);
+      final cells = (decoded is Map<String, dynamic> ? decoded['cells'] : null)
+              as List<dynamic>? ??
+          const [];
+      if (cells.isEmpty) {
+        return Center(
+          child: Text(
+            'Empty notebook.',
+            style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        );
+      }
+      return ListView.separated(
+        padding: const EdgeInsets.all(12),
+        itemCount: cells.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, idx) {
+          final cell = cells[idx] is Map<String, dynamic>
+              ? cells[idx] as Map<String, dynamic>
+              : const <String, dynamic>{};
+          final type = cell['cell_type']?.toString() ?? 'code';
+          final rawSrc = cell['source'];
+          final src = rawSrc is List
+              ? rawSrc.map((e) => e.toString()).join()
+              : (rawSrc?.toString() ?? '');
+          if (type == 'markdown') {
+            return AgyMarkdownView(
+              data: src,
+              codeFontSize: codeFontSize,
+              onOpenFile: widget.controller.openFile,
+            );
+          }
+          final execCount = cell['execution_count'];
+          final outputs = cell['outputs'] as List<dynamic>? ?? const [];
+          final outText = StringBuffer();
+          final errText = StringBuffer();
+          final outImages = <Uint8List>[];
+          for (final o in outputs.whereType<Map<String, dynamic>>()) {
+            if (o['output_type'] == 'error') {
+              final ename = o['ename']?.toString() ?? 'Error';
+              final evalue = o['evalue']?.toString() ?? '';
+              errText.writeln('$ename: $evalue');
+              final tb = o['traceback'] as List<dynamic>? ?? const [];
+              for (final line in tb) {
+                errText.writeln(line.toString().replaceAll(_ansiRe, ''));
+              }
+              continue;
+            }
+            final t = o['text'];
+            if (t is List) {
+              outText.write(t.map((e) => e.toString()).join());
+            } else if (t is String) {
+              outText.write(t);
+            }
+            final data = o['data'];
+            if (data is Map) {
+              final tp = data['text/plain'];
+              if (tp != null) {
+                outText.write(tp is List ? tp.join() : tp.toString());
+              }
+              final rawImg = data['image/png'] ?? data['image/jpeg'];
+              if (rawImg != null) {
+                final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
+                    .replaceAll(RegExp(r'\s+'), '');
+                try {
+                  outImages.add(base64Decode(b64));
+                } catch (_) {}
+              }
+            }
+          }
+          return ExpressiveCard(
+            color: scheme.surfaceContainerLow,
+            corner: ExpressiveShape.medium,
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'In [${execCount ?? ' '}]',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.primary,
+                    fontFamily: 'Consolas',
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SelectableText.rich(
+                    highlightCodeBlock(
+                      src.trimRight(),
+                      brightness: Theme.of(context).brightness,
+                      language: 'python',
+                      baseStyle: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: codeFontSize - 0.5,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ),
+                if (outText.isNotEmpty || errText.isNotEmpty || outImages.isNotEmpty) ...[
+                  Divider(
+                    height: 16,
+                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
+                  if (outText.isNotEmpty)
+                    SelectableText(
+                      outText.toString().trimRight(),
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: codeFontSize - 1,
+                        color: scheme.onSurfaceVariant,
+                        height: 1.35,
+                      ),
+                    ),
+                  if (errText.isNotEmpty)
+                    SelectableText(
+                      errText.toString().trimRight(),
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: codeFontSize - 1,
+                        color: scheme.error,
+                        height: 1.35,
+                      ),
+                    ),
+                  for (final bytes in outImages)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(bytes, fit: BoxFit.contain),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          );
+        },
+      );
+    } catch (e) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            'Could not parse notebook JSON: $e',
+            style: textTheme.bodySmall?.copyWith(color: scheme.error),
+          ),
+        ),
+      );
+    }
+  }
+
+  String _relativeDirFor(String uri, AgyController ctrl) {
+    final fsPath = fileUriToPath(uri).replaceAll('\\', '/');
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    var rel = fsPath;
+    if (wsUri != null && wsUri.isNotEmpty) {
+      final wsPath = fileUriToPath(wsUri).replaceAll('\\', '/');
+      final prefix = wsPath.endsWith('/') ? wsPath : '$wsPath/';
+      if (rel.toLowerCase().startsWith(prefix.toLowerCase())) {
+        rel = rel.substring(prefix.length);
+      }
+    }
+    final parts = rel.split('/').where((s) => s.isNotEmpty).toList();
+    if (parts.length <= 1) return '';
+    return parts.sublist(0, parts.length - 1).join('/');
+  }
+
+  List<({int stepIndex, String label, Set<String> fileUris})> _collectReviewTurns(
+    AgyController ctrl,
+  ) {
+    final steps = ctrl.activeSteps;
+    final turns = <({int stepIndex, String label, Set<String> fileUris})>[];
+    int? curStepIdx;
+    String curLabel = '';
+    Set<String> curFiles = {};
+
+    void flush() {
+      if (curStepIdx != null && curFiles.isNotEmpty) {
+        turns.add((
+          stepIndex: curStepIdx,
+          label: curLabel,
+          fileUris: curFiles,
+        ));
+      }
+    }
+
+    for (final s in steps) {
+      if (s.kind == ChatStepKind.userInput) {
+        flush();
+        curStepIdx = s.index;
+        final raw = s.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+        curLabel = raw.isEmpty
+            ? 'Turn ${turns.length + 1}'
+            : (raw.length > 52 ? '${raw.substring(0, 52)}…' : raw);
+        curFiles = {};
+      } else if (curStepIdx != null &&
+          s.kind == ChatStepKind.codeAction &&
+          s.fileUri != null &&
+          s.fileUri!.isNotEmpty) {
+        curFiles.add(fileUriToPath(s.fileUri!).replaceAll('\\', '/').toLowerCase());
+      }
+    }
+    flush();
+    return turns;
+  }
+
+  Future<void> _showQuickCommitDialog(BuildContext context, AgyController ctrl) async {
+    final msgCtrl = TextEditingController(text: _commitCtrl.text);
+    var generating = false;
+    var committing = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) {
+          final scheme = Theme.of(dialogCtx).colorScheme;
+          return AlertDialog(
+            title: const Text('Commit Changes'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: msgCtrl,
+                    autofocus: true,
+                    maxLines: 3,
+                    minLines: 2,
+                    decoration: InputDecoration(
+                      hintText: 'Enter commit message…',
+                      filled: true,
+                      fillColor: scheme.surfaceContainerHigh,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: generating
+                          ? null
+                          : () async {
+                              setDialogState(() => generating = true);
+                              final generated = await ctrl.generateCommitMessage();
+                              if (!dialogCtx.mounted) return;
+                              setDialogState(() {
+                                generating = false;
+                                if (generated != null && generated.isNotEmpty) {
+                                  msgCtrl.text = generated;
+                                }
+                              });
+                            },
+                      icon: generating
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.auto_awesome_outlined, size: 16),
+                      label: const Text('Generate message'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: committing ? null : () => Navigator.of(dialogCtx).pop(),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: committing
+                    ? null
+                    : () async {
+                        final text = msgCtrl.text.trim();
+                        if (text.isEmpty) return;
+                        setDialogState(() => committing = true);
+                        await ctrl.gitCommit(text);
+                        _commitCtrl.clear();
+                        await ctrl.refreshActiveDiffs();
+                        if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                      },
+                child: committing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Commit'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    msgCtrl.dispose();
+  }
+
   Widget _buildDiffsTab(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
-    final diffs = ctrl.activeDiffs;
-    final selected = diffs.where((d) => d.uri == _selectedDiffUri).firstOrNull ??
-        (diffs.isNotEmpty ? diffs.first : null);
+    final textTheme = Theme.of(context).textTheme;
+    final allDiffs = ctrl.activeDiffs;
 
-    if (diffs.isEmpty) {
+    if (allDiffs.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
             'No file diffs in the active conversation yet.',
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+            style: textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
           ),
         ),
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-      child: Column(
-        children: [
-          SizedBox(
-            height: 140,
-            child: Material(
-              color: scheme.surface,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: ListView.builder(
-                padding: const EdgeInsets.all(6),
-                itemCount: diffs.length,
-                itemBuilder: (context, i) {
-                  final d = diffs[i];
-                  return ListTile(
-                    dense: true,
-                    selected: d.uri == selected?.uri,
-                    selectedTileColor: scheme.secondaryContainer,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    leading: Icon(
-                      d.isArtifactFile
-                          ? Icons.article_outlined
-                          : Icons.difference_outlined,
-                      size: 16,
-                    ),
-                    title: Text(
-                      d.displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    onTap: () => setState(() => _selectedDiffUri = d.uri),
-                  );
-                },
-              ),
-            ),
+    final turns = _collectReviewTurns(ctrl);
+    final selectedTurn = _selectedTurnStepIndex == null
+        ? null
+        : turns.where((t) => t.stepIndex == _selectedTurnStepIndex).firstOrNull;
+    final visibleDiffs = selectedTurn == null
+        ? allDiffs
+        : allDiffs.where((d) {
+            final norm = fileUriToPath(d.uri).replaceAll('\\', '/').toLowerCase();
+            return selectedTurn.fileUris.contains(norm);
+          }).toList();
+    final diffs = visibleDiffs.isNotEmpty ? visibleDiffs : allDiffs;
+
+    final activeUri = diffs.any((d) => d.uri == _selectedDiffUri)
+        ? _selectedDiffUri!
+        : diffs.first.uri;
+    final allCollapsed = diffs.every((d) => _collapsedDiffUris.contains(d.uri));
+
+    final reviewFiles = diffs.map((d) {
+      final fsPath = fileUriToPath(d.uri);
+      final relDir = _relativeDirFor(d.uri, ctrl);
+      final isImg =
+          AgyController.classifyFilePreviewKind(fsPath) == FilePreviewKind.image;
+      if (isImg) {
+        if (!_headImageBytesCache.containsKey(d.uri)) {
+          _headImageBytesCache[d.uri] = null;
+          final relPath =
+              relDir.isNotEmpty ? '$relDir/${d.displayName}' : d.displayName;
+          ctrl.gitShowHeadBytes(relPath).then((bytes) {
+            if (mounted && bytes != null) {
+              setState(() => _headImageBytesCache[d.uri] = bytes);
+            }
+          });
+        }
+        Uint8List? afterBytes;
+        try {
+          final f = File(fsPath);
+          if (f.existsSync()) afterBytes = f.readAsBytesSync();
+        } catch (_) {}
+        return ReviewDiffFile(
+          uri: d.uri,
+          filePath: fsPath,
+          fileName: d.displayName,
+          displayDir: relDir,
+          diff: const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
+          collapsed: _collapsedDiffUris.contains(d.uri),
+          accepted: _acceptedDiffUris.contains(d.uri),
+          customCardBuilder: (_) => VisualImageDiffCard(
+            filePath: fsPath,
+            fileName: d.displayName,
+            displayDir: relDir,
+            beforeBytes: _headImageBytesCache[d.uri],
+            afterBytes: afterBytes,
+            onOpenFile: () {
+              ctrl.openFile(d.uri);
+              widget.onTabChanged(InspectorTab.files);
+            },
+            onRevertFile: () async {
+              final before = _headImageBytesCache[d.uri];
+              if (before != null) {
+                await File(fsPath).writeAsBytes(before);
+                await ctrl.refreshActiveDiffs();
+              }
+            },
           ),
-          const SizedBox(height: 10),
-          if (selected != null)
-            Expanded(
-              child: Material(
-                color: scheme.surface,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-                clipBehavior: Clip.antiAlias,
-                child: _UnifiedDiffList(
-                  original: selected.originalContent,
-                  modified: selected.modifiedContent,
-                  fontSize: ctrl.settings.codeFontSize - 1,
+        );
+      }
+      final asyncDiff = _cachedDiffOrScheduleAsync(d);
+      return ReviewDiffFile(
+        uri: d.uri,
+        filePath: fsPath,
+        fileName: d.displayName,
+        displayDir: relDir,
+        diff: asyncDiff ??
+            const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
+        loading: asyncDiff == null,
+        collapsed: _collapsedDiffUris.contains(d.uri),
+        accepted: _acceptedDiffUris.contains(d.uri),
+      );
+    }).toList();
+
+    var reviewTotalAdded = 0;
+    var reviewTotalRemoved = 0;
+    for (final rf in reviewFiles) {
+      reviewTotalAdded += rf.diff.addedCount;
+      reviewTotalRemoved += rf.diff.removedCount;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Antigravity 2.0 Review Sub-Toolbar: For Turn selector + total +X -Y + Commit split button
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 2, 10, 8),
+          child: Row(
+            children: [
+              Flexible(
+                child: PopupMenuButton<int?>(
+                  tooltip: 'Filter changes by turn',
+                  padding: EdgeInsets.zero,
+                  onSelected: (val) => setState(() => _selectedTurnStepIndex = val),
+                  itemBuilder: (_) => [
+                    PopupMenuItem<int?>(
+                      value: null,
+                      child: Text('Uncommitted (${allDiffs.length} files)'),
+                    ),
+                    for (final t in turns.reversed)
+                      PopupMenuItem<int?>(
+                        value: t.stepIndex,
+                        child: Text(
+                          t.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainer,
+                      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            selectedTurn?.label ?? 'Uncommitted',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 15,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-            ),
+              if (reviewTotalAdded > 0 || reviewTotalRemoved > 0) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '+$reviewTotalAdded',
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF4CAF50),
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '-$reviewTotalRemoved',
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                    color: scheme.error,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+              const Spacer(),
+              const SizedBox(width: 8),
+              // Primary Commit split button (kequi style)
+              Material(
+                color: scheme.primary,
+                borderRadius: BorderRadius.circular(999),
+                clipBehavior: Clip.antiAlias,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    InkWell(
+                      onTap: () => _showQuickCommitDialog(context, ctrl),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
+                        child: Text(
+                          'Commit',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 16,
+                      color: scheme.onPrimary.withValues(alpha: 0.25),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Commit & Git options',
+                      padding: EdgeInsets.zero,
+                      onSelected: (action) {
+                        if (action == 'commit') {
+                          _showQuickCommitDialog(context, ctrl);
+                        } else if (action == 'git') {
+                          widget.onTabChanged(InspectorTab.git);
+                        } else if (action == 'refresh') {
+                          ctrl.refreshActiveDiffs();
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
+                        PopupMenuItem(value: 'git', child: Text('Open Git panel')),
+                        PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(5, 5, 7, 5),
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 14,
+                          color: scheme.onPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: _expandAllDiffHunks ? 'Collapse unchanged lines' : 'Expand all lines',
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: () => setState(() => _expandAllDiffHunks = !_expandAllDiffHunks),
+                icon: Icon(
+                  _expandAllDiffHunks
+                      ? Icons.unfold_less_rounded
+                      : Icons.unfold_more_rounded,
+                  color: _expandAllDiffHunks ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
+              IconButton(
+                tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: () => setState(() {
+                  if (allCollapsed) {
+                    _collapsedDiffUris.clear();
+                  } else {
+                    _collapsedDiffUris.addAll(diffs.map((d) => d.uri));
+                  }
+                }),
+                icon: Icon(
+                  allCollapsed
+                      ? Icons.expand_more_rounded
+                      : Icons.expand_less_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              IconButton(
+                tooltip: _showReviewSidebar ? 'Hide Agent Edits sidebar' : 'Show Agent Edits sidebar',
+                visualDensity: VisualDensity.compact,
+                iconSize: 16,
+                onPressed: () => setState(() => _showReviewSidebar = !_showReviewSidebar),
+                icon: Icon(
+                  Icons.view_sidebar_outlined,
+                  color: _showReviewSidebar ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Main Review split: stacked multi-file diff on left + Agent Edits sidebar on right
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final showSidebar = _showReviewSidebar && constraints.maxWidth >= 520;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: RepaintBoundary(
+                      child: VirtualizedReviewDiffList(
+                        key: _reviewListKey,
+                        scrollController: _diffScrollCtrl,
+                        files: reviewFiles,
+                        fontSize: ctrl.settings.codeFontSize - 0.5,
+                        expandAllHunks: _expandAllDiffHunks,
+                        padding: EdgeInsets.fromLTRB(
+                          10,
+                          0,
+                          showSidebar ? 6 : 10,
+                          14,
+                        ),
+                        onToggleFileCollapse: (uri) => setState(() {
+                          if (_collapsedDiffUris.contains(uri)) {
+                            _collapsedDiffUris.remove(uri);
+                          } else {
+                            _collapsedDiffUris.add(uri);
+                          }
+                        }),
+                        onAcceptFile: (uri) => setState(() {
+                          if (_acceptedDiffUris.contains(uri)) {
+                            _acceptedDiffUris.remove(uri);
+                          } else {
+                            _acceptedDiffUris.add(uri);
+                            _collapsedDiffUris.add(uri);
+                          }
+                        }),
+                        onRevertFile: (uri) async {
+                          final target = diffs.where((d) => d.uri == uri).firstOrNull;
+                          if (target == null) return;
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (dCtx) => AlertDialog(
+                              title: Text('Revert ${target.displayName}?'),
+                              content: const Text(
+                                'This restores the file on disk to its state before the agent edited it.',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.of(dCtx).pop(false),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.of(dCtx).pop(true),
+                                  child: const Text('Revert'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirmed == true) {
+                            final ok = await ctrl.revertFileDiff(target);
+                            if (ok && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('Reverted ${target.displayName}'),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        onRevertHunk: (uri, hunkIdx) async {
+                          final target = diffs.where((d) => d.uri == uri).firstOrNull;
+                          if (target == null) return;
+                          final patched = revertSingleHunk(
+                            target.originalContent,
+                            target.modifiedContent,
+                            hunkIdx,
+                          );
+                          final ok = await ctrl.writeFileContentAndRefreshDiffs(
+                            uri,
+                            patched,
+                          );
+                          if (ok && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Reverted hunk ${hunkIdx + 1} in ${target.displayName}',
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        },
+                        onOpenFile: (uri) {
+                          ctrl.openFile(uri);
+                          widget.onTabChanged(InspectorTab.files);
+                        },
+                        onCopyPath: (fsPath) {
+                          Clipboard.setData(ClipboardData(text: fsPath));
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Path copied to clipboard'),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        },
+                        onAddLineComment: (uri, fsPath, lineNo, comment) {
+                          final note = '@$fsPath#L$lineNo $comment';
+                          final cur = ctrl.getDraftText(ctrl.activeCascadeId);
+                          ctrl.setDraftText(
+                            ctrl.activeCascadeId,
+                            cur.isEmpty ? note : '$cur\n$note',
+                          );
+                          final fileName = p.basename(fsPath);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Added review comment on $fileName:$lineNo to chat draft',
+                                ),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ),
+                  ),
+                  if (showSidebar)
+                    Container(
+                      width: 196,
+                      padding: const EdgeInsets.fromLTRB(4, 2, 10, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+                            child: Text(
+                              'Agent Edits',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: ListView.builder(
+                              itemCount: diffs.length,
+                              itemBuilder: (context, i) {
+                                final d = diffs[i];
+                                final isSelected = d.uri == activeUri;
+                                final badge = fileTypeBadge(d.uri, scheme);
+                                final relDir = _relativeDirFor(d.uri, ctrl);
+                                final shortDir = relDir.length > 16
+                                    ? '…${relDir.substring(relDir.length - 14)}'
+                                    : relDir;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: Material(
+                                    color: isSelected
+                                        ? scheme.secondaryContainer.withValues(alpha: 0.7)
+                                        : Colors.transparent,
+                                    borderRadius: ExpressiveShape.radius(
+                                      ExpressiveShape.small,
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      onTap: () {
+                                        setState(() {
+                                          _selectedDiffUri = d.uri;
+                                          _collapsedDiffUris.remove(d.uri);
+                                        });
+                                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                                          _scrollToDiffFile(d.uri);
+                                        });
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 6,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              badge.icon,
+                                              size: 13,
+                                              color: badge.color,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Row(
+                                                children: [
+                                                  Flexible(
+                                                    child: Text(
+                                                      d.displayName,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: textTheme.labelSmall?.copyWith(
+                                                        color: isSelected
+                                                            ? scheme.onSecondaryContainer
+                                                            : scheme.onSurface,
+                                                        fontWeight: isSelected
+                                                            ? FontWeight.w600
+                                                            : FontWeight.w500,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  if (shortDir.isNotEmpty) ...[
+                                                    const SizedBox(width: 5),
+                                                    Flexible(
+                                                      flex: 0,
+                                                      child: Text(
+                                                        shortDir,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: textTheme.labelSmall?.copyWith(
+                                                          fontSize: 10.5,
+                                                          color: scheme.onSurfaceVariant
+                                                              .withValues(alpha: 0.7),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Builder(
+                                              builder: (_) {
+                                                final isNew = d.originalContent.isEmpty &&
+                                                    d.modifiedContent.isNotEmpty;
+                                                final isDel = d.modifiedContent.isEmpty &&
+                                                    d.originalContent.isNotEmpty;
+                                                final letter = isNew
+                                                    ? 'U'
+                                                    : (isDel ? 'D' : 'M');
+                                                final color = isNew
+                                                    ? const Color(0xFF4CAF50)
+                                                    : (isDel
+                                                        ? scheme.error
+                                                        : const Color(0xFFE6A23C));
+                                                return Text(
+                                                  letter,
+                                                  style: textTheme.labelSmall?.copyWith(
+                                                    fontFamily: 'Consolas',
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: color,
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _loadGitWorktrees(String repoPath, {bool force = false}) async {
+    if (repoPath.isEmpty || _loadingWorktrees) return;
+    if (!force && _worktreesRepoPath == repoPath) return;
+    _worktreesRepoPath = repoPath;
+    _loadingWorktrees = true;
+    try {
+      final res = await Process.run(
+        'git',
+        ['worktree', 'list', '--porcelain'],
+        workingDirectory: repoPath,
+      );
+      if (res.exitCode != 0 || !mounted) return;
+      final parsed = <({String path, String branch})>[];
+      String? curPath;
+      String curBranch = '';
+      for (final raw in const LineSplitter().convert(res.stdout.toString())) {
+        final line = raw.trim();
+        if (line.startsWith('worktree ')) {
+          if (curPath != null) {
+            parsed.add((path: curPath, branch: curBranch));
+          }
+          curPath = line.substring('worktree '.length).trim();
+          curBranch = '';
+        } else if (line.startsWith('branch ')) {
+          curBranch = line
+              .substring('branch '.length)
+              .replaceFirst('refs/heads/', '')
+              .trim();
+        } else if (line == 'detached') {
+          curBranch = 'detached HEAD';
+        }
+      }
+      if (curPath != null) {
+        parsed.add((path: curPath, branch: curBranch));
+      }
+      if (mounted) {
+        setState(() => _worktrees = parsed);
+      }
+    } catch (_) {
+    } finally {
+      _loadingWorktrees = false;
+    }
+  }
+
+  Future<void> _createWorktreeDialog(
+    BuildContext context,
+    AgyController ctrl,
+    String repoPath,
+  ) async {
+    final branchCtrl = TextEditingController();
+    final branch = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Git Worktree'),
+        content: TextField(
+          controller: branchCtrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'New branch name',
+            hintText: 'feat/my-task',
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(branchCtrl.text.trim()),
+            child: const Text('Create'),
+          ),
         ],
       ),
     );
+    branchCtrl.dispose();
+    if (branch == null || branch.isEmpty) return;
+    final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final targetDir = p.join(
+      p.dirname(repoPath),
+      '${p.basename(repoPath)}-$safeDir',
+    );
+    try {
+      final res = await Process.run(
+        'git',
+        ['worktree', 'add', '-b', branch, targetDir],
+        workingDirectory: repoPath,
+      );
+      if (res.exitCode == 0) {
+        await _loadGitWorktrees(repoPath, force: true);
+        await ctrl.openWorkspace(targetDir);
+      } else if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('git worktree failed: ${res.stderr}')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('git worktree failed: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _refreshGitMeta(AgyController ctrl) async {
+    final branches = await ctrl.gitListBranches();
+    final commits = await ctrl.gitLog(limit: 12);
+    if (!mounted) return;
+    setState(() {
+      _gitBranches = branches;
+      _gitCommits = commits;
+    });
+  }
+
+  Future<void> _runGitAction(
+    BuildContext context,
+    AgyController ctrl,
+    String label,
+    Future<({bool ok, String output})> Function() fn,
+  ) async {
+    if (_gitBusy) return;
+    setState(() => _gitBusy = true);
+    final res = await fn();
+    if (!mounted) return;
+    setState(() => _gitBusy = false);
+    await _refreshGitMeta(ctrl);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.ok
+                ? '$label succeeded${res.output.isNotEmpty ? ': ${res.output.split('\n').first}' : ''}'
+                : '$label failed: ${res.output}',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openGitInlineDiff(AgyController ctrl, String relPath) async {
+    final wsUri = ctrl.settings.activeWorkspaceUri;
+    if (wsUri == null) return;
+    final fsPath = p.join(fileUriToPath(wsUri), relPath);
+    final orig = await ctrl.gitShowHeadFile(relPath);
+    var mod = '';
+    try {
+      final f = File(fsPath);
+      if (await f.exists()) mod = await f.readAsString();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _gitInlineDiffPath = relPath;
+      _gitInlineDiffOrig = orig;
+      _gitInlineDiffMod = mod;
+    });
+  }
+
+  Future<void> _showCreateBranchDialog(
+    BuildContext context,
+    AgyController ctrl,
+  ) async {
+    final nameCtrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Create Branch'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'feature/my-branch'),
+          onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(nameCtrl.text.trim()),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (name != null && name.isNotEmpty && context.mounted) {
+      await _runGitAction(context, ctrl, 'Create branch $name', () => ctrl.gitCreateBranch(name));
+    }
   }
 
   Widget _buildGitTab(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final vcs = ctrl.vcsState;
+    if (vcs.repoPath.isNotEmpty && _gitBranches.isEmpty && _gitCommits.isEmpty && !_gitBusy) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _refreshGitMeta(ctrl));
+    }
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
@@ -572,11 +3262,82 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   Icon(Icons.account_tree_rounded, size: 17, color: scheme.primary),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      vcs.currentRef.isNotEmpty ? vcs.currentRef : 'No Git repo detected',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+                    child: PopupMenuButton<String>(
+                      tooltip: 'Switch or manage branches',
+                      onSelected: (val) async {
+                        if (val == '__create__') {
+                          await _showCreateBranchDialog(context, ctrl);
+                        } else if (val.startsWith('del:')) {
+                          final b = val.substring(4);
+                          await _runGitAction(
+                            context,
+                            ctrl,
+                            'Delete branch $b',
+                            () => ctrl.gitDeleteBranch(b),
+                          );
+                        } else {
+                          await _runGitAction(
+                            context,
+                            ctrl,
+                            'Checkout $val',
+                            () => ctrl.gitCheckoutBranch(val),
+                          );
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: '__create__',
+                          child: Row(
+                            children: [
+                              Icon(Icons.add_rounded, size: 16),
+                              SizedBox(width: 8),
+                              Text('New branch…'),
+                            ],
                           ),
+                        ),
+                        const PopupMenuDivider(),
+                        for (final b in _gitBranches)
+                          PopupMenuItem(
+                            value: b.name,
+                            child: Row(
+                              children: [
+                                Icon(
+                                  b.isCurrent
+                                      ? Icons.check_rounded
+                                      : Icons.account_tree_outlined,
+                                  size: 15,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(child: Text(b.name)),
+                              ],
+                            ),
+                          ),
+                      ],
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              vcs.currentRef.isNotEmpty
+                                  ? vcs.currentRef
+                                  : 'No Git repo detected',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ),
+                          if (vcs.currentRef.isNotEmpty) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 16,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
                   if (vcs.currentRef.isNotEmpty)
@@ -589,6 +3350,65 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     ),
                 ],
               ),
+              if (vcs.currentRef.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.sync_rounded, size: 14),
+                      label: const Text('Fetch'),
+                      onPressed: _gitBusy
+                          ? null
+                          : () => _runGitAction(context, ctrl, 'Fetch', ctrl.gitFetch),
+                    ),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.download_rounded, size: 14),
+                      label: const Text('Pull'),
+                      onPressed: _gitBusy
+                          ? null
+                          : () => _runGitAction(context, ctrl, 'Pull', ctrl.gitPull),
+                    ),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.upload_rounded, size: 14),
+                      label: const Text('Push'),
+                      onPressed: _gitBusy
+                          ? null
+                          : () => _runGitAction(context, ctrl, 'Push', ctrl.gitPush),
+                    ),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.inventory_2_outlined, size: 14),
+                      label: const Text('Stash'),
+                      onPressed: _gitBusy
+                          ? null
+                          : () => _runGitAction(
+                              context,
+                              ctrl,
+                              'Stash',
+                              () => ctrl.gitStashPush(),
+                            ),
+                    ),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      avatar: const Icon(Icons.unarchive_outlined, size: 14),
+                      label: const Text('Pop'),
+                      onPressed: _gitBusy
+                          ? null
+                          : () => _runGitAction(
+                              context,
+                              ctrl,
+                              'Stash pop',
+                              ctrl.gitStashPop,
+                            ),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 10),
               Material(
                 color: scheme.surfaceContainerLow,
@@ -613,6 +3433,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           ? () async {
                               await ctrl.gitCommit(_commitCtrl.text);
                               _commitCtrl.clear();
+                              await _refreshGitMeta(ctrl);
                             }
                           : null,
                       child: const Text('Commit'),
@@ -635,6 +3456,53 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ],
           ),
         ),
+        if (_gitInlineDiffPath != null) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 240,
+            child: Material(
+              color: scheme.surface,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  Container(
+                    color: scheme.surfaceContainer,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Diff: $_gitInlineDiffPath',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  fontFamily: 'Consolas',
+                                ),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 15,
+                          onPressed: () => setState(() => _gitInlineDiffPath = null),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: UnifiedDiffViewer(
+                      filePath: _gitInlineDiffPath!,
+                      original: _gitInlineDiffOrig,
+                      modified: _gitInlineDiffMod,
+                      fontSize: ctrl.settings.codeFontSize - 0.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         if (vcs.stagedChanges.isNotEmpty) ...[
           ExpressiveSectionHeader('Staged (${vcs.stagedChanges.length})'),
           ExpressiveGroup(
@@ -644,6 +3512,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 ExpressiveGroupTile(
                   color: scheme.surface,
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  onTap: () => _openGitInlineDiff(ctrl, c.path),
                   child: Row(
                     children: [
                       Expanded(
@@ -676,6 +3545,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 ExpressiveGroupTile(
                   color: scheme.surface,
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  onTap: () => _openGitInlineDiff(ctrl, c.path),
                   child: Row(
                     children: [
                       Expanded(
@@ -685,6 +3555,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 15,
+                        tooltip: 'Discard changes',
+                        onPressed: () => _runGitAction(
+                          context,
+                          ctrl,
+                          'Discard ${p.basename(c.path)}',
+                          () => ctrl.gitDiscardFile(c.path),
+                        ),
+                        icon: Icon(Icons.undo_rounded, color: scheme.error),
                       ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
@@ -699,6 +3581,133 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ],
           ),
         ],
+        if (_gitCommits.isNotEmpty) ...[
+          ExpressiveSectionHeader('Recent Commits (${_gitCommits.length})'),
+          ExpressiveGroup(
+            outerCorner: ExpressiveShape.large,
+            children: [
+              for (final cm in _gitCommits)
+                ExpressiveGroupTile(
+                  color: scheme.surface,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  child: Row(
+                    children: [
+                      Text(
+                        cm.hash,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              fontFamily: 'Consolas',
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          cm.subject,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        cm.when,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
+        if (vcs.repoPath.isNotEmpty) ...[
+          Builder(
+            builder: (context) {
+              if (_worktreesRepoPath != vcs.repoPath && !_loadingWorktrees) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  _loadGitWorktrees(vcs.repoPath);
+                });
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ExpressiveSectionHeader(
+                          'Worktrees (${_worktrees.length})',
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () =>
+                            _createWorktreeDialog(context, ctrl, vcs.repoPath),
+                        icon: const Icon(Icons.add_rounded, size: 15),
+                        label: const Text('New'),
+                      ),
+                    ],
+                  ),
+                  if (_worktrees.isNotEmpty)
+                    ExpressiveGroup(
+                      outerCorner: ExpressiveShape.large,
+                      children: [
+                        for (final wt in _worktrees)
+                          ExpressiveGroupTile(
+                            color: scheme.surface,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            onTap: () => ctrl.openWorkspace(wt.path),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.account_tree_outlined,
+                                  size: 15,
+                                  color: scheme.primary,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        wt.branch.isNotEmpty
+                                            ? wt.branch
+                                            : p.basename(wt.path),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(fontWeight: FontWeight.w600),
+                                      ),
+                                      Text(
+                                        wt.path,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                              fontFamily: 'Consolas',
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
       ],
     );
   }
@@ -707,6 +3716,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scheme = Theme.of(context).colorScheme;
     final terms = ctrl.terminals;
     final active = ctrl.activeTerminal;
+    final secondary = _splitTerminalMode
+        ? terms
+            .where((t) =>
+                t.terminalId == _secondaryTerminalId ||
+                (t.terminalId != active?.terminalId && _secondaryTerminalId == null))
+            .firstOrNull
+        : null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
@@ -743,6 +3759,25 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   ),
                 ),
               ),
+              if (terms.length >= 2)
+                IconButton(
+                  tooltip: _splitTerminalMode ? 'Single terminal' : 'Split terminals',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() {
+                    _splitTerminalMode = !_splitTerminalMode;
+                    if (_splitTerminalMode) {
+                      _secondaryTerminalId = terms
+                          .where((t) => t.terminalId != active?.terminalId)
+                          .firstOrNull
+                          ?.terminalId;
+                    }
+                  }),
+                  icon: Icon(
+                    Icons.vertical_split_outlined,
+                    size: 17,
+                    color: _splitTerminalMode ? scheme.primary : null,
+                  ),
+                ),
               if (active != null)
                 IconButton(
                   tooltip: 'Send Ctrl+C',
@@ -754,38 +3789,43 @@ class _InspectorPanelState extends State<InspectorPanel> {
           ),
           const SizedBox(height: 8),
           Expanded(
-            child: Material(
-              color: scheme.surfaceContainerLowest,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: active == null
-                  ? Center(
+            child: active == null
+                ? Material(
+                    color: scheme.surfaceContainerLowest,
+                    borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                    child: Center(
                       child: Text(
-                        'Tap New to open a PTY terminal',
+                        'Tap New to open an interactive ANSI PTY terminal',
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
                       ),
-                    )
-                  : Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: SingleChildScrollView(
-                        controller: _termScrollCtrl,
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          child: SelectableText(
-                            active.output.replaceAll(_ansiRe, ''),
-                            style: TextStyle(
-                              fontFamily: 'Consolas',
-                              fontSize: ctrl.settings.codeFontSize - 0.5,
-                              height: 1.4,
-                              color: scheme.onSurface,
-                            ),
-                          ),
+                    ),
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: AnsiTerminalView(
+                          output: active.output,
+                          fontSize: ctrl.settings.codeFontSize - 0.5,
+                          scrollController: _termScrollCtrl,
+                          onSendInput: (seq) =>
+                              ctrl.sendTerminalInput(active.terminalId, seq),
                         ),
                       ),
-                    ),
-            ),
+                      if (secondary != null) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: AnsiTerminalView(
+                            output: secondary.output,
+                            fontSize: ctrl.settings.codeFontSize - 0.5,
+                            onSendInput: (seq) =>
+                                ctrl.sendTerminalInput(secondary.terminalId, seq),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
           ),
           if (active != null) ...[
             const SizedBox(height: 8),
@@ -814,7 +3854,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           fontSize: ctrl.settings.codeFontSize - 0.5,
                         ),
                         decoration: const InputDecoration(
-                          hintText: 'Run command…',
+                          hintText: 'Run command or click terminal above for direct TTY…',
                           border: InputBorder.none,
                           isDense: true,
                         ),
@@ -832,61 +3872,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
           ],
         ],
       ),
-    );
-  }
-}
-
-class _UnifiedDiffList extends StatelessWidget {
-  const _UnifiedDiffList({
-    required this.original,
-    required this.modified,
-    required this.fontSize,
-  });
-
-  final String original;
-  final String modified;
-  final double fontSize;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final oldLines = original.split('\n');
-    final newLines = modified.split('\n');
-    final oldSet = oldLines.toSet();
-    final newSet = newLines.toSet();
-
-    final rows = <(String, String, Color?)>[];
-    for (final l in oldLines) {
-      if (!newSet.contains(l)) {
-        rows.add(('-', l, scheme.errorContainer.withValues(alpha: 0.35)));
-      }
-    }
-    for (final l in newLines) {
-      if (!oldSet.contains(l)) {
-        rows.add(('+', l, scheme.tertiaryContainer.withValues(alpha: 0.38)));
-      } else {
-        rows.add((' ', l, null));
-      }
-    }
-
-    return ListView.builder(
-      padding: const EdgeInsets.all(8),
-      itemCount: rows.length,
-      itemBuilder: (context, i) {
-        final r = rows[i];
-        return Container(
-          color: r.$3,
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          child: Text(
-            '${r.$1} ${r.$2}',
-            style: TextStyle(
-              fontFamily: 'Consolas',
-              fontSize: fontSize,
-              height: 1.35,
-            ),
-          ),
-        );
-      },
     );
   }
 }

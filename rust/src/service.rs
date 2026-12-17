@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -8,18 +9,14 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::config::{
-    apply_prevent_sleep, discover_language_server_binary, load_settings, profile_gemini_dir,
+    apply_prevent_sleep, discover_language_server_binary_in, load_settings, profile_gemini_dir,
     save_settings, ClientSettings,
 };
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
-use crate::patcher::{
-    patched_binary_path, query_process_stats, resolve_launch_binary, supports_wal_passive_patch,
-    PatchStatusReport,
-};
 use crate::server::{spawn_language_server, RunningServer, ServerEvent, ServerStatus};
 
-const MAX_EVENT_QUEUE: usize = 4096;
+const MAX_EVENT_QUEUE: usize = 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -77,6 +74,7 @@ pub struct AgyService {
     logs: Arc<Mutex<VecDeque<String>>>,
     events: Arc<Mutex<VecDeque<CoreEvent>>>,
     streams: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    start_generation: Arc<AtomicU64>,
 }
 
 impl AgyService {
@@ -99,6 +97,7 @@ impl AgyService {
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             events: Arc::new(Mutex::new(VecDeque::with_capacity(256))),
             streams: Arc::new(Mutex::new(HashMap::new())),
+            start_generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -167,37 +166,22 @@ impl AgyService {
     }
 
     pub fn discover_binary(&self) -> Option<String> {
-        let configured = self.get_settings().language_server_path;
-        discover_language_server_binary(configured.as_deref())
-            .map(|p| p.to_string_lossy().to_string())
+        let settings = self.get_settings();
+        discover_language_server_binary_in(
+            settings.language_server_path.as_deref(),
+            settings.managed_backends_dir.as_deref(),
+        )
+        .map(|p| p.to_string_lossy().to_string())
     }
 
-    pub fn get_patch_status(&self) -> PatchStatusReport {
+    pub fn get_alpha_gate_status(&self) -> crate::alpha_patch::AlphaGateStatus {
         let settings = self.get_settings();
-        let status = self.get_status();
-        let dir = self.data_dir.lock().ok().and_then(|g| g.clone());
-        let orig = discover_language_server_binary(settings.language_server_path.as_deref());
-        let patched_path = orig
-            .as_ref()
-            .map(|p| patched_binary_path(dir.as_deref(), p));
-        let wal_supported = orig
-            .as_ref()
-            .map(|p| supports_wal_passive_patch(p))
-            .unwrap_or(false);
-        let active_path = status.binary_path.clone();
-        let using_patched = match (&active_path, &patched_path) {
-            (Some(a), Some(p)) => std::path::Path::new(a) == p.as_path(),
-            _ => false,
-        };
-        PatchStatusReport {
-            original_binary_path: orig.map(|p| p.to_string_lossy().to_string()),
-            active_binary_path: active_path,
-            patched_binary_path: patched_path.map(|p| p.to_string_lossy().to_string()),
-            wal_passive_supported: wal_supported,
-            wal_passive_enabled: settings.patch_wal_passive,
-            using_patched_binary: using_patched,
-            process_stats: query_process_stats(status.pid),
-        }
+        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
+        let binary = discover_language_server_binary_in(
+            settings.language_server_path.as_deref(),
+            settings.managed_backends_dir.as_deref(),
+        );
+        crate::alpha_patch::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
     }
 
     fn resolve_profile_isolation(
@@ -223,10 +207,13 @@ impl AgyService {
         // Stop any existing server first.
         let _ = self.stop_server();
 
-        let explicit = opts
-            .binary_path
-            .or_else(|| self.get_settings().language_server_path);
-        let binary_path = discover_language_server_binary(explicit.as_deref()).ok_or_else(|| {
+        let settings = self.get_settings();
+        let explicit = opts.binary_path.or(settings.language_server_path);
+        let binary_path = discover_language_server_binary_in(
+            explicit.as_deref(),
+            settings.managed_backends_dir.as_deref(),
+        )
+        .ok_or_else(|| {
             let msg = explicit.unwrap_or_else(|| {
                 "Antigravity language_server binary not found in default locations".to_string()
             });
@@ -267,21 +254,16 @@ impl AgyService {
 
         let settings = self.get_settings();
         let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
-        let launch_path = resolve_launch_binary(
-            &binary_path,
-            data_dir.as_deref(),
-            settings.patch_wal_passive,
-        )
-        .unwrap_or_else(|_| binary_path.clone());
-
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
         let spawned = self.rt.block_on(spawn_language_server(
-            launch_path,
+            binary_path.clone(),
             opts.app_data_dir,
             gemini_dir,
             force_file_storage,
             settings.kill_on_exit_job,
+            settings.alpha_channel_override,
+            data_dir,
             logs,
             on_event,
         ));
@@ -321,6 +303,7 @@ impl AgyService {
     }
 
     pub fn stop_server(&self) -> CoreResult<ServerStatus> {
+        self.start_generation.fetch_add(1, Ordering::SeqCst);
         self.stop_all_streams();
         if let Ok(mut c) = self.client_cache.lock() {
             *c = None;
@@ -420,10 +403,12 @@ impl AgyService {
     }
 
     pub fn start_server_async(&self, opts: StartServerOptions) {
-        let explicit = opts
-            .binary_path
-            .or_else(|| self.get_settings().language_server_path);
-        let binary_path = match discover_language_server_binary(explicit.as_deref()) {
+        let settings = self.get_settings();
+        let explicit = opts.binary_path.or(settings.language_server_path);
+        let binary_path = match discover_language_server_binary_in(
+            explicit.as_deref(),
+            settings.managed_backends_dir.as_deref(),
+        ) {
             Some(p) => p,
             None => {
                 let msg = explicit.unwrap_or_else(|| {
@@ -451,6 +436,8 @@ impl AgyService {
             last_error: None,
         });
 
+        let gen = self.start_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let start_generation = Arc::clone(&self.start_generation);
         let running = Arc::clone(&self.running);
         let client_cache = Arc::clone(&self.client_cache);
         let status_arc = Arc::clone(&self.status);
@@ -458,9 +445,9 @@ impl AgyService {
         let events = Arc::clone(&self.events);
         let app_data_dir = opts.app_data_dir.clone();
         let settings = self.get_settings();
-        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
-        let patch_wal_passive = settings.patch_wal_passive;
         let kill_on_exit_job = settings.kill_on_exit_job;
+        let alpha_channel_override = settings.alpha_channel_override;
+        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
 
@@ -471,20 +458,12 @@ impl AgyService {
                     old.terminate().await;
                 }
             }
+            if start_generation.load(Ordering::SeqCst) != gen {
+                return;
+            }
             if let Ok(mut l) = logs.lock() {
                 l.clear();
             }
-
-            let launch_path = match tokio::task::spawn_blocking({
-                let orig = binary_path.clone();
-                let dir = data_dir.clone();
-                move || resolve_launch_binary(&orig, dir.as_deref(), patch_wal_passive)
-            })
-            .await
-            {
-                Ok(Ok(p)) => p,
-                _ => binary_path.clone(),
-            };
 
             let events_for_cb = Arc::clone(&events);
             let on_event = Arc::new(move |ev: ServerEvent| match ev {
@@ -500,17 +479,25 @@ impl AgyService {
             });
 
             match spawn_language_server(
-                launch_path,
+                binary_path.clone(),
                 app_data_dir,
                 gemini_dir,
                 force_file_storage,
                 kill_on_exit_job,
+                alpha_channel_override,
+                data_dir,
                 logs,
                 on_event,
             )
             .await
             {
-                Ok(srv) => {
+                Ok(mut srv) => {
+                    // If another start/stop superseded this spawn, kill the newly spawned
+                    // process immediately so phantom language_server instances never leak.
+                    if start_generation.load(Ordering::SeqCst) != gen {
+                        srv.terminate().await;
+                        return;
+                    }
                     let next = ServerStatus {
                         state: "running".to_string(),
                         port: srv.port,
@@ -524,7 +511,9 @@ impl AgyService {
                     }
                     {
                         let mut guard = running.lock().await;
-                        *guard = Some(srv);
+                        if let Some(mut old) = guard.replace(srv) {
+                            old.terminate().await;
+                        }
                     }
                     if let Ok(mut s) = status_arc.lock() {
                         *s = next.clone();
@@ -532,6 +521,9 @@ impl AgyService {
                     Self::push_event_into(&events, CoreEvent::ServerStatus { status: next });
                 }
                 Err(err) => {
+                    if start_generation.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
                     let next = ServerStatus {
                         state: "error".to_string(),
                         port: 0,
@@ -631,6 +623,9 @@ impl AgyService {
             } else {
                 break;
             }
+        }
+        if q.is_empty() && q.capacity() > 512 {
+            q.shrink_to(256);
         }
         out
     }

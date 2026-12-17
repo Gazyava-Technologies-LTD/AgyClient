@@ -71,6 +71,28 @@ ThemeData buildAgyTheme({
     popupMenuTheme: components.popupMenu.copyWith(
       color: scheme.surfaceContainerHigh,
     ),
+    tooltipTheme: TooltipThemeData(
+      waitDuration: const Duration(milliseconds: 400),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      textStyle: textTheme.labelSmall?.copyWith(
+        color: scheme.onSurface,
+        height: 1.4,
+      ),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: brightness == Brightness.dark ? 0.35 : 0.12),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+    ),
     segmentedButtonTheme: components.segmentedButton,
     progressIndicatorTheme: components.progressIndicator,
     sliderTheme: components.slider,

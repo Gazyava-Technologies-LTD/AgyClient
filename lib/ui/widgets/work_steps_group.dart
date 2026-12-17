@@ -1,0 +1,676 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models.dart';
+import 'code_syntax.dart';
+
+/// Compact, Antigravity 2.0 1:1 collapsible group of intermediate agent work
+/// steps (`Worked for Xs ⌄` / `Explored N files, edited M files, ran K commands`).
+///
+/// Replaces stacks of oversized pill cards with a single quiet expandable line
+/// and indented sub-rows with colored diffs and bounded scrollable terminal logs.
+class WorkStepsGroupCard extends StatefulWidget {
+  const WorkStepsGroupCard({
+    super.key,
+    required this.steps,
+    required this.showThinking,
+    required this.codeFontSize,
+    required this.isActiveTurn,
+    this.focusTitle,
+    this.onOpenFile,
+  });
+
+  final List<ChatStep> steps;
+  final bool showThinking;
+  final double codeFontSize;
+  final bool isActiveTurn;
+  final String? focusTitle;
+  final ValueChanged<String>? onOpenFile;
+
+  @override
+  State<WorkStepsGroupCard> createState() => _WorkStepsGroupCardState();
+}
+
+class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
+  bool? _userExpandedOverride;
+  final Set<int> _expandedStepIndices = <int>{};
+  Timer? _liveTicker;
+
+  bool get _hasRunningStep => widget.steps.any((s) => s.isRunning);
+
+  @override
+  void initState() {
+    super.initState();
+    _syncLiveTicker();
+  }
+
+  void _syncLiveTicker() {
+    final shouldTick = widget.isActiveTurn;
+    if (shouldTick && _liveTicker == null) {
+      _liveTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!shouldTick && _liveTicker != null) {
+      _liveTicker?.cancel();
+      _liveTicker = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _liveTicker?.cancel();
+    super.dispose();
+  }
+
+  bool get _expanded {
+    if (_userExpandedOverride != null) return _userExpandedOverride!;
+    // Match Antigravity 2.0: auto-expand only the live active focus phase;
+    // all completed previous phases stay collapsed as `Worked for Xm >`.
+    return widget.isActiveTurn &&
+        (widget.focusTitle != null && widget.focusTitle!.isNotEmpty);
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkStepsGroupCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncLiveTicker();
+    // When an active phase finishes, let it collapse back to `Worked for Xm >`
+    // unless the user explicitly toggled it after completion.
+    if (oldWidget.isActiveTurn && !widget.isActiveTurn) {
+      _userExpandedOverride = null;
+    }
+  }
+
+  Duration? _computeGroupDuration() {
+    DateTime? firstStart;
+    DateTime? lastEnd;
+    Duration summed = Duration.zero;
+    for (final s in widget.steps) {
+      if (s.startedAt != null &&
+          (firstStart == null || s.startedAt!.isBefore(firstStart))) {
+        firstStart = s.startedAt;
+      }
+      if (s.completedAt != null &&
+          (lastEnd == null || s.completedAt!.isAfter(lastEnd))) {
+        lastEnd = s.completedAt;
+      }
+      final d = s.effectiveThinkingDuration;
+      if (d != null) summed += d;
+    }
+    if (firstStart != null) {
+      final end = lastEnd ?? (widget.isActiveTurn ? DateTime.now() : null);
+      if (end != null && !end.isBefore(firstStart)) {
+        return end.difference(firstStart);
+      }
+    }
+    return summed > Duration.zero ? summed : null;
+  }
+
+  String _groupHeaderLabel() {
+    final steps = widget.steps;
+    final focus = widget.focusTitle?.trim() ?? '';
+    final totalDur = _computeGroupDuration();
+
+    if (widget.isActiveTurn && focus.isNotEmpty) {
+      if (totalDur != null && totalDur.inSeconds >= 1) {
+        return '$focus  ${formatThoughtDuration(totalDur)}';
+      }
+      return focus;
+    }
+
+    if (_hasRunningStep) {
+      if (focus.isNotEmpty) return focus;
+      final running = steps.lastWhere((s) => s.isRunning, orElse: () => steps.last);
+      if (running.kind == ChatStepKind.plannerResponse) {
+        return 'Thinking…';
+      }
+      if (running.kind == ChatStepKind.runCommand && running.title != 'Run Command') {
+        return 'Running ${running.title.toLowerCase()}…';
+      }
+      if (running.kind == ChatStepKind.codeAction && running.text.isNotEmpty) {
+        return 'Editing ${running.text}…';
+      }
+      if (running.kind == ChatStepKind.viewFile && running.text.isNotEmpty) {
+        return 'Reading ${running.text}…';
+      }
+      return 'Working…';
+    }
+
+    // Match Antigravity 2.0 completed work phase line: `Worked for 3m`
+    if (totalDur != null && totalDur.inMilliseconds >= 500) {
+      return 'Worked for ${formatThoughtDuration(totalDur)}';
+    }
+    final summary = _compactActionSummary(steps);
+    return summary.isNotEmpty ? summary : 'Worked for 1s';
+  }
+
+  String _compactActionSummary(List<ChatStep> steps) {
+    var reads = 0;
+    var edits = 0;
+    var cmds = 0;
+    var searches = 0;
+    var mcp = 0;
+    for (final s in steps) {
+      switch (s.kind) {
+        case ChatStepKind.viewFile:
+          reads++;
+        case ChatStepKind.codeAction:
+          edits++;
+        case ChatStepKind.runCommand:
+          cmds++;
+        case ChatStepKind.search:
+          searches++;
+        case ChatStepKind.mcpTool:
+          mcp++;
+        default:
+          break;
+      }
+    }
+    final parts = <String>[
+      if (reads > 0) 'read $reads ${reads == 1 ? 'file' : 'files'}',
+      if (edits > 0) 'edited $edits ${edits == 1 ? 'file' : 'files'}',
+      if (cmds > 0) 'ran $cmds ${cmds == 1 ? 'command' : 'commands'}',
+      if (searches > 0) '$searches ${searches == 1 ? 'search' : 'searches'}',
+      if (mcp > 0) '$mcp MCP ${mcp == 1 ? 'call' : 'calls'}',
+    ];
+    if (parts.isEmpty) return '';
+    final joined = parts.join(', ');
+    return joined[0].toUpperCase() + joined.substring(1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final visibleSteps = widget.steps.where((s) {
+      if (s.kind == ChatStepKind.plannerResponse) {
+        return (widget.showThinking && s.thinking.trim().isNotEmpty) ||
+            s.text.trim().isNotEmpty;
+      }
+      return true;
+    }).toList();
+
+    if (visibleSteps.isEmpty) return const SizedBox.shrink();
+
+    final isRunning = _hasRunningStep;
+    final headerText = _groupHeaderLabel();
+    final taskStepCount = widget.steps
+        .where((s) => s.kind == ChatStepKind.taskBoundary)
+        .length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _userExpandedOverride = !_expanded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isRunning && (widget.focusTitle == null || widget.focusTitle!.isEmpty)) ...[
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Flexible(
+                  child: Text(
+                    headerText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                AnimatedRotation(
+                  turns: _expanded ? 0.25 : 0.0,
+                  duration: ExpressiveMotion.durationFast,
+                  curve: ExpressiveMotion.emphasizedDecelerate,
+                  child: Icon(
+                    Icons.keyboard_arrow_right_rounded,
+                    size: 16,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                  ),
+                ),
+                if (taskStepCount > 0) ...[
+                  const SizedBox(width: 10),
+                  Icon(
+                    Icons.check_circle_outline_rounded,
+                    size: 13,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '$taskStepCount ${taskStepCount == 1 ? 'step' : 'steps'}',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.topLeft,
+          child: _expanded
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 12, top: 2, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final step in visibleSteps)
+                        _buildCompactStepRow(context, step, scheme, textTheme),
+                      if (widget.isActiveTurn &&
+                          widget.focusTitle != null &&
+                          widget.focusTitle!.trim().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 6, 6, 2),
+                          child: Text(
+                            widget.focusTitle!.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompactStepRow(
+    BuildContext context,
+    ChatStep step,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final isOpen = _expandedStepIndices.contains(step.index);
+    final isProgressUpdate = step.kind == ChatStepKind.plannerResponse &&
+        step.text.trim().isNotEmpty;
+    final hasExpandableBody = switch (step.kind) {
+      ChatStepKind.plannerResponse =>
+        step.thinking.trim().isNotEmpty || isProgressUpdate,
+      ChatStepKind.runCommand =>
+        step.codeOrOutput.trim().isNotEmpty || step.text.trim().isNotEmpty,
+      ChatStepKind.codeAction => step.codeOrOutput.trim().isNotEmpty,
+      ChatStepKind.viewFile => step.codeOrOutput.trim().isNotEmpty,
+      ChatStepKind.mcpTool => step.codeOrOutput.trim().isNotEmpty,
+      ChatStepKind.taskBoundary => step.text.trim().isNotEmpty,
+      _ => step.codeOrOutput.trim().isNotEmpty,
+    };
+
+    final icon = switch (step.kind) {
+      ChatStepKind.plannerResponse => isProgressUpdate
+          ? Icons.chat_bubble_outline_rounded
+          : Icons.psychology_outlined,
+      ChatStepKind.viewFile => Icons.description_outlined,
+      ChatStepKind.codeAction => Icons.edit_note_rounded,
+      ChatStepKind.runCommand => Icons.terminal_rounded,
+      ChatStepKind.search => Icons.search_rounded,
+      ChatStepKind.mcpTool => Icons.extension_outlined,
+      ChatStepKind.taskBoundary => Icons.checklist_rounded,
+      _ => Icons.handyman_outlined,
+    };
+
+    String primaryLabel;
+    String secondaryLabel = '';
+    if (step.kind == ChatStepKind.plannerResponse) {
+      if (isProgressUpdate) {
+        primaryLabel = '';
+        secondaryLabel = step.text.trim().replaceAll('\n', ' ');
+      } else {
+        final dur = step.effectiveThinkingDuration;
+        primaryLabel = dur != null
+            ? 'Thought for ${formatThoughtDuration(dur)}'
+            : 'Thought process';
+      }
+    } else if (step.kind == ChatStepKind.viewFile) {
+      primaryLabel = 'Analyzed';
+      secondaryLabel = step.subtitle.isNotEmpty
+          ? '${step.text} #${step.subtitle}'
+          : step.text;
+    } else if (step.kind == ChatStepKind.codeAction) {
+      primaryLabel = step.title.isNotEmpty ? step.title : 'Edited';
+      secondaryLabel = step.text;
+    } else if (step.kind == ChatStepKind.runCommand) {
+      final hasSummary = step.title.isNotEmpty && step.title != 'Run Command';
+      primaryLabel = 'Ran';
+      secondaryLabel = hasSummary
+          ? '${step.title[0].toLowerCase()}${step.title.substring(1)}'
+          : step.text;
+    } else if (step.kind == ChatStepKind.taskBoundary) {
+      primaryLabel = step.title;
+      secondaryLabel = step.subtitle;
+    } else {
+      primaryLabel = step.title;
+      secondaryLabel = step.text;
+    }
+
+    final fileBadge = (step.kind == ChatStepKind.viewFile ||
+            step.kind == ChatStepKind.codeAction)
+        ? fileTypeBadge(step.text, scheme)
+        : null;
+    final hasCommandSummary = step.kind == ChatStepKind.runCommand &&
+        step.title.isNotEmpty &&
+        step.title != 'Run Command';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: hasExpandableBody
+                ? () {
+                    setState(() {
+                      if (isOpen) {
+                        _expandedStepIndices.remove(step.index);
+                      } else {
+                        _expandedStepIndices.add(step.index);
+                      }
+                    });
+                  }
+                : (step.fileUri != null && widget.onOpenFile != null
+                    ? () => widget.onOpenFile!(step.fileUri!)
+                    : null),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3.5),
+              child: Row(
+                children: [
+                  if (step.isRunning) ...[
+                    SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.7,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ] else if (fileBadge == null &&
+                      step.kind != ChatStepKind.runCommand) ...[
+                    Icon(
+                      icon,
+                      size: 13.5,
+                      color: step.kind == ChatStepKind.taskBoundary
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant.withValues(alpha: 0.8),
+                    ),
+                    const SizedBox(width: 7),
+                  ],
+                  if (primaryLabel.isNotEmpty) ...[
+                    Text(
+                      primaryLabel,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                    if (fileBadge != null) ...[
+                      const SizedBox(width: 6),
+                      Icon(fileBadge.icon, size: 13.5, color: fileBadge.color),
+                    ],
+                    if (secondaryLabel.isNotEmpty) const SizedBox(width: 5),
+                  ],
+                  if (secondaryLabel.isNotEmpty)
+                    Flexible(
+                      child: Text(
+                        secondaryLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          fontFamily: (step.kind == ChatStepKind.runCommand &&
+                                      !hasCommandSummary) ||
+                                  step.kind == ChatStepKind.viewFile ||
+                                  step.kind == ChatStepKind.codeAction
+                              ? 'Consolas'
+                              : null,
+                          color: step.kind == ChatStepKind.runCommand &&
+                                  hasCommandSummary
+                              ? scheme.onSurfaceVariant
+                              : scheme.onSurface.withValues(alpha: 0.9),
+                        ),
+                      ),
+                    ),
+                  if (step.kind == ChatStepKind.codeAction &&
+                      step.subtitle.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    _diffStatsBadge(step.subtitle, scheme, textTheme),
+                  ],
+                  if (step.kind == ChatStepKind.runCommand &&
+                      step.exitCode != null &&
+                      step.exitCode != 0) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '· Exited with code ${step.exitCode}',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.error.withValues(alpha: 0.88),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                  if (hasExpandableBody) ...[
+                    const SizedBox(width: 4),
+                    AnimatedRotation(
+                      turns: isOpen ? 0.25 : 0.0,
+                      duration: ExpressiveMotion.durationFast,
+                      curve: ExpressiveMotion.emphasizedDecelerate,
+                      child: Icon(
+                        Icons.keyboard_arrow_right_rounded,
+                        size: 14,
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            alignment: Alignment.topLeft,
+            child: (isOpen && hasExpandableBody)
+                ? Padding(
+                    padding: const EdgeInsets.only(left: 20, top: 4, bottom: 6),
+                    child: _buildExpandedBody(context, step, scheme, textTheme),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _diffStatsBadge(String statStr, ColorScheme scheme, TextTheme textTheme) {
+    final parts = statStr.split(' ');
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final part in parts)
+          if (part.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Text(
+                part,
+                style: textTheme.labelSmall?.copyWith(
+                  fontFamily: 'Consolas',
+                  fontWeight: FontWeight.w600,
+                  color: part.startsWith('+')
+                      ? const Color(0xFF4CAF50)
+                      : (part.startsWith('-')
+                          ? scheme.error
+                          : scheme.onSurfaceVariant),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+
+  Widget _buildExpandedBody(
+    BuildContext context,
+    ChatStep step,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    if (step.kind == ChatStepKind.plannerResponse ||
+        step.kind == ChatStepKind.taskBoundary) {
+      final bodyText = step.text.trim().isNotEmpty
+          ? step.text.trim()
+          : step.thinking.trim();
+      return Container(
+        constraints: const BoxConstraints(maxHeight: 220),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        ),
+        child: SingleChildScrollView(
+          child: SelectableText(
+            bodyText,
+            style: textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              height: 1.45,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (step.kind == ChatStepKind.codeAction) {
+      final lines = step.codeOrOutput.split('\n');
+      return Container(
+        constraints: const BoxConstraints(maxHeight: 260),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLowest,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final line in lines)
+                Container(
+                  color: line.startsWith('+ ')
+                      ? const Color(0xFF2E7D32).withValues(alpha: 0.18)
+                      : (line.startsWith('- ')
+                          ? scheme.error.withValues(alpha: 0.16)
+                          : Colors.transparent),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
+                  child: SelectableText(
+                    line,
+                    style: TextStyle(
+                      fontFamily: 'Consolas',
+                      fontSize: widget.codeFontSize - 1,
+                      height: 1.38,
+                      color: line.startsWith('+ ')
+                          ? const Color(0xFF81C784)
+                          : (line.startsWith('- ')
+                              ? scheme.error
+                              : scheme.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Terminal / Run Command or View File / MCP output: bounded scrollable box
+    // matching Antigravity 2.0 (`cwd $ cmd` header + scrollable log).
+    final shortCwd = step.subtitle.length > 36
+        ? '…${step.subtitle.substring(step.subtitle.length - 35)}'
+        : step.subtitle;
+    final outputText = step.codeOrOutput.trim();
+
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty)
+            Container(
+              color: scheme.surfaceContainerLow,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      shortCwd.isNotEmpty
+                          ? '$shortCwd \$ ${step.text}'
+                          : '\$ ${step.text}',
+                      maxLines: 2,
+                      style: TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: widget.codeFontSize - 1,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => Clipboard.setData(ClipboardData(text: step.text)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.copy_rounded,
+                        size: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (outputText.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(10),
+                child: SelectableText(
+                  outputText,
+                  style: TextStyle(
+                    fontFamily: 'Consolas',
+                    fontSize: widget.codeFontSize - 1,
+                    height: 1.4,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

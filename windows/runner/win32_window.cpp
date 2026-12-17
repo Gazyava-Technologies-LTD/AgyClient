@@ -2,6 +2,7 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <windowsx.h>
 
 #include "resource.h"
 
@@ -17,6 +18,8 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr UINT_PTR kResizeTimerId = 1;
+constexpr UINT kResizeCoalesceIntervalMs = 16;
 
 /// Registry key for app theme preference.
 ///
@@ -91,7 +94,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
-    window_class.style = CS_HREDRAW | CS_VREDRAW;
+    window_class.style = 0;
     window_class.cbClsExtra = 0;
     window_class.cbWndExtra = 0;
     window_class.hInstance = GetModuleHandle(nullptr);
@@ -135,7 +138,7 @@ bool Win32Window::Create(const std::wstring& title,
   double scale_factor = dpi / 96.0;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -145,6 +148,14 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+
+  // Enable borderless frameless titlebar while preserving DWM shadow,
+  // Windows 11 rounded corners, and native Aero Snap.
+  const MARGINS margins = {0, 0, 0, 1};
+  DwmExtendFrameIntoClientArea(window, &margins);
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
 
   return OnCreate();
 }
@@ -187,6 +198,46 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_NCCALCSIZE: {
+      if (wparam == TRUE) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        if (IsZoomed(hwnd)) {
+          HMONITOR monitor =
+              MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO mi = {};
+          mi.cbSize = sizeof(mi);
+          if (GetMonitorInfo(monitor, &mi)) {
+            params->rgrc[0] = mi.rcWork;
+          }
+        }
+        return 0;
+      }
+      break;
+    }
+
+    case WM_NCHITTEST: {
+      if (!IsZoomed(hwnd)) {
+        POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        RECT rc = {};
+        GetWindowRect(hwnd, &rc);
+        constexpr int kBorder = 6;
+        const bool left = pt.x >= rc.left && pt.x < rc.left + kBorder;
+        const bool right = pt.x <= rc.right && pt.x > rc.right - kBorder;
+        const bool top = pt.y >= rc.top && pt.y < rc.top + kBorder;
+        const bool bottom = pt.y <= rc.bottom && pt.y > rc.bottom - kBorder;
+
+        if (top && left) return HTTOPLEFT;
+        if (top && right) return HTTOPRIGHT;
+        if (bottom && left) return HTBOTTOMLEFT;
+        if (bottom && right) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+      }
+      return HTCLIENT;
+    }
+
     case WM_DPICHANGED: {
       auto newRectSize = reinterpret_cast<RECT*>(lparam);
       LONG newWidth = newRectSize->right - newRectSize->left;
@@ -197,12 +248,51 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
-    case WM_SIZE: {
-      RECT rect = GetClientArea();
+    case WM_ERASEBKGND:
       if (child_content_ != nullptr) {
-        // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
+        if (in_size_move_ && background_brush_ != nullptr) {
+          RECT rect = GetClientArea();
+          FillRect(reinterpret_cast<HDC>(wparam), &rect, background_brush_);
+        }
+        return 1;
+      }
+      break;
+
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      pending_resize_ = false;
+      SetTimer(hwnd, kResizeTimerId, kResizeCoalesceIntervalMs, nullptr);
+      return 0;
+
+    case WM_EXITSIZEMOVE:
+      KillTimer(hwnd, kResizeTimerId);
+      in_size_move_ = false;
+      if (pending_resize_) {
+        pending_resize_ = false;
+        SyncChildContentSize(true);
+      }
+      return 0;
+
+    case WM_TIMER:
+      if (wparam == kResizeTimerId) {
+        if (pending_resize_) {
+          pending_resize_ = false;
+          SyncChildContentSize(false);
+        }
+        return 0;
+      }
+      break;
+
+    case WM_SIZE: {
+      if (child_content_ != nullptr) {
+        if (in_size_move_) {
+          // Coalesce high-frequency mouse WM_SIZE events on a 16ms timer so
+          // Flutter's synchronous swapchain resize never stalls the Win32
+          // window border behind the cursor.
+          pending_resize_ = true;
+        } else {
+          SyncChildContentSize(true);
+        }
       }
       return 0;
     }
@@ -221,12 +311,30 @@ Win32Window::MessageHandler(HWND hwnd,
   return DefWindowProc(window_handle_, message, wparam, lparam);
 }
 
+void Win32Window::SyncChildContentSize(bool repaint) {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
+    return;
+  }
+  RECT rect = GetClientArea();
+  UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+  if (!repaint) {
+    flags |= SWP_NOREDRAW;
+  }
+  SetWindowPos(child_content_, nullptr, rect.left, rect.top,
+               rect.right - rect.left, rect.bottom - rect.top, flags);
+}
+
 void Win32Window::Destroy() {
   OnDestroy();
 
   if (window_handle_) {
+    KillTimer(window_handle_, kResizeTimerId);
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
+  }
+  if (background_brush_) {
+    DeleteObject(background_brush_);
+    background_brush_ = nullptr;
   }
   if (g_active_window_count == 0) {
     WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
@@ -273,16 +381,21 @@ void Win32Window::OnDestroy() {
 }
 
 void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
+  DWORD light_mode = 0;
   DWORD light_mode_size = sizeof(light_mode);
   LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
                                kGetPreferredBrightnessRegValue,
                                RRF_RT_REG_DWORD, nullptr, &light_mode,
                                &light_mode_size);
 
+  BOOL enable_dark_mode = (result == ERROR_SUCCESS) ? (light_mode == 0) : TRUE;
   if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
   }
+  if (background_brush_) {
+    DeleteObject(background_brush_);
+  }
+  background_brush_ = CreateSolidBrush(
+      enable_dark_mode ? RGB(14, 15, 18) : RGB(248, 249, 250));
 }

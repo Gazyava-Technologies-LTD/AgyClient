@@ -1,11 +1,10 @@
 #![allow(clippy::missing_safety_doc)]
 
+pub mod alpha_patch;
 pub mod clipboard;
 pub mod config;
 pub mod connect;
 pub mod error;
-pub mod opcodes;
-pub mod patcher;
 pub mod server;
 pub mod service;
 
@@ -262,9 +261,9 @@ pub extern "C" fn agy_core_read_clipboard_media() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn agy_core_get_patch_status() -> *mut c_char {
+pub extern "C" fn agy_core_get_alpha_gate_state() -> *mut c_char {
     match get_service() {
-        Ok(s) => ok_json(s.get_patch_status()),
+        Ok(s) => ok_json(s.get_alpha_gate_status()),
         Err(e) => err_json(e),
     }
 }

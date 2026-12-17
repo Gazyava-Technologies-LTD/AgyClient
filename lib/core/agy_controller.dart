@@ -1,13 +1,31 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'agy_ffi.dart';
 import 'models.dart';
+import 'update_checker.dart';
+
+enum FilePreviewKind { text, markdown, notebook, image, binary }
+
+const Set<String> _kImageExtensions = {
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
+};
+
+const Set<String> _kBinaryExtensions = {
+  '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt',
+  '.zip', '.7z', '.rar', '.tar', '.gz', '.bz2', '.xz',
+  '.exe', '.dll', '.so', '.dylib', '.msi', '.apk', '.ipa',
+  '.mp4', '.mkv', '.avi', '.mov', '.webm', '.mp3', '.wav', '.flac', '.ogg',
+  '.sqlite', '.db', '.pb', '.bin', '.wasm', '.ico', '.ttf', '.otf', '.woff', '.woff2',
+};
 
 class AgyController extends ChangeNotifier {
   AgyController({AgyCoreBackend? backend})
@@ -17,7 +35,12 @@ class AgyController extends ChangeNotifier {
 
   Timer? _pollTimer;
   Timer? _followupTimer;
+  Timer? _agentStreamReconnectTimer;
+  Timer? _cloudSyncTimer;
   bool _disposed = false;
+  bool _inTray = false;
+  bool _dirtyWhileInTray = false;
+  static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   int _rpcSeq = 0;
   final Map<String, Completer<Map<String, dynamic>>> _pendingRpcs = {};
 
@@ -41,14 +64,22 @@ class AgyController extends ChangeNotifier {
   String? _localPermissionPreset;
   Map<String, dynamic> _quotaRaw = const {};
   List<QuotaSummaryGroup> _quotaGroups = const [];
+  bool _refreshingQuota = false;
   Map<String, dynamic> _permissionSettingsRaw = const {};
   GeminiUserSettings _geminiUserSettings = const GeminiUserSettings();
   RemoteControlInfo _remoteControlInfo = const RemoteControlInfo();
   List<CloudEnvironmentInfo> _cloudEnvironments = const [];
   String? _cloudUnavailableReason;
   List<String> _wslDistros = const [];
-  PatchStatusReport _patchStatus = const PatchStatusReport();
   BackendUpdateStatus _backendUpdateStatus = const BackendUpdateStatus();
+  bool _backendUpdateBannerDismissed = false;
+  bool _checkingBackendUpdates = false;
+  bool _applyingBackendUpdate = false;
+  String? _installingBackendVersion;
+  String _backendInstallStage = '';
+  double? _backendInstallProgress;
+  String _alphaGateState = 'unknown';
+  bool _alphaGateCanRestore = false;
   String? _inAppNotice;
   Timer? _noticeTimer;
   int _lastWaitingStepIndex = -1;
@@ -59,13 +90,28 @@ class AgyController extends ChangeNotifier {
   final Map<String, ConversationSummary> _streamedSummaries = {};
   final Map<String, ConversationSummary> _sessionCloudConversations = {};
   String? _activeCascadeId;
-  final Map<int, ChatStep> _activeSteps = {};
+  String? _splitCascadeId;
+  bool _splitIsSideQuestion = false;
+  String _splitRunStatus = '';
+  ModelOption? _splitSelectedModel;
+  final List<({String cascadeId, String title})> _sideQuestions = [];
+  final SplayTreeMap<int, ChatStep> _splitSteps = SplayTreeMap<int, ChatStep>();
+  bool _loadingConversation = false;
+  final List<String> _queuedMessages = [];
+  final SplayTreeMap<int, ChatStep> _activeSteps = SplayTreeMap<int, ChatStep>();
+  int? _optimisticUserStepIdx;
+  List<PendingAttachment> _optimisticUserMedia = const [];
+  List<ChatStep>? _activeStepsCache;
+  List<ChatStep>? _splitStepsCache;
+  List<ProjectItem>? _visibleProjectsCache;
   final Map<int, StepTokenUsage> _stepTokenUsage = {};
   final Map<String, ({int maxStep, StepTokenUsage usage})> _genCallUsage = {};
   final Map<String, String> _draftTexts = {};
   final Map<String, List<PendingAttachment>> _draftAttachments = {};
   String _activeRunStatus = '';
   bool _activeFullyIdle = true;
+  bool _activeOpenElsewhere = false;
+  bool _openElsewhereDismissed = false;
   ContextUsage? _activeContextUsage;
   String _activeExecutionStatus = '';
   List<FileDiffItem> _activeDiffs = const [];
@@ -78,6 +124,12 @@ class AgyController extends ChangeNotifier {
   String? _openedFileUri;
   String _openedFileContent = '';
   bool _openedFileDirty = false;
+  FilePreviewKind _openedFileKind = FilePreviewKind.text;
+  int? _openedFileSizeBytes;
+  int? _openedFileHighlightStart;
+  int? _openedFileHighlightEnd;
+  final List<String> _fileNavHistory = [];
+  int _fileNavIndex = -1;
   List<String> _searchResults = const [];
   VcsState _vcsState = const VcsState();
 
@@ -90,6 +142,7 @@ class AgyController extends ChangeNotifier {
   List<CustomizationItem> _skills = const [];
   List<CustomizationItem> _rules = const [];
   List<CustomizationItem> _workflows = const [];
+  CustomizationTokenBase _customizationTokenBase = const CustomizationTokenBase();
   List<PluginItem> _plugins = const [];
   List<Map<String, dynamic>> _triggers = const [];
   List<Map<String, dynamic>> _sidecars = const [];
@@ -202,8 +255,24 @@ class AgyController extends ChangeNotifier {
   GeminiUserSettings get geminiUserSettings => _geminiUserSettings;
   RemoteControlInfo get remoteControlInfo => _remoteControlInfo;
   List<String> get wslDistros => _wslDistros;
-  PatchStatusReport get patchStatus => _patchStatus;
   BackendUpdateStatus get backendUpdateStatus => _backendUpdateStatus;
+  bool get showBackendUpdateBanner =>
+      _backendUpdateStatus.updateAvailable && !_backendUpdateBannerDismissed;
+  bool get checkingBackendUpdates => _checkingBackendUpdates;
+  bool get applyingBackendUpdate => _applyingBackendUpdate;
+  String? get installingBackendVersion => _installingBackendVersion;
+  String get backendInstallStage => _backendInstallStage;
+  double? get backendInstallProgress => _backendInstallProgress;
+  String get alphaGateState => _alphaGateState;
+  bool get alphaGateCanRestore => _alphaGateCanRestore;
+  bool get effectiveAlphaOverride =>
+      (_alphaGateState == 'patched' && !_alphaGateCanRestore)
+          ? true
+          : _settings.alphaChannelOverride;
+  String? get activeBackendBinaryPath =>
+      _serverStatus.binaryPath ??
+      _settings.languageServerPath ??
+      _discoveredBinaryPath;
   String? get inAppNotice => _inAppNotice;
   ProjectItem? get draftProject => _draftProject;
   String get globalPermissionPreset => _globalPermissionPreset;
@@ -211,27 +280,95 @@ class AgyController extends ChangeNotifier {
       _localPermissionPreset ?? _globalPermissionPreset;
   Map<String, dynamic> get quotaRaw => _quotaRaw;
   List<QuotaSummaryGroup> get quotaGroups => _quotaGroups;
+  bool get refreshingQuota => _refreshingQuota;
   Map<String, dynamic> get userSettingsRaw => _geminiUserSettings.toJsonPatch();
   Map<String, dynamic> get permissionSettingsRaw => _permissionSettingsRaw;
   List<ProjectItem> get projects => _projects;
-  List<ProjectItem> get visibleProjects => _projects
-      .where(
-        (p) =>
-            p.id != 'outside-of-project' &&
-            p.name.toLowerCase() != 'outside of project',
-      )
-      .toList();
+  List<ProjectItem> get visibleProjects => _visibleProjectsCache ??=
+      _projects.where((p) => !p.isInternalProject).toList(growable: false);
   List<ConversationSummary> get conversations => _conversations;
   String? get activeCascadeId => _activeCascadeId;
-  List<ChatStep> get activeSteps {
-    final keys = _activeSteps.keys.toList()..sort();
-    return [for (final k in keys) _activeSteps[k]!];
+  String? get splitCascadeId => _splitCascadeId;
+  bool get splitIsSideQuestion => _splitIsSideQuestion;
+  bool get splitIsRunning =>
+      _splitRunStatus.contains('RUNNING') ||
+      _splitSteps.values.any((s) => s.isRunning);
+  ModelOption? get splitSelectedModel => _splitSelectedModel ?? selectedModelOption;
+  List<({String cascadeId, String title})> get sideQuestions =>
+      List.unmodifiable(_sideQuestions);
+  List<ChatStep> get splitSteps =>
+      _splitStepsCache ??= _splitSteps.values.toList(growable: false);
+
+  void selectSplitModel(ModelOption model) {
+    _splitSelectedModel = model;
+    notifyListeners();
+  }
+  bool get loadingConversation => _loadingConversation;
+  List<String> get queuedMessages => List.unmodifiable(_queuedMessages);
+  List<ChatStep> get activeSteps =>
+      _activeStepsCache ??= _activeSteps.values.toList(growable: false);
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    _activeStepsCache = null;
+    _splitStepsCache = null;
+    _visibleProjectsCache = null;
+    super.notifyListeners();
   }
 
   String get activeRunStatus => _activeRunStatus;
+  ConversationSummary? get activeConversationSummary {
+    final id = _activeCascadeId;
+    if (id == null) return null;
+    return _streamedSummaries[id] ??
+        _conversations.where((c) => c.cascadeId == id).firstOrNull;
+  }
+
+  int get activeBackgroundTaskCount =>
+      activeConversationSummary?.backgroundTaskCount ?? 0;
+  bool get activeHasRunningSubagents =>
+      activeConversationSummary?.hasRunningSubagents ?? false;
+
+  /// True when the agent is actively generating a response or running a foreground tool.
+  bool get activeGenerating =>
+      _activeRunStatus.contains('RUNNING') ||
+      (!_activeFullyIdle &&
+          activeBackgroundTaskCount == 0 &&
+          !activeHasRunningSubagents);
+
+  /// True when the conversation is busy (generating, running background tasks, or subagents).
   bool get activeIsRunning =>
-      !_activeFullyIdle || _activeRunStatus.contains('RUNNING');
+      !_activeFullyIdle ||
+      _activeRunStatus.contains('RUNNING') ||
+      activeBackgroundTaskCount > 0 ||
+      activeHasRunningSubagents;
+  bool get activeIsCloud {
+    final id = _activeCascadeId;
+    if (id == null) return isCloudMode;
+    if (_sessionCloudConversations.containsKey(id)) return true;
+    final streamed = _streamedSummaries[id];
+    if (streamed != null && streamed.isCloud) return true;
+    final conv = _conversations.where((c) => c.cascadeId == id).firstOrNull;
+    return conv?.isCloud == true;
+  }
+  bool get activeOpenElsewhere => _activeOpenElsewhere;
+  bool get showOpenElsewhereBanner =>
+      _activeOpenElsewhere && !_openElsewhereDismissed;
   ContextUsage? get activeContextUsage => _activeContextUsage;
+
+  /// Resolves `AgentStateUpdate.open_elsewhere` (proto3 omits `false` booleans
+  /// on full state updates that include `status`, while incremental step updates
+  /// without `status` should preserve the last known value).
+  static bool parseOpenElsewhereUpdate(
+    Map<String, dynamic> update, {
+    required bool current,
+  }) {
+    final raw = update['openElsewhere'] ?? update['open_elsewhere'];
+    if (raw is bool) return raw;
+    if (update['status'] != null) return false;
+    return current;
+  }
   StepTokenUsage? tokenUsageForStep(int stepIndex) => _stepTokenUsage[stepIndex];
 
   /// Aggregates token usage across all LLM calls in the current turn
@@ -257,6 +394,68 @@ class AgyController extends ChangeNotifier {
     return sum ?? _stepTokenUsage[stepIndex];
   }
 
+  bool get isInTray => _inTray;
+
+  /// Computes the adaptive FFI event-poll interval (slowed down dramatically
+  /// when hidden in the Windows system tray to keep idle CPU near 0%).
+  static Duration computePollInterval({
+    required bool inTray,
+    required bool activeIsRunning,
+    required bool hasPendingRpcs,
+    required bool isStarting,
+    required bool loadingConversation,
+    required bool hasTerminals,
+  }) {
+    if (inTray) {
+      return Duration(
+        milliseconds: (activeIsRunning || hasPendingRpcs) ? 350 : 1500,
+      );
+    }
+    final needsFastPoll = activeIsRunning ||
+        hasPendingRpcs ||
+        isStarting ||
+        loadingConversation ||
+        hasTerminals;
+    return Duration(milliseconds: needsFastPoll ? 33 : 200);
+  }
+
+  void setInTray(bool inTray) {
+    if (_inTray == inTray) return;
+    _inTray = inTray;
+    if (_inTray) {
+      _cloudSyncTimer?.cancel();
+      try {
+        PaintingBinding.instance.imageCache.clear();
+      } catch (_) {}
+      notifyListeners();
+    } else {
+      if (activeIsCloud && _activeCascadeId != null) {
+        _ensureCloudSyncTimer(_activeCascadeId!);
+      }
+      final hadUpdates = _dirtyWhileInTray;
+      _dirtyWhileInTray = false;
+      notifyListeners();
+      if (hadUpdates && _activeCascadeId != null) {
+        unawaited(refreshActiveDiffs());
+      }
+    }
+    _scheduleNextPoll();
+  }
+
+  Future<void> hideToTray() async {
+    if (!Platform.isWindows) return;
+    try {
+      await _trayChannel.invokeMethod<void>('hideToTray');
+    } catch (_) {}
+  }
+
+  Future<void> quitApp() async {
+    if (!Platform.isWindows) return;
+    try {
+      await _trayChannel.invokeMethod<void>('quitApp');
+    } catch (_) {}
+  }
+
   String _draftKey(String? cascadeId) => cascadeId ?? '__new__';
 
   String getDraftText(String? cascadeId) => _draftTexts[_draftKey(cascadeId)] ?? '';
@@ -266,7 +465,11 @@ class AgyController extends ChangeNotifier {
     if (text.isEmpty) {
       _draftTexts.remove(key);
     } else {
+      _draftTexts.remove(key);
       _draftTexts[key] = text;
+      while (_draftTexts.length > 10) {
+        _draftTexts.remove(_draftTexts.keys.first);
+      }
     }
   }
 
@@ -278,7 +481,11 @@ class AgyController extends ChangeNotifier {
     if (items.isEmpty) {
       _draftAttachments.remove(key);
     } else {
+      _draftAttachments.remove(key);
       _draftAttachments[key] = List<PendingAttachment>.from(items);
+      while (_draftAttachments.length > 10) {
+        _draftAttachments.remove(_draftAttachments.keys.first);
+      }
     }
   }
 
@@ -297,6 +504,72 @@ class AgyController extends ChangeNotifier {
   String? get openedFileUri => _openedFileUri;
   String get openedFileContent => _openedFileContent;
   bool get openedFileDirty => _openedFileDirty;
+  FilePreviewKind get openedFileKind => _openedFileKind;
+  int? get openedFileSizeBytes => _openedFileSizeBytes;
+  int? get openedFileHighlightStart => _openedFileHighlightStart;
+  int? get openedFileHighlightEnd => _openedFileHighlightEnd;
+  bool get canNavigateFileBack => _fileNavIndex > 0;
+  bool get canNavigateFileForward =>
+      _fileNavIndex >= 0 && _fileNavIndex + 1 < _fileNavHistory.length;
+
+  Future<void> navigateFileBack() async {
+    if (!canNavigateFileBack) return;
+    _fileNavIndex--;
+    await openFile(_fileNavHistory[_fileNavIndex], recordHistory: false);
+  }
+
+  Future<void> navigateFileForward() async {
+    if (!canNavigateFileForward) return;
+    _fileNavIndex++;
+    await openFile(_fileNavHistory[_fileNavIndex], recordHistory: false);
+  }
+
+  /// Parses `#L123` or `#L123-L145` line fragments from a file URI/path.
+  static ({String cleanUri, int? startLine, int? endLine}) parseFileLineFragment(
+    String rawUri,
+  ) {
+    final hashIdx = rawUri.indexOf('#');
+    if (hashIdx < 0) {
+      return (cleanUri: rawUri, startLine: null, endLine: null);
+    }
+    final clean = rawUri.substring(0, hashIdx);
+    final frag = rawUri.substring(hashIdx + 1);
+    final m = RegExp(r'^L?(\d+)(?:-L?(\d+))?$', caseSensitive: false).firstMatch(frag);
+    if (m == null) {
+      return (cleanUri: clean, startLine: null, endLine: null);
+    }
+    final start = int.tryParse(m.group(1)!);
+    final end = m.group(2) != null ? int.tryParse(m.group(2)!) : start;
+    return (cleanUri: clean, startLine: start, endLine: end);
+  }
+
+  static FilePreviewKind classifyFilePreviewKind(String pathOrUri) {
+    final lower = pathOrUri.toLowerCase();
+    final ext = p.extension(lower);
+    if (_kImageExtensions.contains(ext)) return FilePreviewKind.image;
+    if (ext == '.md' || ext == '.markdown' || ext == '.mdx') {
+      return FilePreviewKind.markdown;
+    }
+    if (ext == '.ipynb') return FilePreviewKind.notebook;
+    if (_kBinaryExtensions.contains(ext)) return FilePreviewKind.binary;
+    return FilePreviewKind.text;
+  }
+
+  /// Heuristic binary detector matching git/VS Code: any NUL byte or
+  /// excessive non-whitespace control bytes in the prefix indicates binary.
+  static bool isLikelyBinaryBytes(List<int> sample) {
+    if (sample.isEmpty) return false;
+    var suspicious = 0;
+    final len = sample.length > 4096 ? 4096 : sample.length;
+    for (var i = 0; i < len; i++) {
+      final b = sample[i];
+      if (b == 0) return true;
+      if (b < 7 || (b > 14 && b < 32 && b != 27)) {
+        suspicious++;
+      }
+    }
+    return suspicious / len > 0.15;
+  }
   List<String> get searchResults => _searchResults;
   VcsState get vcsState => _vcsState;
   List<TerminalSession> get terminals => _terminals.values.toList();
@@ -304,9 +577,12 @@ class AgyController extends ChangeNotifier {
   TerminalSession? get activeTerminal =>
       _activeTerminalId == null ? null : _terminals[_activeTerminalId];
   List<McpServerItem> get mcpServers => _mcpServers;
+  List<McpServerItem> get mcpServersNeedingAuth =>
+      _mcpServers.where((m) => m.needsAuth).toList();
   List<CustomizationItem> get skills => _skills;
   List<CustomizationItem> get rules => _rules;
   List<CustomizationItem> get workflows => _workflows;
+  CustomizationTokenBase get customizationTokenBase => _customizationTokenBase;
   List<PluginItem> get plugins => _plugins;
   List<Map<String, dynamic>> get triggers => _triggers;
   List<Map<String, dynamic>> get sidecars => _sidecars;
@@ -329,110 +605,204 @@ class AgyController extends ChangeNotifier {
 
   Map<String, dynamic> readClipboardMediaSync() => _backend.readClipboardMedia();
 
-  void refreshPatchStatus() {
-    try {
-      final raw = _backend.getPatchStatus();
-      if (raw.isNotEmpty) {
-        _patchStatus = PatchStatusReport.fromJson(raw);
-        notifyListeners();
-      }
-    } catch (_) {}
-  }
-
-  Future<({int count, int bytes})> scanTaskLogs() async {
-    var count = 0;
-    var bytes = 0;
-    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
-    if (home == null || home.isEmpty) return (count: 0, bytes: 0);
-    final sep = Platform.pathSeparator;
-    final brainDir = Directory('$home$sep.gemini${sep}antigravity${sep}brain');
-    if (!await brainDir.exists()) return (count: 0, bytes: 0);
-    try {
-      await for (final conv in brainDir.list()) {
-        if (conv is! Directory) continue;
-        final tasksDir = Directory('${conv.path}$sep.system_generated${sep}tasks');
-        if (!await tasksDir.exists()) continue;
-        await for (final f in tasksDir.list()) {
-          if (f is File &&
-              f.uri.pathSegments.last.startsWith('task-') &&
-              f.uri.pathSegments.last.endsWith('.log')) {
-            count++;
-            try {
-              bytes += await f.length();
-            } catch (_) {}
-          }
-        }
-      }
-    } catch (_) {}
-    return (count: count, bytes: bytes);
-  }
-
-  Future<({int count, int bytes})> cleanTaskLogs() async {
-    var count = 0;
-    var bytes = 0;
-    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
-    if (home == null || home.isEmpty) return (count: 0, bytes: 0);
-    final sep = Platform.pathSeparator;
-    final brainDir = Directory('$home$sep.gemini${sep}antigravity${sep}brain');
-    if (!await brainDir.exists()) return (count: 0, bytes: 0);
-    try {
-      await for (final conv in brainDir.list()) {
-        if (conv is! Directory) continue;
-        final tasksDir = Directory('${conv.path}$sep.system_generated${sep}tasks');
-        if (!await tasksDir.exists()) continue;
-        await for (final f in tasksDir.list()) {
-          if (f is File &&
-              f.uri.pathSegments.last.startsWith('task-') &&
-              f.uri.pathSegments.last.endsWith('.log')) {
-            try {
-              final len = await f.length();
-              await f.delete();
-              count++;
-              bytes += len;
-            } catch (_) {}
-          }
-        }
-      }
-    } catch (_) {}
-    return (count: count, bytes: bytes);
-  }
-
-  Future<void> checkBackendUpdates() async {
-    if (!_serverStatus.isRunning) return;
-    try {
-      final resp = await rpc(
-        'GetUpdateStatus',
-        const {},
-        kLanguageServerService,
-        const Duration(seconds: 10),
-      );
-      _backendUpdateStatus = BackendUpdateStatus.fromJson(resp);
-    } catch (e) {
-      _backendUpdateStatus = BackendUpdateStatus(
-        checked: true,
-        message: 'Update check unavailable on this build ($e)',
-      );
-    }
+  void dismissBackendUpdateBanner() {
+    _backendUpdateBannerDismissed = true;
     notifyListeners();
   }
 
-  Future<void> applyBackendUpdate() async {
-    if (!_serverStatus.isRunning) return;
-    try {
-      await rpc(
-        'ApplyUpdate',
-        const {},
-        kLanguageServerService,
-        const Duration(seconds: 30),
+  Directory? get managedBackendsOverrideDir {
+    final raw = _settings.managedBackendsDir?.trim() ?? '';
+    return raw.isEmpty ? null : Directory(raw);
+  }
+
+  String get effectiveBackendsFolderPath =>
+      managedBackendsOverrideDir?.path ?? managedBackendsRootDir().path;
+
+  void _refreshLocalBackendsState() {
+    final activePath = activeBackendBinaryPath;
+    final installed = scanInstalledBackends(
+      activeBinaryPath: activePath,
+      discoveredBinaryPath: _discoveredBinaryPath,
+      managedRootOverride: managedBackendsOverrideDir,
+    );
+    final currentVersion = detectInstalledAntigravityVersion(activePath);
+    final latest = _backendUpdateStatus.latestVersion;
+    final updateAvailable = currentVersion.isNotEmpty &&
+        latest.isNotEmpty &&
+        compareSemver(latest, currentVersion) > 0;
+    _backendUpdateStatus = _backendUpdateStatus.copyWith(
+      currentVersion: currentVersion,
+      updateAvailable: updateAvailable,
+      installedBackends: installed,
+    );
+    refreshAlphaGateState();
+  }
+
+  void refreshAlphaGateState() {
+    if (!_backend.isNativeLoaded) return;
+    final info = _backend.getAlphaGateState();
+    _alphaGateState = info['state']?.toString() ?? 'unknown';
+    _alphaGateCanRestore = info['canRestore'] == true;
+  }
+
+  void setAlphaChannelOverride(bool next) {
+    if (_alphaGateState == 'patched' && !_alphaGateCanRestore && !next) {
+      _setInAppNotice(
+        'Backend was patched externally without backup; switch to a clean version to revert to 0.',
       );
-      _inAppNotice = 'Backend update triggered — restarting with active patches…';
       notifyListeners();
-      await Future<void>.delayed(const Duration(seconds: 1));
-      startServer();
+      return;
+    }
+    updateClientSettings(_settings.copyWith(alphaChannelOverride: next));
+  }
+
+  Future<void> checkBackendUpdates({bool silent = false}) async {
+    if (_checkingBackendUpdates) return;
+    _checkingBackendUpdates = true;
+    notifyListeners();
+    final binaryPath = activeBackendBinaryPath;
+    try {
+      final status = await checkAntigravityBackendUpdates(
+        binaryPath: binaryPath,
+        discoveredBinaryPath: _discoveredBinaryPath,
+        managedRootOverride: managedBackendsOverrideDir,
+      );
+      if (_disposed) return;
+      _backendUpdateStatus = status;
+      if (_backendUpdateStatus.updateAvailable) {
+        _backendUpdateBannerDismissed = false;
+      }
     } catch (e) {
-      _lastError = 'ApplyUpdate failed: $e';
+      if (_disposed) return;
+      if (!silent) {
+        final installed = scanInstalledBackends(
+          activeBinaryPath: binaryPath,
+          discoveredBinaryPath: _discoveredBinaryPath,
+          managedRootOverride: managedBackendsOverrideDir,
+        );
+        _backendUpdateStatus = _backendUpdateStatus.copyWith(
+          currentVersion: detectInstalledAntigravityVersion(binaryPath),
+          checked: false,
+          hasError: true,
+          message: 'Could not reach antigravity.google/api/releases.json ($e)',
+          installedBackends: installed,
+        );
+      }
+    } finally {
+      _checkingBackendUpdates = false;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> switchBackendBinary(String binaryPath) async {
+    final trimmed = binaryPath.trim();
+    if (trimmed.isEmpty) return;
+    final wasRunning = _serverStatus.isRunning || _serverStatus.isStarting;
+    updateClientSettings(_settings.copyWith(languageServerPath: trimmed));
+    _refreshLocalBackendsState();
+    _backendUpdateBannerDismissed = !_backendUpdateStatus.updateAvailable;
+    final ver = _backendUpdateStatus.currentVersion;
+    _setInAppNotice(
+      ver.isNotEmpty
+          ? 'Switched language_server to v$ver.'
+          : 'Updated language_server binary path.',
+    );
+    if (wasRunning && _backend.isNativeLoaded) {
+      startServer(binaryPath: trimmed);
+    }
+  }
+
+  Future<void> installAndSwitchBackendVersion(HubReleaseInfo release) async {
+    if (_applyingBackendUpdate) return;
+    final existing = _backendUpdateStatus.installedByVersion(release.version);
+    if (existing != null) {
+      await switchBackendBinary(existing.binaryPath);
+      return;
+    }
+
+    _applyingBackendUpdate = true;
+    _installingBackendVersion = release.version;
+    _backendInstallStage = 'Preparing v${release.version}…';
+    _backendInstallProgress = 0.0;
+    notifyListeners();
+    try {
+      final installedPath = await installLanguageServerVersion(
+        release,
+        managedRootOverride: managedBackendsOverrideDir,
+        onProgress: (stage, progress) {
+          if (_disposed) return;
+          _backendInstallStage = stage;
+          _backendInstallProgress = progress;
+          notifyListeners();
+        },
+      );
+      if (_disposed) return;
+      await switchBackendBinary(installedPath);
+      _setInAppNotice(
+        'Installed standalone language_server v${release.version} (without Electron app).',
+      );
+    } catch (e) {
+      if (!_disposed) {
+        _lastError = 'Failed to install language_server v${release.version}: $e';
+        notifyListeners();
+      }
+    } finally {
+      _applyingBackendUpdate = false;
+      _installingBackendVersion = null;
+      _backendInstallStage = '';
+      _backendInstallProgress = null;
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> applyBackendUpdate() async {
+    if (_applyingBackendUpdate) return;
+    final latest = _backendUpdateStatus.releaseByVersion(_backendUpdateStatus.latestVersion);
+    if (latest != null && latest.canDirectInstall) {
+      await installAndSwitchBackendVersion(latest);
+      return;
+    }
+
+    _applyingBackendUpdate = true;
+    notifyListeners();
+    try {
+      final targetUrl = _backendUpdateStatus.downloadUrl.isNotEmpty
+          ? _backendUpdateStatus.downloadUrl
+          : antigravityDownloadUrlForPlatform();
+      await _launchExternalUrl(targetUrl);
+      _backendUpdateBannerDismissed = true;
+      _setInAppNotice(
+        'Opened the official Antigravity download page. Install the update and restart the backend.',
+      );
+    } catch (e) {
+      _lastError = 'Failed to open Antigravity download page: $e';
+      notifyListeners();
+    } finally {
+      _applyingBackendUpdate = false;
       notifyListeners();
     }
+  }
+
+  void _setInAppNotice(String message) {
+    _inAppNotice = message;
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 6), () {
+      if (!_disposed) {
+        _inAppNotice = null;
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+  }
+
+  Future<void> openBackendChangelog() async {
+    final url = _backendUpdateStatus.changelogUrl;
+    if (url.isEmpty) return;
+    await _launchExternalUrl(url);
   }
 
   void clearError() {
@@ -597,6 +967,15 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> initialize({String? dataDir}) async {
+    if (Platform.isWindows) {
+      try {
+        _trayChannel.setMethodCallHandler((call) async {
+          if (call.method == 'onTrayStateChanged') {
+            setInTray(call.arguments == true);
+          }
+        });
+      } catch (_) {}
+    }
     try {
       _settings = _backend.init(dataDir: dataDir);
       _discoveredBinaryPath = _backend.discoverBinary();
@@ -604,6 +983,7 @@ class AgyController extends ChangeNotifier {
       _logs
         ..clear()
         ..addAll(_backend.getServerLogs());
+      _refreshLocalBackendsState();
     } catch (e) {
       _lastError = e.toString();
     }
@@ -611,17 +991,21 @@ class AgyController extends ChangeNotifier {
     unawaited(loadGeminiUserSettings());
     unawaited(refreshWslDistros());
 
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 33),
-      (_) => _pollEvents(),
-    );
+    _scheduleNextPoll();
     notifyListeners();
 
     if (_backend.isNativeLoaded && _settings.autoStartServer && !_serverStatus.isRunning) {
-      startServer();
+      final hasLocalBinary = activeBackendBinaryPath != null &&
+          File(activeBackendBinaryPath!).existsSync();
+      if (hasLocalBinary) {
+        startServer();
+      }
     } else if (_serverStatus.isRunning) {
       unawaited(_bootstrapAfterConnect());
+    }
+
+    if (_backend.isNativeLoaded) {
+      unawaited(checkBackendUpdates(silent: true));
     }
   }
 
@@ -654,8 +1038,14 @@ class AgyController extends ChangeNotifier {
 
   void updateClientSettings(ClientSettings next) {
     try {
+      final prevBackendsDir = _settings.managedBackendsDir;
       _settings = _backend.saveClientSettings(next);
       _discoveredBinaryPath = _backend.discoverBinary();
+      if (prevBackendsDir != _settings.managedBackendsDir) {
+        _refreshLocalBackendsState();
+      } else {
+        refreshAlphaGateState();
+      }
     } catch (e) {
       _lastError = e.toString();
     }
@@ -687,6 +1077,24 @@ class AgyController extends ChangeNotifier {
         throw TimeoutException('RPC $method timed out');
       },
     );
+  }
+
+  void _scheduleNextPoll() {
+    _pollTimer?.cancel();
+    if (_disposed) return;
+    final interval = computePollInterval(
+      inTray: _inTray,
+      activeIsRunning: activeIsRunning,
+      hasPendingRpcs: _pendingRpcs.isNotEmpty,
+      isStarting: _serverStatus.isStarting,
+      loadingConversation: _loadingConversation,
+      hasTerminals: _terminals.isNotEmpty,
+    );
+    _pollTimer = Timer(interval, () {
+      if (_disposed) return;
+      _pollEvents();
+      _scheduleNextPoll();
+    });
   }
 
   void _pollEvents() {
@@ -735,9 +1143,15 @@ class AgyController extends ChangeNotifier {
         case 'streamClosed':
           final streamId = ev.raw['streamId']?.toString() ?? '';
           final err = ev.raw['error']?.toString();
-          if (err != null && err.isNotEmpty && streamId == 'agent_state') {
-            _lastError = 'Stream $streamId closed: $err';
+          if (streamId == 'agent_state') {
+            if (err != null && err.isNotEmpty) {
+              // Surface transient stream close errors only when not silently recovering.
+              _logs.add('[stream] agent_state closed: $err');
+            }
+            _scheduleAgentStreamReconnect();
             shouldNotify = true;
+          } else if (err != null && err.isNotEmpty && streamId == 'summaries_cloud') {
+            _logs.add('[stream] summaries_cloud closed: $err');
           }
 
         case 'openExternalUrl':
@@ -755,13 +1169,16 @@ class AgyController extends ChangeNotifier {
               _logs.removeAt(0);
             }
             _logs.add(line);
-            shouldNotify = true;
           }
       }
     }
 
     if (shouldNotify) {
-      notifyListeners();
+      if (_inTray) {
+        _dirtyWhileInTray = true;
+      } else {
+        notifyListeners();
+      }
     }
   }
 
@@ -816,6 +1233,7 @@ class AgyController extends ChangeNotifier {
       _backend.startStream('mcp_states', kLanguageServerService, 'SubscribeToMcpServerStates', {});
       _backend.startStream('plugins', kLanguageServerService, 'SubscribeToPlugins', {});
 
+      if (_disposed) return;
       // Follow-up refresh after cold-start background hydration in language_server.
       _followupTimer?.cancel();
       _followupTimer = Timer(const Duration(seconds: 3), () {
@@ -824,6 +1242,7 @@ class AgyController extends ChangeNotifier {
           unawaited(refreshMcpServers());
           unawaited(refreshCustomizations());
           unawaited(refreshPlugins());
+          unawaited(checkBackendUpdates(silent: true));
         }
       });
 
@@ -844,6 +1263,28 @@ class AgyController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Auth, Profile & Quotas
   // ---------------------------------------------------------------------------
+
+  /// Fetches fresh model quota limits directly via `RetrieveUserQuotaSummary`.
+  /// Passes `forceRefresh: true` so `language_server` bypasses its in-memory cache.
+  Future<void> refreshQuota({bool forceRefresh = true}) async {
+    if (!_serverStatus.isRunning || _refreshingQuota) return;
+    _refreshingQuota = true;
+    notifyListeners();
+    try {
+      _quotaRaw = await rpc('RetrieveUserQuotaSummary', {
+        if (forceRefresh) 'forceRefresh': true,
+      });
+      final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
+      final rawGroups = inner['groups'] as List<dynamic>? ?? const [];
+      _quotaGroups = rawGroups
+          .whereType<Map<String, dynamic>>()
+          .map(QuotaSummaryGroup.fromJson)
+          .toList();
+    } catch (_) {} finally {
+      _refreshingQuota = false;
+      notifyListeners();
+    }
+  }
 
   Future<void> refreshAuthAndProfile() async {
     if (!_serverStatus.isRunning) return;
@@ -977,6 +1418,8 @@ class AgyController extends ChangeNotifier {
     }
 
     _backend.stopStream('agent_state');
+    _agentStreamReconnectTimer?.cancel();
+    _cloudSyncTimer?.cancel();
     _backend.stopStream('summaries_local');
     _backend.stopStream('summaries_cloud');
     _backend.stopStream('mcp_states');
@@ -994,7 +1437,11 @@ class AgyController extends ChangeNotifier {
     _conversations = const [];
     _streamedSummaries.clear();
     _sessionCloudConversations.clear();
+    _draftTexts.clear();
+    _draftAttachments.clear();
     _activeCascadeId = null;
+    _activeOpenElsewhere = false;
+    _openElsewhereDismissed = false;
     _activeSteps.clear();
     _stepTokenUsage.clear();
     _genCallUsage.clear();
@@ -1342,12 +1789,17 @@ class AgyController extends ChangeNotifier {
       );
       final summaries = resp['trajectorySummaries'];
       final byId = <String, ConversationSummary>{
-        ..._streamedSummaries,
+        for (final entry in _streamedSummaries.entries)
+          if (!entry.value.isHiddenFromSidebar) entry.key: entry.value,
       };
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
             final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (parsed.isHiddenFromSidebar) {
+              byId.remove(id);
+              return;
+            }
             final prev = byId[id];
             byId[id] = prev != null && prev.isCloud && !parsed.isCloud
                 ? ConversationSummary(
@@ -1584,19 +2036,245 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  void _scheduleAgentStreamReconnect() {
+    _agentStreamReconnectTimer?.cancel();
+    final cid = _activeCascadeId;
+    if (_disposed || cid == null || !_serverStatus.isRunning) return;
+    _agentStreamReconnectTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (_disposed || _activeCascadeId != cid || !_serverStatus.isRunning) return;
+      _backend.startStream(
+        'agent_state',
+        kLanguageServerService,
+        'StreamAgentStateUpdates',
+        {
+          'conversationId': cid,
+          'subscriberId': 'agy_client_flutter',
+        },
+      );
+      unawaited(_syncActiveTrajectory(cid));
+    });
+  }
+
+  void _ensureCloudSyncTimer(String cascadeId) {
+    _cloudSyncTimer?.cancel();
+    if (_disposed || !_serverStatus.isRunning) return;
+    _cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
+      if (_disposed || _activeCascadeId != cascadeId || !_serverStatus.isRunning) {
+        timer.cancel();
+        return;
+      }
+      if (!activeIsCloud) {
+        timer.cancel();
+        return;
+      }
+      if (!activeIsRunning) return;
+      unawaited(_syncActiveTrajectory(cascadeId));
+    });
+  }
+
+  Future<void> _syncActiveTrajectory(String cascadeId) async {
+    if (_disposed || !_serverStatus.isRunning || _activeCascadeId != cascadeId) return;
+    try {
+      final stepsResp = await rpc(
+        'GetCascadeTrajectorySteps',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_disposed || _activeCascadeId != cascadeId) return;
+      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      var changed = false;
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic>) {
+          _activeSteps[i] = ChatStep.fromJson(i, item);
+          changed = true;
+        }
+      }
+      // Reconcile stuck running/resuming state against streamed summary metadata.
+      final summary = _streamedSummaries[cascadeId] ??
+          _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
+      if (summary != null &&
+          !summary.notFullyIdle &&
+          !summary.isRunning &&
+          activeIsRunning) {
+        final lastStep = _activeSteps.isNotEmpty
+            ? _activeSteps[_activeSteps.keys.reduce((a, b) => a > b ? a : b)]
+            : null;
+        if (lastStep == null || !lastStep.isRunning) {
+          _activeFullyIdle = true;
+          _activeRunStatus = summary.status;
+          _activeExecutionStatus = '';
+          changed = true;
+        }
+      }
+      if (changed) {
+        unawaited(_loadGeneratorMetadata(cascadeId));
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> openSplitConversation(
+    String cascadeId, {
+    bool isSideQuestion = false,
+  }) async {
+    if (!_serverStatus.isRunning) return;
+    _splitCascadeId = cascadeId;
+    _splitIsSideQuestion = isSideQuestion;
+    _splitSteps.clear();
+    notifyListeners();
+
+    _backend.startStream(
+      'agent_state_split',
+      kLanguageServerService,
+      'StreamAgentStateUpdates',
+      {
+        'conversationId': cascadeId,
+        'subscriberId': 'agy_client_flutter_split',
+      },
+    );
+
+    try {
+      var stepsResp = await rpc('GetCascadeTrajectorySteps', {
+        'cascadeId': cascadeId,
+      });
+      if (_disposed || _splitCascadeId != cascadeId) return;
+      var rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      if (rawSteps.isEmpty) {
+        try {
+          await rpc('LoadTrajectory', {'cascadeId': cascadeId});
+          stepsResp = await rpc('GetCascadeTrajectorySteps', {
+            'cascadeId': cascadeId,
+          });
+          rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+        } catch (_) {}
+      }
+      if (_disposed || _splitCascadeId != cascadeId) return;
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic>) {
+          _splitSteps[i] = ChatStep.fromJson(i, item);
+        }
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void closeSplitConversation() {
+    _backend.stopStream('agent_state_split');
+    _splitCascadeId = null;
+    _splitIsSideQuestion = false;
+    _splitRunStatus = '';
+    _splitSteps.clear();
+    notifyListeners();
+  }
+
+  Future<void> cancelSplitRun() async {
+    final cid = _splitCascadeId;
+    if (cid == null || !_serverStatus.isRunning) return;
+    try {
+      await rpc('CancelCascadeInvocation', {'cascadeId': cid});
+    } catch (_) {}
+  }
+
+  Future<void> sendSplitMessage(String text) async {
+    final cid = _splitCascadeId;
+    final trimmed = text.trim();
+    if (cid == null || trimmed.isEmpty || !_serverStatus.isRunning) return;
+    final model = splitSelectedModel;
+    final optIdx = _splitSteps.isEmpty ? 0 : _splitSteps.lastKey()! + 1;
+    _splitSteps[optIdx] = ChatStep(
+      index: optIdx,
+      kind: ChatStepKind.userInput,
+      rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      text: trimmed,
+      title: 'You',
+      startedAt: DateTime.now(),
+      completedAt: DateTime.now(),
+    );
+    _splitRunStatus = 'CASCADE_RUN_STATUS_RUNNING';
+    notifyListeners();
+    try {
+      await rpc('SendUserCascadeMessage', {
+        'cascadeId': cid,
+        'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
+        'items': [
+          {'text': trimmed},
+        ],
+        'cascadeConfig': {
+          'plannerConfig': {
+            if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+            'supportsLatexRendering': true,
+            'conversational': {
+              'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
+              'agenticMode': true,
+            },
+          },
+        },
+      });
+    } catch (e) {
+      _splitRunStatus = '';
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
+  /// Runs a `/btw` side question in a separate Split View pane without
+  /// cluttering the main conversation.
+  Future<void> askSideQuestion(String question) async {
+    final trimmed = question.trim();
+    if (!_serverStatus.isRunning) return;
+    try {
+      final selModel = splitSelectedModel;
+      final resp = await rpc('StartCascade', {
+        'source': 'CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT',
+        'trajectoryType': 'CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION',
+        if (selModel?.modelEnum != null) 'requestedModel': selModel!.modelEnum,
+        if (_settings.activeWorkspaceUri != null &&
+            _settings.activeWorkspaceUri!.isNotEmpty)
+          'workspaceUris': [_settings.activeWorkspaceUri!],
+      });
+      final newId = resp['cascadeId']?.toString();
+      if (newId == null || newId.isEmpty) return;
+      final label = trimmed.isNotEmpty
+          ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
+          : 'Side Question';
+      _sideQuestions.removeWhere((e) => e.cascadeId == newId);
+      _sideQuestions.insert(0, (cascadeId: newId, title: label));
+      await openSplitConversation(newId, isSideQuestion: true);
+      if (trimmed.isNotEmpty) {
+        await sendSplitMessage(trimmed);
+      }
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
   Future<void> selectConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    _agentStreamReconnectTimer?.cancel();
+    _cloudSyncTimer?.cancel();
     _activeCascadeId = cascadeId;
+    _loadingConversation = true;
+    _queuedMessages.clear();
     _activeSteps.clear();
     _stepTokenUsage.clear();
     _genCallUsage.clear();
     _activeDiffs = const [];
-    _activeRunStatus = '';
-    _activeFullyIdle = true;
+    final prevSummary = _streamedSummaries[cascadeId] ??
+        _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
+    _activeRunStatus = prevSummary?.status ?? '';
+    _activeFullyIdle = prevSummary == null ? true : !prevSummary.notFullyIdle;
+    _activeOpenElsewhere = false;
+    _openElsewhereDismissed = false;
     _activeContextUsage = null;
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
     notifyListeners();
+    _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
     _backend.startStream(
@@ -1614,13 +2292,16 @@ class AgyController extends ChangeNotifier {
       var stepsResp = await rpc('GetCascadeTrajectorySteps', {
         'cascadeId': cascadeId,
       });
+      if (_disposed || _activeCascadeId != cascadeId) return;
       var rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
       if (rawSteps.isEmpty) {
         try {
           await rpc('LoadTrajectory', {'cascadeId': cascadeId});
+          if (_disposed || _activeCascadeId != cascadeId) return;
           stepsResp = await rpc('GetCascadeTrajectorySteps', {
             'cascadeId': cascadeId,
           });
+          if (_disposed || _activeCascadeId != cascadeId) return;
           rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
         } catch (_) {}
       }
@@ -1630,10 +2311,19 @@ class AgyController extends ChangeNotifier {
           _activeSteps[i] = ChatStep.fromJson(i, item);
         }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (!_disposed && _activeCascadeId == cascadeId) {
+        _loadingConversation = false;
+      }
+    }
 
-    await refreshActiveDiffs();
+    if (_disposed || _activeCascadeId != cascadeId) return;
+    unawaited(refreshActiveDiffs());
     unawaited(_loadGeneratorMetadata(cascadeId));
+    if (activeIsCloud) {
+      _ensureCloudSyncTimer(cascadeId);
+    }
     notifyListeners();
   }
 
@@ -1654,6 +2344,9 @@ class AgyController extends ChangeNotifier {
   }
 
   void _ingestGeneratorMetadatas(List<dynamic> list) {
+    final fallbackMaxStep = _activeSteps.isNotEmpty
+        ? _activeSteps.keys.reduce((a, b) => a > b ? a : b)
+        : -1;
     for (var i = 0; i < list.length; i++) {
       final item = list[i];
       if (item is! Map<String, dynamic>) continue;
@@ -1673,20 +2366,47 @@ class AgyController extends ChangeNotifier {
           if (idx > maxIdx) maxIdx = idx;
         }
       }
+      if (maxIdx < 0) {
+        maxIdx = fallbackMaxStep;
+      }
       if (maxIdx >= 0) {
         final execId = item['executionId']?.toString() ?? '';
         final msgId = usageMap['messageId']?.toString() ?? '';
         final key = execId.isNotEmpty
             ? execId
-            : (msgId.isNotEmpty ? msgId : 'step_$maxIdx');
+            : (msgId.isNotEmpty ? msgId : 'call_${i}_step_$maxIdx');
         _genCallUsage[key] = (maxStep: maxIdx, usage: usage);
       }
     }
   }
 
+  void dismissQueuedMessage(int index) {
+    if (index < 0 || index >= _queuedMessages.length) return;
+    _queuedMessages.removeAt(index);
+    notifyListeners();
+  }
+
+  void dismissOpenElsewhereBanner() {
+    if (_openElsewhereDismissed) return;
+    _openElsewhereDismissed = true;
+    notifyListeners();
+  }
+
+  Future<void> reloadActiveConversation() async {
+    final cid = _activeCascadeId;
+    if (cid == null || !_serverStatus.isRunning) return;
+    await selectConversation(cid);
+  }
+
   void startNewDraft({ProjectItem? project}) {
     _backend.stopStream('agent_state');
+    _agentStreamReconnectTimer?.cancel();
+    _cloudSyncTimer?.cancel();
+    _draftTexts.clear();
+    _draftAttachments.clear();
     _activeCascadeId = null;
+    _loadingConversation = false;
+    _queuedMessages.clear();
     _draftProject = project;
     _localPermissionPreset = null;
     _activeSteps.clear();
@@ -1695,6 +2415,8 @@ class AgyController extends ChangeNotifier {
     _activeDiffs = const [];
     _activeRunStatus = '';
     _activeFullyIdle = true;
+    _activeOpenElsewhere = false;
+    _openElsewhereDismissed = false;
     _activeContextUsage = null;
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
@@ -1769,10 +2491,12 @@ class AgyController extends ChangeNotifier {
   Future<void> sendMessage(
     String text, {
     List<PendingAttachment> attachments = const [],
+    bool forceImmediate = false,
   }) async {
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || !_serverStatus.isRunning) return;
 
+    final wasActivelyGenerating = _activeCascadeId != null && activeGenerating;
     var cascadeId = _activeCascadeId;
     cascadeId ??= await createNewConversation();
     if (cascadeId == null) return;
@@ -1816,9 +2540,42 @@ class AgyController extends ChangeNotifier {
           },
         },
     };
-    final deliveryStrategy = _settings.queuedMessageDelivery == 'immediate'
-        ? 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
-        : 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE';
+    // Only queue with WHEN_IDLE when the agent is actively generating a turn;
+    // when the turn is idle (even if background tasks/timers are running),
+    // deliver immediately via NEXT_INVOCATION so the message never disappears
+    // behind a long-running background task.
+    final useQueueStrategy = wasActivelyGenerating &&
+        !forceImmediate &&
+        _settings.queuedMessageDelivery != 'immediate';
+    final deliveryStrategy = useQueueStrategy
+        ? 'MESSAGE_DELIVERY_STRATEGY_WHEN_IDLE'
+        : 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION';
+    final isQueuedSend = useQueueStrategy && (trimmed.isNotEmpty || attachments.isNotEmpty);
+    if (isQueuedSend) {
+      _queuedMessages.add(
+        trimmed.isNotEmpty ? trimmed : '${attachments.length} attachment(s)',
+      );
+    }
+    int? optimisticIdx;
+    if (!isQueuedSend) {
+      if (_optimisticUserStepIdx != null) {
+        _activeSteps.remove(_optimisticUserStepIdx);
+      }
+      optimisticIdx = _activeSteps.isEmpty ? 0 : _activeSteps.lastKey()! + 1;
+      _optimisticUserStepIdx = optimisticIdx;
+      _optimisticUserMedia = List<PendingAttachment>.from(attachments);
+      _activeSteps[optimisticIdx] = ChatStep(
+        index: optimisticIdx,
+        kind: ChatStepKind.userInput,
+        rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        text: trimmed,
+        title: 'You',
+        startedAt: DateTime.now(),
+        completedAt: DateTime.now(),
+        mediaBase64: List<PendingAttachment>.from(attachments),
+      );
+    }
     final body = <String, dynamic>{
       'cascadeId': cascadeId,
       'deliveryStrategy': deliveryStrategy,
@@ -1835,9 +2592,23 @@ class AgyController extends ChangeNotifier {
     try {
       _activeFullyIdle = false;
       notifyListeners();
+      _scheduleNextPoll();
+      if (isCloudConv) {
+        _ensureCloudSyncTimer(cascadeId);
+      }
       await rpc('SendUserCascadeMessage', body);
       unawaited(refreshConversations());
     } catch (e) {
+      if (isQueuedSend) {
+        _queuedMessages.remove(
+          trimmed.isNotEmpty ? trimmed : '${attachments.length} attachment(s)',
+        );
+      }
+      if (optimisticIdx != null && _optimisticUserStepIdx == optimisticIdx) {
+        _activeSteps.remove(optimisticIdx);
+        _optimisticUserStepIdx = null;
+        _optimisticUserMedia = const [];
+      }
       _lastError = e.toString();
       notifyListeners();
     }
@@ -1930,7 +2701,9 @@ class AgyController extends ChangeNotifier {
       _sessionCloudConversations.remove(cascadeId);
       if (_activeCascadeId == cascadeId) {
         _backend.stopStream('agent_state');
-        _activeCascadeId = null;
+        _draftTexts.clear();
+    _draftAttachments.clear();
+    _activeCascadeId = null;
         _activeSteps.clear();
         _activeDiffs = const [];
       }
@@ -2014,6 +2787,79 @@ class AgyController extends ChangeNotifier {
           .toList();
       notifyListeners();
     } catch (_) {}
+  }
+
+  /// Reverts a single file's changes in Review back to [diff.originalContent]
+  /// (or deletes it if it was newly created) and refreshes active diffs.
+  /// Writes [content] directly to [uri] on disk (used by granular hunk revert)
+  /// and refreshes active diffs.
+  Future<bool> writeFileContentAndRefreshDiffs(String uri, String content) async {
+    final fsPath = fileUriToPath(uri);
+    if (fsPath.isEmpty) return false;
+    try {
+      await File(fsPath).writeAsString(content);
+      if (_openedFileUri == uri) {
+        _openedFileContent = content;
+        _openedFileDirty = false;
+      }
+      await refreshActiveDiffs();
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _lastError = 'Failed to update file: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  void editQueuedMessage(int index, String newText) {
+    final trimmed = newText.trim();
+    if (index < 0 || index >= _queuedMessages.length || trimmed.isEmpty) return;
+    _queuedMessages[index] = trimmed;
+    notifyListeners();
+  }
+
+  /// Launches a new independent AgyClient window, optionally opening [workspaceUri].
+  Future<void> openNewWindow({String? workspaceUri}) async {
+    try {
+      final exe = Platform.resolvedExecutable;
+      final args = <String>[
+        if (workspaceUri != null && workspaceUri.isNotEmpty) ...[
+          '--workspace',
+          workspaceUri,
+        ],
+      ];
+      await Process.start(exe, args, mode: ProcessStartMode.detached);
+    } catch (e) {
+      _lastError = 'Failed to open new window: $e';
+      notifyListeners();
+    }
+  }
+
+  Future<bool> revertFileDiff(FileDiffItem diff) async {
+    final fsPath = fileUriToPath(diff.uri);
+    if (fsPath.isEmpty) return false;
+    try {
+      final file = File(fsPath);
+      if (diff.originalContent.isEmpty && diff.modifiedContent.isNotEmpty) {
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } else {
+        await file.writeAsString(diff.originalContent);
+      }
+      if (_openedFileUri == diff.uri) {
+        _openedFileContent = diff.originalContent;
+        _openedFileDirty = false;
+      }
+      await refreshActiveDiffs();
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _lastError = 'Failed to revert ${diff.displayName}: $e';
+      notifyListeners();
+      return false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2102,17 +2948,75 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  Future<void> openFile(String fileUri) async {
-    if (!_serverStatus.isRunning) return;
+  Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
+    final parsed = parseFileLineFragment(fileUri);
+    final normalizedUri = parsed.cleanUri.startsWith('file://')
+        ? parsed.cleanUri
+        : pathToFileUri(parsed.cleanUri);
+    _openedFileHighlightStart = parsed.startLine;
+    _openedFileHighlightEnd = parsed.endLine;
+    if (recordHistory) {
+      if (_fileNavIndex >= 0 && _fileNavIndex + 1 < _fileNavHistory.length) {
+        _fileNavHistory.removeRange(_fileNavIndex + 1, _fileNavHistory.length);
+      }
+      if (_fileNavHistory.isEmpty || _fileNavHistory.last != fileUri) {
+        _fileNavHistory.add(fileUri);
+        if (_fileNavHistory.length > 40) _fileNavHistory.removeAt(0);
+      }
+      _fileNavIndex = _fileNavHistory.length - 1;
+    }
+    final fsPath = fileUriToPath(normalizedUri);
+    var kind = classifyFilePreviewKind(fsPath);
+    int? sizeBytes;
+
     try {
-      final resp = await rpc('ReadFile', {
-        'uri': fileUri,
-        'userInitiated': true,
-      });
-      final rawContent = resp['content']?.toString() ?? '';
-      _openedFileUri = fileUri;
-      _openedFileContent = decodeBase64Utf8(rawContent);
+      final localFile = File(fsPath);
+      if (await localFile.exists()) {
+        sizeBytes = await localFile.length();
+        if (kind == FilePreviewKind.text) {
+          final raf = await localFile.open();
+          try {
+            final sample = await raf.read(4096);
+            if (isLikelyBinaryBytes(sample)) {
+              kind = FilePreviewKind.binary;
+            }
+          } finally {
+            await raf.close();
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (kind == FilePreviewKind.image || kind == FilePreviewKind.binary) {
+      _openedFileUri = normalizedUri;
+      _openedFileContent = '';
       _openedFileDirty = false;
+      _openedFileKind = kind;
+      _openedFileSizeBytes = sizeBytes;
+      notifyListeners();
+      return;
+    }
+
+    try {
+      String text = '';
+      if (_serverStatus.isRunning) {
+        final resp = await rpc('ReadFile', {
+          'uri': normalizedUri,
+          'userInitiated': true,
+        });
+        final rawContent = resp['content']?.toString() ?? '';
+        text = decodeBase64Utf8(rawContent);
+      } else {
+        final localFile = File(fsPath);
+        if (await localFile.exists()) {
+          text = await localFile.readAsString();
+        }
+      }
+      _openedFileUri = normalizedUri;
+      _openedFileContent = text;
+      _openedFileDirty = false;
+      _openedFileKind = kind;
+      _openedFileSizeBytes = sizeBytes ?? text.length;
       notifyListeners();
     } catch (e) {
       _lastError = e.toString();
@@ -2201,6 +3105,135 @@ class AgyController extends ChangeNotifier {
       notifyListeners();
       return null;
     }
+  }
+
+  String? get _activeRepoFsPath {
+    final ws = _settings.activeWorkspaceUri;
+    if (ws == null || ws.isEmpty) return null;
+    final fs = fileUriToPath(ws);
+    return fs.isNotEmpty ? fs : null;
+  }
+
+  Future<({bool ok, String output})> _runGit(List<String> args) async {
+    final repo = _activeRepoFsPath;
+    if (repo == null) return (ok: false, output: 'No active workspace');
+    try {
+      final res = await Process.run('git', args, workingDirectory: repo);
+      final out = [
+        res.stdout.toString().trim(),
+        res.stderr.toString().trim(),
+      ].where((s) => s.isNotEmpty).join('\n');
+      return (ok: res.exitCode == 0, output: out);
+    } catch (e) {
+      return (ok: false, output: e.toString());
+    }
+  }
+
+  Future<({bool ok, String output})> gitFetch() => _runGit(['fetch', '--all', '--prune']);
+  Future<({bool ok, String output})> gitPull() => _runGit(['pull']);
+  Future<({bool ok, String output})> gitPush() => _runGit(['push']);
+
+  Future<List<({String name, bool isCurrent})>> gitListBranches() async {
+    final res = await _runGit(['branch', '--format=%(HEAD)|%(refname:short)']);
+    if (!res.ok) return const [];
+    final out = <({String name, bool isCurrent})>[];
+    for (final line in res.output.split('\n')) {
+      final parts = line.split('|');
+      if (parts.length == 2 && parts[1].trim().isNotEmpty) {
+        out.add((name: parts[1].trim(), isCurrent: parts[0].trim() == '*'));
+      }
+    }
+    return out;
+  }
+
+  Future<({bool ok, String output})> gitCheckoutBranch(String name) async {
+    final res = await _runGit(['checkout', name]);
+    if (res.ok) await refreshActiveDiffs();
+    return res;
+  }
+
+  Future<({bool ok, String output})> gitCreateBranch(String name) async {
+    final res = await _runGit(['checkout', '-b', name.trim()]);
+    if (res.ok) await refreshActiveDiffs();
+    return res;
+  }
+
+  Future<({bool ok, String output})> gitDeleteBranch(String name) =>
+      _runGit(['branch', '-d', name]);
+
+  Future<({bool ok, String output})> gitDiscardFile(String relPath) async {
+    final res = await _runGit(['checkout', '--', relPath]);
+    if (!res.ok) {
+      final repo = _activeRepoFsPath;
+      if (repo != null) {
+        final f = File(p.join(repo, relPath));
+        if (await f.exists()) {
+          await f.delete();
+          await refreshActiveDiffs();
+          return (ok: true, output: 'Removed untracked file $relPath');
+        }
+      }
+    }
+    await refreshActiveDiffs();
+    return res;
+  }
+
+  Future<String> gitShowHeadFile(String relPath) async {
+    final norm = relPath.replaceAll('\\', '/');
+    final res = await _runGit(['show', 'HEAD:$norm']);
+    return res.ok ? res.output : '';
+  }
+
+  Future<Uint8List?> gitShowHeadBytes(String relPath) async {
+    final repo = _activeRepoFsPath;
+    if (repo == null) return null;
+    try {
+      final norm = relPath.replaceAll('\\', '/');
+      final res = await Process.run(
+        'git',
+        ['show', 'HEAD:$norm'],
+        workingDirectory: repo,
+        stdoutEncoding: null,
+      );
+      if (res.exitCode == 0 && res.stdout is List<int>) {
+        final b = Uint8List.fromList(res.stdout as List<int>);
+        return b.isNotEmpty ? b : null;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<List<({String hash, String subject, String author, String when})>> gitLog({
+    int limit = 20,
+  }) async {
+    final res = await _runGit([
+      'log',
+      '-n',
+      '$limit',
+      '--pretty=format:%h%x1f%s%x1f%an%x1f%cr',
+    ]);
+    if (!res.ok || res.output.isEmpty) return const [];
+    final out = <({String hash, String subject, String author, String when})>[];
+    for (final line in res.output.split('\n')) {
+      final p = line.split('\x1f');
+      if (p.length >= 4) {
+        out.add((hash: p[0], subject: p[1], author: p[2], when: p[3]));
+      }
+    }
+    return out;
+  }
+
+  Future<({bool ok, String output})> gitStashPush([String message = '']) =>
+      _runGit(message.trim().isEmpty
+          ? ['stash', 'push', '-u']
+          : ['stash', 'push', '-u', '-m', message.trim()]);
+
+  Future<({bool ok, String output})> gitStashPop() => _runGit(['stash', 'pop']);
+
+  Future<List<String>> gitStashList() async {
+    final res = await _runGit(['stash', 'list']);
+    if (!res.ok || res.output.isEmpty) return const [];
+    return res.output.split('\n').where((s) => s.trim().isNotEmpty).toList();
   }
 
   // ---------------------------------------------------------------------------
@@ -2321,6 +3354,27 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  Future<void> startMcpOAuthSignIn(McpServerItem server) async {
+    if (!_serverStatus.isRunning) return;
+    try {
+      if (server.authUrl.isNotEmpty) {
+        await _launchExternalUrl(server.authUrl);
+        return;
+      }
+      final resp = await rpc('StartMcpOAuthSignIn', {
+        'serverName': server.name,
+      });
+      final url = (resp['authUrl'] ?? resp['url'] ?? '').toString().trim();
+      if (url.isNotEmpty) {
+        await _launchExternalUrl(url);
+      }
+      await refreshMcpServers();
+    } catch (e) {
+      _lastError = e.toString();
+      notifyListeners();
+    }
+  }
+
   Future<void> toggleMcpServer(String serverName, bool enable) async {
     if (!_serverStatus.isRunning) return;
     try {
@@ -2357,6 +3411,10 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map((e) => CustomizationItem.fromWorkflowSpec('workflow', e))
           .toList();
+    } catch (_) {}
+    try {
+      final tResp = await rpc('GetTokenBase', const <String, dynamic>{});
+      _customizationTokenBase = CustomizationTokenBase.fromJson(tResp);
     } catch (_) {}
     notifyListeners();
   }
@@ -2449,6 +3507,36 @@ class AgyController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _handleStreamMessage(String streamId, Map<String, dynamic> payload) {
+    if (streamId == 'agent_state_split') {
+      final update = payload['update'] as Map<String, dynamic>?;
+      if (update == null) return;
+      final cid = update['conversationId']?.toString();
+      if (cid != null && _splitCascadeId != null && cid != _splitCascadeId) {
+        return;
+      }
+      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      if (mainUpd?['status'] != null) {
+        _splitRunStatus = mainUpd!['status'].toString();
+      } else if (update['status'] != null) {
+        _splitRunStatus = update['status'].toString();
+      }
+      final stepsUpd = mainUpd?['stepsUpdate'] as Map<String, dynamic>?;
+      if (stepsUpd != null) {
+        final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
+            .map((e) => (e as num).toInt())
+            .toList();
+        final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
+        for (var i = 0; i < steps.length; i++) {
+          final stepMap = steps[i];
+          if (stepMap is Map<String, dynamic>) {
+            final stepIdx = i < indices.length ? indices[i] : i;
+            _splitSteps[stepIdx] = ChatStep.fromJson(stepIdx, stepMap);
+          }
+        }
+      }
+      return;
+    }
+
     if (streamId == 'agent_state') {
       final update = payload['update'] as Map<String, dynamic>?;
       if (update == null) return;
@@ -2458,10 +3546,27 @@ class AgyController extends ChangeNotifier {
       }
       if (update['status'] != null) {
         _activeRunStatus = update['status'].toString();
+        if (_isTerminalRunStatus(_activeRunStatus) && update['fullyIdle'] == null) {
+          _activeExecutionStatus = '';
+        }
+      }
+      final nextOpenElsewhere = parseOpenElsewhereUpdate(
+        update,
+        current: _activeOpenElsewhere,
+      );
+      if (nextOpenElsewhere != _activeOpenElsewhere) {
+        _activeOpenElsewhere = nextOpenElsewhere;
+        if (!nextOpenElsewhere) {
+          _openElsewhereDismissed = false;
+        }
       }
       if (update['fullyIdle'] is bool) {
         final wasRunning = !_activeFullyIdle;
         _activeFullyIdle = update['fullyIdle'] == true;
+        if (_activeFullyIdle) {
+          _activeExecutionStatus = '';
+          _queuedMessages.clear();
+        }
         if (wasRunning && _activeFullyIdle) {
           unawaited(refreshConversations());
           _triggerNotification(
@@ -2477,11 +3582,15 @@ class AgyController extends ChangeNotifier {
       }
       if (update['executionStatus'] is Map<String, dynamic>) {
         final es = update['executionStatus'] as Map<String, dynamic>;
-        final initText = es['initialization']?.toString() ?? '';
+        final initText = es['initialization']?.toString().trim() ?? '';
         if (initText.isNotEmpty) {
           _activeExecutionStatus = initText;
         } else if (es['modelRequest'] != null) {
           _activeExecutionStatus = 'Generating response…';
+        } else if (es['toolExecution'] != null) {
+          _activeExecutionStatus = 'Running tool…';
+        } else {
+          _activeExecutionStatus = '';
         }
       } else if (_activeFullyIdle) {
         _activeExecutionStatus = '';
@@ -2491,9 +3600,17 @@ class AgyController extends ChangeNotifier {
       if (mainUpd != null) {
         if (mainUpd['status'] != null) {
           _activeRunStatus = mainUpd['status'].toString();
+          if (_isTerminalRunStatus(_activeRunStatus) &&
+              mainUpd['fullyIdle'] == null &&
+              update['fullyIdle'] == null) {
+            _activeExecutionStatus = '';
+          }
         }
         if (mainUpd['fullyIdle'] is bool) {
           _activeFullyIdle = mainUpd['fullyIdle'] == true;
+          if (_activeFullyIdle) {
+            _activeExecutionStatus = '';
+          }
         }
         final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
         if (stepsUpd != null) {
@@ -2505,8 +3622,55 @@ class AgyController extends ChangeNotifier {
             final stepMap = steps[i];
             if (stepMap is Map<String, dynamic>) {
               final stepIdx = i < indices.length ? indices[i] : i;
-              final parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+              var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+              if (parsedStep.kind == ChatStepKind.userInput &&
+                  _optimisticUserStepIdx != null) {
+                final optIdx = _optimisticUserStepIdx!;
+                if (optIdx != stepIdx) {
+                  _activeSteps.remove(optIdx);
+                }
+                if (parsedStep.mediaBase64.isEmpty &&
+                    _optimisticUserMedia.isNotEmpty) {
+                  parsedStep = ChatStep(
+                    index: parsedStep.index,
+                    kind: parsedStep.kind,
+                    rawType: parsedStep.rawType,
+                    status: parsedStep.status,
+                    text: parsedStep.text,
+                    thinking: parsedStep.thinking,
+                    thinkingDuration: parsedStep.thinkingDuration,
+                    startedAt: parsedStep.startedAt,
+                    completedAt: parsedStep.completedAt,
+                    title: parsedStep.title,
+                    subtitle: parsedStep.subtitle,
+                    fileUri: parsedStep.fileUri,
+                    codeOrOutput: parsedStep.codeOrOutput,
+                    exitCode: parsedStep.exitCode,
+                    messageId: parsedStep.messageId,
+                    modelLabel: parsedStep.modelLabel,
+                    isArtifact: parsedStep.isArtifact,
+                    waitingForInteraction: parsedStep.waitingForInteraction,
+                    requestedInteraction: parsedStep.requestedInteraction,
+                    mediaBase64: _optimisticUserMedia,
+                    checklistItems: parsedStep.checklistItems,
+                    raw: parsedStep.raw,
+                  );
+                }
+                _optimisticUserStepIdx = null;
+                _optimisticUserMedia = const [];
+              }
               _activeSteps[stepIdx] = parsedStep;
+              if (_loadingConversation) {
+                _loadingConversation = false;
+              }
+              if (parsedStep.kind == ChatStepKind.userInput &&
+                  _queuedMessages.isNotEmpty) {
+                _queuedMessages.remove(parsedStep.text.trim());
+              }
+              if (_activeExecutionStatus.toLowerCase().contains('resuming') &&
+                  parsedStep.kind != ChatStepKind.userInput) {
+                _activeExecutionStatus = '';
+              }
               if (parsedStep.waitingForInteraction && stepIdx > _lastWaitingStepIndex) {
                 _lastWaitingStepIndex = stepIdx;
                 _triggerNotification(
@@ -2547,6 +3711,12 @@ class AgyController extends ChangeNotifier {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
             final parsed = ConversationSummary.fromMapEntry(id, val);
+            if (parsed.isHiddenFromSidebar) {
+              if (_streamedSummaries.remove(id) != null) {
+                changed = true;
+              }
+              return;
+            }
             _streamedSummaries[id] = isCloudStream && !parsed.isCloud
                 ? ConversationSummary(
                     cascadeId: parsed.cascadeId,
@@ -2728,11 +3898,23 @@ class AgyController extends ChangeNotifier {
     _pendingRpcs.clear();
   }
 
+  static bool _isTerminalRunStatus(String status) {
+    final upper = status.toUpperCase();
+    return upper.contains('IDLE') ||
+        upper.contains('DONE') ||
+        upper.contains('CANCEL') ||
+        upper.contains('FAIL') ||
+        upper.contains('ERROR');
+  }
+
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _pollTimer?.cancel();
     _followupTimer?.cancel();
+    _agentStreamReconnectTimer?.cancel();
+    _cloudSyncTimer?.cancel();
     _noticeTimer?.cancel();
     _clearPendingRpcs('Controller disposed');
     _backend.shutdown();

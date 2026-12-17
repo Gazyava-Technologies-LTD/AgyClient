@@ -1,0 +1,892 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+
+import 'models.dart';
+
+/// Official machine-readable Antigravity releases feed documented in
+/// https://antigravity.google/llms.txt (schema: /schemas/v1/releases.json).
+const String kAntigravityReleasesApiUrl = 'https://antigravity.google/api/releases.json';
+const String kAntigravityChangelogMdUrl = 'https://antigravity.google/docs/changelog.md';
+const String kAntigravityHubUpdaterReleasesUrl =
+    'https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases';
+const String kAntigravitySiteOrigin = 'https://antigravity.google';
+const String kAntigravityStorageOrigin =
+    'https://storage.googleapis.com/antigravity-public/antigravity-hub';
+
+const int _maxAsarHeaderBytes = 16 * 1024 * 1024;
+const int _maxPackageJsonBytes = 256 * 1024;
+
+String antigravityDownloadUrlForPlatform() {
+  if (Platform.isWindows) return '$kAntigravitySiteOrigin/download/?os=windows';
+  if (Platform.isMacOS) return '$kAntigravitySiteOrigin/download/?os=mac';
+  if (Platform.isLinux) return '$kAntigravitySiteOrigin/download/?os=linux';
+  return '$kAntigravitySiteOrigin/download/';
+}
+
+/// Builds the official GCS download URL for a specific Antigravity 2.0 (`hub`)
+/// release package on the current OS/architecture.
+String hubPackageDownloadUrl(String version, String executionId) {
+  final base = '$kAntigravityStorageOrigin/$version-$executionId';
+  final arch = _normalizedCpuArch();
+  if (Platform.isWindows) {
+    if (arch == 'arm64') {
+      final file = version == '2.0.0' ? 'Antigravity.exe' : 'Antigravity-arm64.exe';
+      return '$base/windows-arm/$file';
+    }
+    final file = version == '2.0.0' ? 'Antigravity.exe' : 'Antigravity-x64.exe';
+    return '$base/windows-x64/$file';
+  }
+  if (Platform.isMacOS) {
+    final plat = arch == 'arm64' ? 'darwin-arm' : 'darwin-x64';
+    return '$base/$plat/Antigravity.dmg';
+  }
+  final plat = arch == 'arm64' ? 'linux-arm' : 'linux-x64';
+  return '$base/$plat/Antigravity.tar.gz';
+}
+
+String _normalizedCpuArch() {
+  final envArch = (Platform.environment['PROCESSOR_ARCHITECTURE'] ??
+          Platform.environment['HOSTTYPE'] ??
+          '')
+      .toLowerCase();
+  if (envArch.contains('arm64') || envArch.contains('aarch64')) {
+    return 'arm64';
+  }
+  return 'x64';
+}
+
+String languageServerBinaryName() =>
+    Platform.isWindows ? 'language_server.exe' : 'language_server';
+
+/// Root directory where AgyClient stores standalone extracted `language_server`
+/// binaries by version (`<root>/<version>/language_server(.exe)`).
+Directory managedBackendsRootDir() {
+  if (Platform.isWindows) {
+    final local = Platform.environment['LOCALAPPDATA'] ??
+        Platform.environment['USERPROFILE'] ??
+        Directory.systemTemp.path;
+    return Directory(p.join(local, 'AgyClient', 'backends'));
+  }
+  if (Platform.isMacOS) {
+    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+    return Directory(p.join(home, 'Library', 'Application Support', 'AgyClient', 'backends'));
+  }
+  final xdg = Platform.environment['XDG_DATA_HOME'];
+  if (xdg != null && xdg.trim().isNotEmpty) {
+    return Directory(p.join(xdg.trim(), 'AgyClient', 'backends'));
+  }
+  final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+  return Directory(p.join(home, '.local', 'share', 'AgyClient', 'backends'));
+}
+
+/// Compares two semantic version strings (e.g. "2.39.0" vs "2.41.1").
+/// Returns negative if [a] < [b], 0 if equal, positive if [a] > [b].
+int compareSemver(String a, String b) {
+  final pa = _parseSemverParts(a);
+  final pb = _parseSemverParts(b);
+  final len = pa.length > pb.length ? pa.length : pb.length;
+  for (var i = 0; i < len; i++) {
+    final va = i < pa.length ? pa[i] : 0;
+    final vb = i < pb.length ? pb[i] : 0;
+    if (va != vb) return va.compareTo(vb);
+  }
+  return 0;
+}
+
+List<int> _parseSemverParts(String raw) {
+  var cleaned = raw.trim();
+  if (cleaned.startsWith('v') || cleaned.startsWith('V')) {
+    cleaned = cleaned.substring(1);
+  }
+  final dash = cleaned.indexOf('-');
+  if (dash >= 0) cleaned = cleaned.substring(0, dash);
+  final plus = cleaned.indexOf('+');
+  if (plus >= 0) cleaned = cleaned.substring(0, plus);
+  if (cleaned.isEmpty) return const [0];
+  return cleaned
+      .split('.')
+      .map((part) => int.tryParse(part.trim()) ?? 0)
+      .toList(growable: false);
+}
+
+/// Reads `package.json -> version` directly from an Electron `app.asar` archive.
+String? parseVersionFromAsar(File asarFile) {
+  if (!asarFile.existsSync()) return null;
+  RandomAccessFile? raf;
+  try {
+    raf = asarFile.openSync(mode: FileMode.read);
+    final fileLen = raf.lengthSync();
+    if (fileLen < 16) return null;
+
+    final prefix = raf.readSync(16);
+    if (prefix.length < 16) return null;
+    final bd = ByteData.sublistView(prefix);
+    final headerTotalSize = bd.getUint32(4, Endian.little);
+    final jsonLen = bd.getUint32(12, Endian.little);
+    if (jsonLen == 0 ||
+        jsonLen > _maxAsarHeaderBytes ||
+        16 + jsonLen > fileLen ||
+        8 + headerTotalSize > fileLen) {
+      return null;
+    }
+
+    final headerBytes = raf.readSync(jsonLen);
+    if (headerBytes.length < jsonLen) return null;
+    final header = jsonDecode(utf8.decode(headerBytes));
+    if (header is! Map<String, dynamic>) return null;
+    final files = header['files'];
+    if (files is! Map<String, dynamic>) return null;
+    final pkgEntry = files['package.json'];
+    if (pkgEntry is! Map<String, dynamic>) return null;
+
+    final offset = int.tryParse(pkgEntry['offset']?.toString() ?? '');
+    final size = (pkgEntry['size'] as num?)?.toInt();
+    if (offset == null ||
+        offset < 0 ||
+        size == null ||
+        size <= 0 ||
+        size > _maxPackageJsonBytes) {
+      return null;
+    }
+
+    final dataOffset = 8 + headerTotalSize + offset;
+    if (dataOffset + size > fileLen) return null;
+    raf.setPositionSync(dataOffset);
+    final pkgBytes = raf.readSync(size);
+    if (pkgBytes.length < size) return null;
+
+    final pkgJson = jsonDecode(utf8.decode(pkgBytes));
+    if (pkgJson is! Map<String, dynamic>) return null;
+    final version = pkgJson['version']?.toString().trim() ?? '';
+    return version.isEmpty ? null : version;
+  } catch (_) {
+    return null;
+  } finally {
+    try {
+      raf?.closeSync();
+    } catch (_) {}
+  }
+}
+
+/// Detects the installed Antigravity version for [languageServerBinaryPath].
+String detectInstalledAntigravityVersion(String? languageServerBinaryPath) {
+  final raw = languageServerBinaryPath?.trim() ?? '';
+  if (raw.isEmpty) return '';
+
+  final binDir = p.dirname(raw);
+
+  // 0. AgyClient-managed standalone backend metadata: <dir>/version.txt
+  final versionTxt = File(p.join(binDir, 'version.txt'));
+  if (versionTxt.existsSync()) {
+    try {
+      final v = versionTxt.readAsStringSync().trim();
+      if (v.isNotEmpty) return v;
+    } catch (_) {}
+  }
+
+  final resourcesDir = p.dirname(binDir);
+
+  // 1. Standard Electron packaged app: <App>/resources/app.asar -> package.json
+  final asarVersion = parseVersionFromAsar(File(p.join(resourcesDir, 'app.asar')));
+  if (asarVersion != null && asarVersion.isNotEmpty) {
+    return asarVersion;
+  }
+
+  // 2. Unpacked Electron app: <App>/resources/app/package.json
+  final unpackedPkg = File(p.join(resourcesDir, 'app', 'package.json'));
+  if (unpackedPkg.existsSync()) {
+    try {
+      final decoded = jsonDecode(unpackedPkg.readAsStringSync());
+      if (decoded is Map<String, dynamic>) {
+        final v = decoded['version']?.toString().trim() ?? '';
+        if (v.isNotEmpty) return v;
+      }
+    } catch (_) {}
+  }
+
+  // 3. macOS app bundle: Antigravity.app/Contents/Info.plist
+  final contentsDir = p.dirname(resourcesDir);
+  final infoPlist = File(p.join(contentsDir, 'Info.plist'));
+  if (infoPlist.existsSync()) {
+    try {
+      final text = infoPlist.readAsStringSync();
+      final match = RegExp(
+        r'<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>',
+      ).firstMatch(text);
+      final v = match?.group(1)?.trim() ?? '';
+      if (v.isNotEmpty) return v;
+    } catch (_) {}
+  }
+
+  return '';
+}
+
+/// Scans managed standalone `language_server` installs plus the system/custom binary.
+List<InstalledBackendVersion> scanInstalledBackends({
+  String? activeBinaryPath,
+  String? discoveredBinaryPath,
+  Directory? managedRootOverride,
+}) {
+  final byPath = <String, InstalledBackendVersion>{};
+
+  void addCandidate(String? pathStr, String source, {String? fallbackVersion}) {
+    final trimmed = pathStr?.trim() ?? '';
+    if (trimmed.isEmpty) return;
+    final file = File(trimmed);
+    if (!file.existsSync()) return;
+    final norm = p.normalize(file.path);
+    final key = Platform.isWindows ? norm.toLowerCase() : norm;
+    if (byPath.containsKey(key)) return;
+    final detected = detectInstalledAntigravityVersion(norm);
+    final version = detected.isNotEmpty ? detected : (fallbackVersion ?? '');
+    byPath[key] = InstalledBackendVersion(
+      version: version,
+      binaryPath: norm,
+      source: source,
+    );
+  }
+
+  final managedRoot = managedRootOverride ?? managedBackendsRootDir();
+  if (managedRoot.existsSync()) {
+    try {
+      final binName = languageServerBinaryName();
+      for (final entity in managedRoot.listSync()) {
+        if (entity is Directory) {
+          final folderName = p.basename(entity.path);
+          final candidate = File(p.join(entity.path, binName));
+          if (candidate.existsSync()) {
+            addCandidate(candidate.path, 'managed', fallbackVersion: folderName);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  addCandidate(discoveredBinaryPath, 'system');
+  addCandidate(activeBinaryPath, 'custom');
+
+  final list = byPath.values.toList();
+  list.sort((a, b) {
+    if (a.version.isNotEmpty && b.version.isNotEmpty) {
+      final cmp = compareSemver(b.version, a.version);
+      if (cmp != 0) return cmp;
+    } else if (a.version.isNotEmpty) {
+      return -1;
+    } else if (b.version.isNotEmpty) {
+      return 1;
+    }
+    return a.source.compareTo(b.source);
+  });
+  return list;
+}
+
+class ParsedReleaseNotes {
+  const ParsedReleaseNotes({
+    this.summary = '',
+    this.improvements = const [],
+    this.fixes = const [],
+    this.patches = const [],
+  });
+
+  final String summary;
+  final List<String> improvements;
+  final List<String> fixes;
+  final List<String> patches;
+}
+
+/// Parses the `## Antigravity App` section of `https://antigravity.google/docs/changelog.md`
+/// into per-version structured notes (`version -> ParsedReleaseNotes`).
+Map<String, ParsedReleaseNotes> parseAppChangelogMarkdown(String markdown) {
+  final result = <String, ParsedReleaseNotes>{};
+  final lines = const LineSplitter().convert(markdown);
+
+  var inAppSection = false;
+  String? currentVersion;
+  String? currentBucket; // improvements | fixes | patches
+  final summaryBuf = <String>[];
+  var improvements = <String>[];
+  var fixes = <String>[];
+  var patches = <String>[];
+
+  void flush() {
+    final ver = currentVersion;
+    if (ver == null || ver.isEmpty) return;
+    result[ver] = ParsedReleaseNotes(
+      summary: summaryBuf.join(' ').trim(),
+      improvements: List.unmodifiable(improvements),
+      fixes: List.unmodifiable(fixes),
+      patches: List.unmodifiable(patches),
+    );
+  }
+
+  final versionHeadingRe = RegExp(r'^###\s+\[v?([0-9]+\.[0-9]+[^\]]*)\]');
+  final bulletRe = RegExp(r'^[\*\-]\s+(.*)$');
+
+  for (final rawLine in lines) {
+    final line = rawLine.trim();
+    if (line.startsWith('## ')) {
+      if (line == '## Antigravity App') {
+        inAppSection = true;
+        continue;
+      } else if (inAppSection) {
+        flush();
+        break;
+      }
+    }
+    if (!inAppSection) continue;
+
+    final vm = versionHeadingRe.firstMatch(line);
+    if (vm != null) {
+      flush();
+      currentVersion = vm.group(1)!.trim();
+      currentBucket = null;
+      summaryBuf.clear();
+      improvements = <String>[];
+      fixes = <String>[];
+      patches = <String>[];
+      continue;
+    }
+
+    if (currentVersion == null) continue;
+    if (line.isEmpty || line == '---' || line == 'Latest') continue;
+    if (line.startsWith('### ')) {
+      // Release title heading — already carried by releases.json description.
+      continue;
+    }
+
+    final lower = line.toLowerCase();
+    if (lower.startsWith('**improvements')) {
+      currentBucket = 'improvements';
+      continue;
+    }
+    if (lower.startsWith('**fixes')) {
+      currentBucket = 'fixes';
+      continue;
+    }
+    if (lower.startsWith('**patches')) {
+      currentBucket = 'patches';
+      continue;
+    }
+
+    final bm = bulletRe.firstMatch(line);
+    if (bm != null && currentBucket != null) {
+      final item = bm.group(1)!.trim();
+      if (item.isNotEmpty) {
+        switch (currentBucket) {
+          case 'improvements':
+            improvements.add(item);
+            break;
+          case 'fixes':
+            fixes.add(item);
+            break;
+          case 'patches':
+            patches.add(item);
+            break;
+        }
+      }
+      continue;
+    }
+
+    // Capture the first introductory paragraph before bullet lists.
+    if (currentBucket == null && summaryBuf.isEmpty && !_looksLikeDateLine(line)) {
+      summaryBuf.add(line);
+    }
+  }
+
+  flush();
+  return result;
+}
+
+bool _looksLikeDateLine(String line) {
+  return RegExp(
+    r'^(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}$',
+  ).hasMatch(line);
+}
+
+/// Returns releases in [releases] between [fromVersion] and [toVersion] (newest first).
+///
+/// - When upgrading (`fromVersion < toVersion`): returns all releases `v` with
+///   `fromVersion < v <= toVersion`.
+/// - When downgrading (`toVersion < fromVersion`): returns all releases `v` with
+///   `toVersion < v <= fromVersion` (the changes that would be rolled back).
+/// - When equal or `fromVersion` is empty: returns `[toVersion]` if found.
+List<HubReleaseInfo> changelogBetweenVersions(
+  List<HubReleaseInfo> releases,
+  String fromVersion,
+  String toVersion,
+) {
+  final from = fromVersion.trim();
+  final to = toVersion.trim();
+  if (releases.isEmpty || to.isEmpty) return const [];
+
+  if (from.isEmpty || compareSemver(from, to) == 0) {
+    final exact = releases.where((r) => compareSemver(r.version, to) == 0).toList();
+    return exact.isNotEmpty ? exact : [releases.first];
+  }
+
+  final isUpgrade = compareSemver(to, from) > 0;
+  final low = isUpgrade ? from : to;
+  final high = isUpgrade ? to : from;
+
+  final filtered = releases.where((r) {
+    return compareSemver(r.version, low) > 0 && compareSemver(r.version, high) <= 0;
+  }).toList();
+  filtered.sort((a, b) => compareSemver(b.version, a.version));
+  return filtered;
+}
+
+/// Parses `https://antigravity.google/api/releases.json` (`latest.hub` + `releases`)
+/// merged with optional [executionIds] and [changelogNotes], and compares against
+/// [currentVersion].
+BackendUpdateStatus parseHubReleaseFromApi(
+  Map<String, dynamic> json, {
+  String currentVersion = '',
+  String? downloadUrl,
+  Map<String, String> executionIds = const {},
+  Map<String, ParsedReleaseNotes> changelogNotes = const {},
+  List<InstalledBackendVersion> installedBackends = const [],
+}) {
+  final latestMap = json['latest'];
+  final hub = latestMap is Map<String, dynamic> ? latestMap['hub'] : null;
+  if (hub is! Map<String, dynamic>) {
+    return BackendUpdateStatus(
+      currentVersion: currentVersion,
+      checked: false,
+      hasError: true,
+      message: 'Antigravity release feed did not contain latest.hub metadata.',
+      installedBackends: installedBackends,
+    );
+  }
+
+  final latestVersion = hub['version']?.toString().trim() ?? '';
+  if (latestVersion.isEmpty) {
+    return BackendUpdateStatus(
+      currentVersion: currentVersion,
+      checked: false,
+      hasError: true,
+      message: 'Antigravity release feed returned an empty version.',
+      installedBackends: installedBackends,
+    );
+  }
+
+  final releaseDate = hub['date']?.toString().trim() ?? '';
+  final relUrl = hub['url']?.toString().trim() ?? '';
+  final changelogUrl = _resolveSiteUrl(relUrl);
+  final effectiveDownloadUrl = downloadUrl ?? antigravityDownloadUrlForPlatform();
+
+  final releases = <HubReleaseInfo>[];
+  final seenVersions = <String>{};
+  final rawReleases = json['releases'];
+  if (rawReleases is List) {
+    for (final item in rawReleases) {
+      if (item is! Map<String, dynamic>) continue;
+      if (item['product']?.toString() != 'hub') continue;
+      final ver = item['version']?.toString().trim() ?? '';
+      if (ver.isEmpty || !seenVersions.add(ver)) continue;
+      final changes = item['changes'] is Map<String, dynamic>
+          ? item['changes'] as Map<String, dynamic>
+          : const <String, dynamic>{};
+      final notes = changelogNotes[ver];
+      releases.add(
+        HubReleaseInfo(
+          version: ver,
+          date: item['date']?.toString().trim() ?? '',
+          description: item['description']?.toString().trim() ?? '',
+          executionId: executionIds[ver] ?? '',
+          changelogUrl: _resolveSiteUrl(item['url']?.toString().trim() ?? ''),
+          improvementsCount: (changes['improvements'] as num?)?.toInt() ?? 0,
+          fixesCount: (changes['fixes'] as num?)?.toInt() ?? 0,
+          patchesCount: (changes['patches'] as num?)?.toInt() ?? 0,
+          summary: notes?.summary ?? '',
+          improvements: notes?.improvements ?? const [],
+          fixes: notes?.fixes ?? const [],
+          patches: notes?.patches ?? const [],
+        ),
+      );
+    }
+  }
+
+  // Also include versions present in executionIds (updater feed) that may not yet
+  // appear in releases.json.
+  for (final entry in executionIds.entries) {
+    final ver = entry.key.trim();
+    if (ver.isEmpty || !seenVersions.add(ver)) continue;
+    final notes = changelogNotes[ver];
+    releases.add(
+      HubReleaseInfo(
+        version: ver,
+        executionId: entry.value,
+        summary: notes?.summary ?? '',
+        improvements: notes?.improvements ?? const [],
+        fixes: notes?.fixes ?? const [],
+        patches: notes?.patches ?? const [],
+      ),
+    );
+  }
+  releases.sort((a, b) => compareSemver(b.version, a.version));
+
+  if (currentVersion.isEmpty) {
+    return BackendUpdateStatus(
+      currentVersion: '',
+      latestVersion: latestVersion,
+      releaseDate: releaseDate,
+      changelogUrl: changelogUrl,
+      downloadUrl: effectiveDownloadUrl,
+      updateAvailable: false,
+      checked: true,
+      message: 'Local version could not be detected. Latest Antigravity release is $latestVersion'
+          '${releaseDate.isNotEmpty ? ' ($releaseDate)' : ''}.',
+      releases: releases,
+      installedBackends: installedBackends,
+    );
+  }
+
+  final updateAvailable = compareSemver(latestVersion, currentVersion) > 0;
+  return BackendUpdateStatus(
+    currentVersion: currentVersion,
+    latestVersion: latestVersion,
+    releaseDate: releaseDate,
+    changelogUrl: changelogUrl,
+    downloadUrl: effectiveDownloadUrl,
+    updateAvailable: updateAvailable,
+    checked: true,
+    releases: releases,
+    installedBackends: installedBackends,
+  );
+}
+
+String _resolveSiteUrl(String raw) {
+  if (raw.isEmpty) return '';
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  return '$kAntigravitySiteOrigin$raw';
+}
+
+Future<String> _httpGetText(String url, {Duration timeout = const Duration(seconds: 12)}) async {
+  final client = HttpClient()..connectionTimeout = timeout;
+  try {
+    final request = await client.getUrl(Uri.parse(url)).timeout(timeout);
+    request.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
+    final response = await request.close().timeout(timeout);
+    final body = await response.transform(utf8.decoder).join().timeout(timeout);
+    if (response.statusCode != HttpStatus.ok) {
+      throw HttpException('HTTP ${response.statusCode}', uri: Uri.parse(url));
+    }
+    return body;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// Checks the official Antigravity releases API, updater release index, and
+/// markdown changelog against the locally installed backend binary.
+Future<BackendUpdateStatus> checkAntigravityBackendUpdates({
+  String? binaryPath,
+  String? discoveredBinaryPath,
+  Directory? managedRootOverride,
+  Duration timeout = const Duration(seconds: 12),
+}) async {
+  final currentVersion = detectInstalledAntigravityVersion(binaryPath);
+  final installedBackends = scanInstalledBackends(
+    activeBinaryPath: binaryPath,
+    discoveredBinaryPath: discoveredBinaryPath,
+    managedRootOverride: managedRootOverride,
+  );
+
+  final releasesJsonFuture = _httpGetText(kAntigravityReleasesApiUrl, timeout: timeout);
+  final executionIdsFuture = _httpGetText(kAntigravityHubUpdaterReleasesUrl, timeout: timeout)
+      .then((raw) {
+        final decoded = jsonDecode(raw);
+        final list = decoded is List
+            ? decoded
+            : (decoded is Map<String, dynamic> && decoded['versions'] is List
+                ? decoded['versions'] as List
+                : const []);
+        final map = <String, String>{};
+        for (final item in list) {
+          if (item is Map<String, dynamic>) {
+            final v = item['version']?.toString().trim() ?? '';
+            final id = item['execution_id']?.toString().trim() ?? '';
+            if (v.isNotEmpty && id.isNotEmpty) {
+              map[v] = id;
+            }
+          }
+        }
+        return map;
+      })
+      .catchError((_) => <String, String>{});
+
+  final changelogFuture = _httpGetText(kAntigravityChangelogMdUrl, timeout: timeout)
+      .then(parseAppChangelogMarkdown)
+      .catchError((_) => <String, ParsedReleaseNotes>{});
+
+  final releasesBody = await releasesJsonFuture;
+  final decoded = jsonDecode(releasesBody);
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('Unexpected JSON root in releases API');
+  }
+
+  final executionIds = await executionIdsFuture;
+  final changelogNotes = await changelogFuture;
+
+  return parseHubReleaseFromApi(
+    decoded,
+    currentVersion: currentVersion,
+    executionIds: executionIds,
+    changelogNotes: changelogNotes,
+    installedBackends: installedBackends,
+  );
+}
+
+/// Finds a working `7z` executable on Windows.
+String? _findSevenZipWindows() {
+  final candidates = <String>[
+    '7z',
+    r'C:\Program Files\7-Zip\7z.exe',
+    r'C:\Program Files (x86)\7-Zip\7z.exe',
+    if (Platform.environment['LOCALAPPDATA'] != null)
+      p.join(
+        Platform.environment['LOCALAPPDATA']!,
+        'Microsoft',
+        'WindowsApps',
+        '7z.exe',
+      ),
+  ];
+  for (final cand in candidates) {
+    try {
+      final res = Process.runSync(cand, const ['--help']);
+      if (res.exitCode == 0) return cand;
+    } catch (_) {}
+  }
+  return null;
+}
+
+/// Downloads the official Antigravity release archive for [release] and extracts
+/// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
+/// without installing the Electron/React desktop application.
+Future<String> installLanguageServerVersion(
+  HubReleaseInfo release, {
+  void Function(String stage, double? progress)? onProgress,
+  Directory? managedRootOverride,
+}) async {
+  if (release.executionId.isEmpty) {
+    throw StateError(
+      'No direct package metadata available for v${release.version}. '
+      'Refresh updates first or pick another version.',
+    );
+  }
+
+  final root = managedRootOverride ?? managedBackendsRootDir();
+  final destDir = Directory(p.join(root.path, release.version));
+  final binName = languageServerBinaryName();
+  final finalBin = File(p.join(destDir.path, binName));
+
+  // Already extracted locally.
+  if (finalBin.existsSync() && finalBin.lengthSync() > 0) {
+    File(p.join(destDir.path, 'version.txt')).writeAsStringSync(release.version);
+    return finalBin.path;
+  }
+
+  if (Platform.isWindows && _findSevenZipWindows() == null) {
+    throw StateError(
+      '7-Zip (7z.exe) is required on Windows to extract language_server.exe without running the Electron installer. '
+      'Install it via "winget install 7zip.7zip" and retry.',
+    );
+  }
+
+  final packageUrl = hubPackageDownloadUrl(release.version, release.executionId);
+  final tmpDir = Directory.systemTemp.createTempSync('agy_ls_install_');
+  final archiveName = p.basename(Uri.parse(packageUrl).path);
+  final archiveFile = File(p.join(tmpDir.path, archiveName));
+
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+  try {
+    onProgress?.call('Downloading Antigravity v${release.version} package…', 0.0);
+    final req = await client.getUrl(Uri.parse(packageUrl));
+    req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
+    final resp = await req.close();
+    if (resp.statusCode != HttpStatus.ok) {
+      throw HttpException(
+        'Failed to download package (HTTP ${resp.statusCode})',
+        uri: Uri.parse(packageUrl),
+      );
+    }
+
+    final totalBytes = resp.contentLength;
+    var receivedBytes = 0;
+    final sink = archiveFile.openWrite();
+    try {
+      await for (final chunk in resp) {
+        sink.add(chunk);
+        receivedBytes += chunk.length;
+        if (totalBytes > 0) {
+          final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+          final mbTotal = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+          onProgress?.call(
+            'Downloading v${release.version} ($mbDone / $mbTotal MB)…',
+            (receivedBytes / totalBytes).clamp(0.0, 1.0),
+          );
+        } else {
+          final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+          onProgress?.call('Downloading v${release.version} ($mbDone MB)…', null);
+        }
+      }
+      await sink.flush();
+    } finally {
+      await sink.close();
+    }
+
+    onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
+    destDir.createSync(recursive: true);
+
+    if (Platform.isWindows) {
+      await _extractWindowsLanguageServer(archiveFile, tmpDir, destDir);
+    } else if (Platform.isLinux) {
+      await _extractLinuxLanguageServer(archiveFile, tmpDir, destDir);
+    } else if (Platform.isMacOS) {
+      await _extractMacOsLanguageServer(archiveFile, tmpDir, destDir);
+    } else {
+      throw UnsupportedError('Unsupported platform for standalone extraction');
+    }
+
+    if (!finalBin.existsSync() || finalBin.lengthSync() == 0) {
+      throw StateError('Extracted archive did not contain $binName');
+    }
+
+    File(p.join(destDir.path, 'version.txt')).writeAsStringSync(release.version);
+    return finalBin.path;
+  } finally {
+    client.close(force: true);
+    try {
+      if (tmpDir.existsSync()) {
+        tmpDir.deleteSync(recursive: true);
+      }
+    } catch (_) {}
+  }
+}
+
+Future<void> _extractWindowsLanguageServer(
+  File installerExe,
+  Directory tmpDir,
+  Directory destDir,
+) async {
+  final sevenZip = _findSevenZipWindows();
+  if (sevenZip == null) {
+    throw StateError('7-Zip (7z.exe) not found');
+  }
+
+  final stage1 = Directory(p.join(tmpDir.path, 'stage1'))..createSync();
+  // Step 1: Extract embedded .7z payload (e.g. $PLUGINSDIR/app-64.7z) or direct language_server.exe.
+  final res1 = await Process.run(sevenZip, [
+    'e',
+    installerExe.path,
+    '-o${stage1.path}',
+    '*.7z',
+    'language_server.exe',
+    '-r',
+    '-y',
+  ]);
+  if (res1.exitCode != 0 && res1.exitCode != 1) {
+    throw StateError('7z failed to inspect installer: ${res1.stderr}');
+  }
+
+  final directBin = File(p.join(stage1.path, 'language_server.exe'));
+  if (directBin.existsSync() && directBin.lengthSync() > 0) {
+    directBin.copySync(p.join(destDir.path, 'language_server.exe'));
+    return;
+  }
+
+  // Find the largest embedded .7z archive (app-64.7z / app-arm64.7z).
+  final payloads = stage1
+      .listSync()
+      .whereType<File>()
+      .where((f) => f.path.toLowerCase().endsWith('.7z'))
+      .toList()
+    ..sort((a, b) => b.lengthSync().compareTo(a.lengthSync()));
+  if (payloads.isEmpty) {
+    throw StateError('Installer did not contain an embedded app .7z payload');
+  }
+
+  final res2 = await Process.run(sevenZip, [
+    'e',
+    payloads.first.path,
+    '-o${destDir.path}',
+    'resources/bin/language_server.exe',
+    '-y',
+  ]);
+  if (res2.exitCode != 0) {
+    throw StateError('7z failed to extract language_server.exe: ${res2.stderr}');
+  }
+}
+
+Future<void> _extractLinuxLanguageServer(
+  File tarGzFile,
+  Directory tmpDir,
+  Directory destDir,
+) async {
+  final stage = Directory(p.join(tmpDir.path, 'extract'))..createSync();
+  final res = await Process.run('tar', [
+    '-xzf',
+    tarGzFile.path,
+    '-C',
+    stage.path,
+    '--wildcards',
+    '*/resources/bin/language_server',
+  ]);
+  if (res.exitCode != 0) {
+    throw StateError('tar failed to extract language_server: ${res.stderr}');
+  }
+  File? found;
+  for (final entity in stage.listSync(recursive: true)) {
+    if (entity is File && p.basename(entity.path) == 'language_server') {
+      found = entity;
+      break;
+    }
+  }
+  if (found == null) {
+    throw StateError('language_server not found inside Linux archive');
+  }
+  final outPath = p.join(destDir.path, 'language_server');
+  found.copySync(outPath);
+  await Process.run('chmod', ['+x', outPath]);
+}
+
+Future<void> _extractMacOsLanguageServer(
+  File dmgFile,
+  Directory tmpDir,
+  Directory destDir,
+) async {
+  final mountPoint = Directory(p.join(tmpDir.path, 'mnt'))..createSync();
+  final attach = await Process.run('hdiutil', [
+    'attach',
+    '-nobrowse',
+    '-readonly',
+    '-mountpoint',
+    mountPoint.path,
+    dmgFile.path,
+  ]);
+  if (attach.exitCode != 0) {
+    throw StateError('hdiutil attach failed: ${attach.stderr}');
+  }
+  try {
+    File? found;
+    for (final entity in mountPoint.listSync(recursive: true)) {
+      if (entity is File &&
+          p.basename(entity.path) == 'language_server' &&
+          entity.path.contains('Resources/bin')) {
+        found = entity;
+        break;
+      }
+    }
+    if (found == null) {
+      throw StateError('language_server not found inside macOS DMG');
+    }
+    final outPath = p.join(destDir.path, 'language_server');
+    found.copySync(outPath);
+    await Process.run('chmod', ['+x', outPath]);
+  } finally {
+    await Process.run('hdiutil', ['detach', mountPoint.path, '-quiet']);
+  }
+}

@@ -10,9 +10,11 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../widgets/chat_step_card.dart';
+import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
 import '../widgets/model_picker_popover.dart';
 import '../widgets/permission_picker_popover.dart';
+import '../widgets/work_steps_group.dart';
 import 'inspector_panel.dart';
 
 /// Antigravity 2.0 Chat surface in borderless Material 3 Expressive (`kequi`):
@@ -28,6 +30,7 @@ class ChatPage extends StatefulWidget {
     required this.inspectorOpen,
     required this.inspectorTab,
     required this.onOpenInspectorTab,
+    this.onOpenReviewFile,
     this.onOpenPlugins,
   });
 
@@ -37,6 +40,7 @@ class ChatPage extends StatefulWidget {
   final bool inspectorOpen;
   final InspectorTab inspectorTab;
   final ValueChanged<InspectorTab> onOpenInspectorTab;
+  final ValueChanged<String>? onOpenReviewFile;
   final VoidCallback? onOpenPlugins;
 
   @override
@@ -45,12 +49,127 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final TextEditingController _inputCtrl = TextEditingController();
+  final TextEditingController _chatSearchCtrl = TextEditingController();
+  final FocusNode _chatSearchFocusNode = FocusNode();
+  bool _chatSearchOpen = false;
+  String _chatSearchQuery = '';
   late final FocusNode _inputFocusNode;
-  final ScrollController _scrollCtrl = ScrollController();
+  final ScrollController _scrollCtrl = SmoothScrollController();
   final List<PendingAttachment> _attachments = [];
   String _slashQuery = '';
+  int _slashSelectedIndex = 0;
+  bool _slashDismissed = false;
+  String? _mentionQuery; // non-null when typing @...
+  int _mentionStartOffset = -1;
+  int _mentionSelectedIndex = 0;
+  bool _mentionDismissed = false;
+  bool _hasInput = false;
   String? _lastCascadeId;
   bool _showScrollToBottom = false;
+  final Set<int> _expandedTurnChangeSteps = {};
+  List<ChatStep>? _cachedTimelineSteps;
+  List<_TimelineEntry> _cachedTimelineEntries = const [];
+
+  static const List<SlashCommandItem> _builtinSlashCommands = [
+    SlashCommandItem(
+      name: '/btw',
+      title: 'btw',
+      description: 'Ask a quick question without interrupting the main conversation.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/goal',
+      title: 'goal',
+      description: 'Run until the specified goal is completely finished.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/plan',
+      title: 'plan',
+      description: 'Conduct structured planning and create an implementation plan before editing.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/compact',
+      title: 'compact',
+      description: 'Summarize conversation history into a checkpoint to free up context window.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/grill-me',
+      title: 'grill-me',
+      description: 'Interview you step by step to resolve design decisions before starting.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/learn',
+      title: 'learn',
+      description: 'Turn corrections and fixes from this session into persistent rules and skills.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/boost',
+      title: 'boost',
+      description: 'Solve complex tasks through deep multi-agent reasoning loops.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/browser',
+      title: 'browser',
+      description: 'Delegate web browsing, UI verification, and debugging to the browser subagent.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/schedule',
+      title: 'schedule',
+      description: 'Set a one-shot timer or recurring cron schedule within this conversation.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/automation',
+      title: 'automation',
+      description: 'Design, create, or troubleshoot a scheduled background automation.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/swarm',
+      title: 'swarm',
+      description: 'Run a swarm of parallel agents coordinating on a shared message board.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/teamwork',
+      title: 'teamwork',
+      description: 'Deploy a collaborative multi-agent team for large projects.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/run-workflow',
+      title: 'run-workflow',
+      description: 'Orchestrate parallel and staged agents via a Python workflow script.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/generative_ui',
+      title: 'generative_ui',
+      description: 'Render interactive HTML widgets, diagrams, and visualizations.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/agy-customizations',
+      title: 'agy-customizations',
+      description: 'Create, fix, or explain rules, skills, plugins, hooks, and MCP configs.',
+      category: 'builtin',
+    ),
+    SlashCommandItem(
+      name: '/antigravity-guide',
+      title: 'antigravity-guide',
+      description: 'Ask how to use, configure, or troubleshoot Google Antigravity.',
+      category: 'builtin',
+    ),
+  ];
+
+  static const MethodChannel _dropChannel = MethodChannel('agy_client/drop');
 
   @override
   void initState() {
@@ -60,11 +179,32 @@ class _ChatPageState extends State<ChatPage> {
     if (savedText.isNotEmpty) {
       _inputCtrl.text = savedText;
       _inputCtrl.selection = TextSelection.collapsed(offset: savedText.length);
+      _hasInput = savedText.trim().isNotEmpty;
     }
     _attachments.addAll(widget.controller.getDraftAttachments(_lastCascadeId));
     _inputCtrl.addListener(_onInputChanged);
     _scrollCtrl.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
+    _dropChannel.setMethodCallHandler(_handleNativeDrop);
+  }
+
+  Future<void> _handleNativeDrop(MethodCall call) async {
+    if (call.method != 'onFilesDropped') return;
+    final raw = call.arguments;
+    if (raw is! List) return;
+    final filePaths = <String>[];
+    for (final item in raw) {
+      final path = item?.toString().trim() ?? '';
+      if (path.isEmpty) continue;
+      if (Directory(path).existsSync()) {
+        _insertInputPrefix('@$path ');
+      } else if (File(path).existsSync()) {
+        filePaths.add(path);
+      }
+    }
+    if (filePaths.isNotEmpty) {
+      await _attachFilePaths(filePaths);
+    }
   }
 
   void _onScrollChanged() {
@@ -127,6 +267,63 @@ class _ChatPageState extends State<ChatPage> {
       return KeyEventResult.ignored;
     }
 
+    // Keyboard navigation when the @ mention popover is open.
+    final mentionMatches = _matchingMentions(widget.controller);
+    if (mentionMatches.isNotEmpty) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        setState(() {
+          _mentionSelectedIndex = (_mentionSelectedIndex + 1) % mentionMatches.length;
+        });
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        setState(() {
+          _mentionSelectedIndex =
+              (_mentionSelectedIndex - 1 + mentionMatches.length) %
+                  mentionMatches.length;
+        });
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _mentionDismissed = true);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.tab ||
+          (event.logicalKey == LogicalKeyboardKey.enter && !isCtrlOrMeta)) {
+        final chosen = mentionMatches[
+            _mentionSelectedIndex.clamp(0, mentionMatches.length - 1)];
+        _applyMention(chosen);
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Keyboard navigation when the slash command pool popover is open.
+    final slashMatches = _matchingSlashCommands(widget.controller);
+    if (slashMatches.isNotEmpty) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        setState(() {
+          _slashSelectedIndex = (_slashSelectedIndex + 1) % slashMatches.length;
+        });
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        setState(() {
+          _slashSelectedIndex =
+              (_slashSelectedIndex - 1 + slashMatches.length) % slashMatches.length;
+        });
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _slashDismissed = true);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.tab) {
+        final chosen = slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
+        _applySlashCommand(chosen);
+        return KeyEventResult.handled;
+      }
+    }
+
     if (event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter) {
       final sendWithCtrl =
@@ -134,6 +331,14 @@ class _ChatPageState extends State<ChatPage> {
       final isShift = HardwareKeyboard.instance.isShiftPressed;
       final shouldSend = sendWithCtrl ? isCtrlOrMeta : !isShift;
       if (shouldSend) {
+        if (slashMatches.isNotEmpty && !isCtrlOrMeta) {
+          final chosen =
+              slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
+          if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase()) {
+            _applySlashCommand(chosen);
+            return KeyEventResult.handled;
+          }
+        }
         if (widget.controller.serverStatus.isRunning) {
           _submit();
         }
@@ -168,22 +373,230 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  void _applySlashCommand(SlashCommandItem cmd) {
+    _inputCtrl.text = '${cmd.name} ';
+    _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
+    _inputFocusNode.requestFocus();
+  }
+
+  void _applyMention(_MentionCandidate item) {
+    final text = _inputCtrl.text;
+    final cursor = _inputCtrl.selection.baseOffset.clamp(0, text.length);
+    final start = _mentionStartOffset >= 0 && _mentionStartOffset <= cursor
+        ? _mentionStartOffset
+        : cursor;
+    final replacement = '${item.insertText} ';
+    final next = text.replaceRange(start, cursor, replacement);
+    _inputCtrl.text = next;
+    _inputCtrl.selection = TextSelection.collapsed(
+      offset: start + replacement.length,
+    );
+    setState(() {
+      _mentionQuery = null;
+      _mentionStartOffset = -1;
+      _mentionSelectedIndex = 0;
+      _mentionDismissed = false;
+    });
+    _inputFocusNode.requestFocus();
+  }
+
   void _onInputChanged() {
     final text = _inputCtrl.text;
     widget.controller.setDraftText(widget.controller.activeCascadeId, text);
+    final nextHasInput = text.trim().isNotEmpty;
     final next = text.startsWith('/') && !text.contains(' ') && !text.contains('\n')
         ? text.toLowerCase()
         : '';
-    if (next != _slashQuery) {
-      setState(() => _slashQuery = next);
+
+    // Detect active @mention token at cursor (preceded by start-of-string or whitespace).
+    String? nextMention;
+    int nextMentionStart = -1;
+    final cursor = _inputCtrl.selection.baseOffset;
+    if (cursor >= 1 && cursor <= text.length) {
+      final before = text.substring(0, cursor);
+      final m = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(before);
+      if (m != null) {
+        nextMention = (m.group(1) ?? '').toLowerCase();
+        nextMentionStart = before.lastIndexOf('@');
+      }
     }
+
+    if (next != _slashQuery ||
+        nextMention != _mentionQuery ||
+        nextMentionStart != _mentionStartOffset ||
+        nextHasInput != _hasInput) {
+      setState(() {
+        if (next != _slashQuery) {
+          _slashQuery = next;
+          _slashSelectedIndex = 0;
+          _slashDismissed = false;
+        }
+        if (nextMention != _mentionQuery || nextMentionStart != _mentionStartOffset) {
+          _mentionQuery = nextMention;
+          _mentionStartOffset = nextMentionStart;
+          _mentionSelectedIndex = 0;
+          _mentionDismissed = false;
+        }
+        _hasInput = nextHasInput;
+      });
+    }
+  }
+
+  List<_MentionCandidate> _matchingMentions(AgyController ctrl) {
+    final q = _mentionQuery;
+    if (q == null || _mentionDismissed) return const [];
+    final items = <_MentionCandidate>[];
+
+    // 0. Context providers: @terminal, @git, @symbol
+    final activeTerm = ctrl.activeTerminal;
+    final termSnippet = activeTerm != null && activeTerm.output.trim().isNotEmpty
+        ? activeTerm.output.trim().split('\n').reversed.take(40).toList().reversed.join('\n')
+        : '';
+    items.add(_MentionCandidate(
+      category: 'Context',
+      label: 'terminal',
+      subtitle: activeTerm != null
+          ? 'Active terminal (${activeTerm.title}) output'
+          : 'Include active terminal output',
+      insertText: termSnippet.isNotEmpty
+          ? '```terminal\n$termSnippet\n```'
+          : '@terminal',
+      icon: Icons.terminal_rounded,
+    ));
+    final vcs = ctrl.vcsState;
+    final gitSummary = vcs.currentRef.isNotEmpty
+        ? 'Branch: ${vcs.currentRef} (staged: ${vcs.stagedChanges.length}, modified: ${vcs.workingChanges.length})'
+        : 'Current git status & branch';
+    items.add(_MentionCandidate(
+      category: 'Context',
+      label: 'git',
+      subtitle: gitSummary,
+      insertText: vcs.currentRef.isNotEmpty
+          ? '@git (${vcs.currentRef}: ${[...vcs.stagedChanges, ...vcs.workingChanges].map((c) => c.path).take(15).join(', ')})'
+          : '@git',
+      icon: Icons.account_tree_rounded,
+    ));
+    items.add(_MentionCandidate(
+      category: 'Context',
+      label: 'symbol',
+      subtitle: 'Reference a class/function symbol in workspace',
+      insertText: '@symbol:',
+      icon: Icons.data_object_rounded,
+    ));
+    // Surface matching symbols from currently opened file when typing @symbol or any identifier.
+    if (ctrl.openedFileUri != null && ctrl.openedFileContent.isNotEmpty) {
+      final symRe = RegExp(
+        r'^\s*(?:pub\s+)?(?:abstract\s+)?(?:class|enum|struct|trait|fn|func|def|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)',
+        multiLine: true,
+      );
+      final fsPath = fileUriToPath(ctrl.openedFileUri!);
+      final lines = ctrl.openedFileContent.split('\n');
+      var addedSyms = 0;
+      for (var li = 0; li < lines.length && addedSyms < 12; li++) {
+        final m = symRe.firstMatch(lines[li]);
+        if (m != null) {
+          final symName = m.group(1)!;
+          items.add(_MentionCandidate(
+            category: 'Symbol',
+            label: symName,
+            subtitle: '${p.basename(fsPath)}:${li + 1}',
+            insertText: '@$fsPath#L${li + 1} $symName',
+            icon: Icons.data_object_rounded,
+          ));
+          addedSyms++;
+        }
+      }
+    }
+
+    // 1. Workspace files & directories
+    for (final entry in ctrl.dirEntries) {
+      final fsPath = fileUriToPath(entry.uri);
+      items.add(_MentionCandidate(
+        category: entry.isDirectory ? 'Folder' : 'File',
+        label: entry.name,
+        subtitle: fsPath,
+        insertText: '@$fsPath',
+        icon: entry.isDirectory
+            ? Icons.folder_outlined
+            : Icons.description_outlined,
+      ));
+    }
+    // 2. Active diffs (modified files)
+    final seenPaths = <String>{
+      for (final e in ctrl.dirEntries) fileUriToPath(e.uri).toLowerCase(),
+    };
+    for (final diff in ctrl.activeDiffs) {
+      final fsPath = fileUriToPath(diff.uri);
+      if (seenPaths.add(fsPath.toLowerCase())) {
+        items.add(_MentionCandidate(
+          category: 'Modified',
+          label: diff.displayName,
+          subtitle: fsPath,
+          insertText: '@$fsPath',
+          icon: Icons.edit_note_rounded,
+        ));
+      }
+    }
+    // 3. Conversations
+    for (final conv in ctrl.conversations.take(12)) {
+      if (conv.cascadeId == ctrl.activeCascadeId) continue;
+      items.add(_MentionCandidate(
+        category: 'Chat',
+        label: conv.title,
+        subtitle: conv.workspaceName,
+        insertText: '@[${conv.title}](conversation://${conv.cascadeId})',
+        icon: Icons.chat_bubble_outline_rounded,
+      ));
+    }
+    // 4. Rules & Skills
+    for (final r in ctrl.rules) {
+      items.add(_MentionCandidate(
+        category: 'Rule',
+        label: r.name,
+        subtitle: r.description,
+        insertText: '@${r.name}',
+        icon: Icons.gavel_rounded,
+      ));
+    }
+    for (final s in ctrl.skills) {
+      items.add(_MentionCandidate(
+        category: 'Skill',
+        label: s.name,
+        subtitle: s.description,
+        insertText: '@${s.name}',
+        icon: Icons.auto_awesome_outlined,
+      ));
+    }
+    // 5. MCP Servers
+    for (final srv in ctrl.mcpServers) {
+      if (srv.disabled) continue;
+      items.add(_MentionCandidate(
+        category: 'MCP',
+        label: srv.name,
+        subtitle: '${srv.tools.length} tools',
+        insertText: '@mcp:${srv.name}',
+        icon: Icons.extension_outlined,
+      ));
+    }
+
+    if (q.isEmpty) return items.take(12).toList();
+    return items
+        .where((it) =>
+            it.label.toLowerCase().contains(q) ||
+            it.subtitle.toLowerCase().contains(q) ||
+            it.category.toLowerCase().contains(q))
+        .take(12)
+        .toList();
   }
 
   @override
   void dispose() {
+    _dropChannel.setMethodCallHandler(null);
     _inputCtrl.removeListener(_onInputChanged);
     _scrollCtrl.removeListener(_onScrollChanged);
     _inputCtrl.dispose();
+    _chatSearchCtrl.dispose();
+    _chatSearchFocusNode.dispose();
     _inputFocusNode.dispose();
     _scrollCtrl.dispose();
     super.dispose();
@@ -198,6 +611,17 @@ class _ChatPageState extends State<ChatPage> {
       setState(() => _attachments.clear());
     }
     widget.controller.clearDraft(widget.controller.activeCascadeId);
+    // Intercept `/btw` (with or without a question) and open the Side Question split pane.
+    if (staged.isEmpty &&
+        RegExp(r'^/btw(?:\s+.*)?$', caseSensitive: false, dotAll: true)
+            .hasMatch(text)) {
+      final question = text.replaceFirst(
+        RegExp(r'^/btw(?:\s+)?', caseSensitive: false),
+        '',
+      );
+      await widget.controller.askSideQuestion(question);
+      return;
+    }
     await widget.controller.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(animate: true);
@@ -266,20 +690,93 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   List<SlashCommandItem> _matchingSlashCommands(AgyController ctrl) {
-    if (_slashQuery.isEmpty) return const [];
-    final combined = <String, SlashCommandItem>{
-      for (final c in ctrl.slashCommands) c.name.toLowerCase(): c,
-      for (final w in ctrl.workflows)
-        '/${w.name.toLowerCase()}': SlashCommandItem(
+    if (_slashQuery.isEmpty || _slashDismissed) return const [];
+    final combined = <String, SlashCommandItem>{};
+
+    void addIfAbsent(SlashCommandItem item) {
+      final key = item.name.toLowerCase();
+      if (key.length > 1) {
+        combined.putIfAbsent(key, () => item);
+      }
+    }
+
+    // 1. Server-reported slash commands
+    for (final c in ctrl.slashCommands) {
+      addIfAbsent(c);
+    }
+    // 2. Built-in Antigravity 2.0 slash commands (/btw, /goal, /plan, ...)
+    for (final b in _builtinSlashCommands) {
+      addIfAbsent(b);
+    }
+    // 3. MCP server prompts (/mcp:<server>:<prompt>)
+    for (final srv in ctrl.mcpServers) {
+      if (srv.disabled) continue;
+      for (final prompt in srv.prompts) {
+        addIfAbsent(
+          SlashCommandItem(
+            name: '/mcp:${srv.name}:${prompt.name}',
+            title: 'mcp:${srv.name}:${prompt.name}',
+            description: prompt.description,
+            category: 'mcp',
+          ),
+        );
+      }
+    }
+    // 4. Installed skills and legacy workflows
+    for (final s in ctrl.skills) {
+      addIfAbsent(
+        SlashCommandItem(
+          name: '/${s.name}',
+          title: s.name,
+          description: s.description,
+          category: 'skill',
+        ),
+      );
+    }
+    for (final w in ctrl.workflows) {
+      addIfAbsent(
+        SlashCommandItem(
           name: '/${w.name}',
           title: w.name,
           description: w.description,
+          category: 'workflow',
         ),
-    };
-    return combined.values
-        .where((c) => c.name.toLowerCase().startsWith(_slashQuery))
-        .take(6)
-        .toList();
+      );
+    }
+
+    final queryBody = _slashQuery.length > 1 ? _slashQuery.substring(1) : '';
+    if (queryBody.isEmpty) {
+      return combined.values.toList();
+    }
+
+    final starts = <SlashCommandItem>[];
+    final contains = <SlashCommandItem>[];
+    for (final item in combined.values) {
+      final lower = item.displayName.toLowerCase();
+      if (lower.startsWith(queryBody)) {
+        starts.add(item);
+      } else if (lower.contains(queryBody) ||
+          item.description.toLowerCase().contains(queryBody)) {
+        contains.add(item);
+      }
+    }
+    return [...starts, ...contains];
+  }
+
+  IconData _slashCommandIcon(SlashCommandItem cmd) {
+    final name = cmd.displayName.toLowerCase();
+    if (name == 'btw') return Icons.add_comment_outlined;
+    if (name == 'goal' || name == 'schedule' || name == 'automation') {
+      return Icons.timer_outlined;
+    }
+    if (name == 'browser') return Icons.language_rounded;
+    if (name == 'plan' || name == 'grill-me') return Icons.checklist_rounded;
+    if (name == 'compact') return Icons.compress_rounded;
+    if (name == 'swarm' || name == 'teamwork') return Icons.groups_outlined;
+    if (cmd.category == 'mcp') return Icons.chat_bubble_outline_rounded;
+    if (cmd.category == 'workflow') return Icons.account_tree_outlined;
+    if (cmd.category == 'skill') return Icons.auto_awesome_outlined;
+    return Icons.bolt_rounded;
   }
 
   @override
@@ -287,17 +784,20 @@ class _ChatPageState extends State<ChatPage> {
     final ctrl = widget.controller;
     final showTools = ctrl.settings.showToolSteps && !ctrl.isKnowledgeLayout;
     final steps = ctrl.activeSteps.where((s) {
+      if (s.isInternalStep) return false;
       if (!showTools &&
           s.kind != ChatStepKind.userInput &&
           s.kind != ChatStepKind.plannerResponse &&
           s.kind != ChatStepKind.notifyUser &&
-          s.kind != ChatStepKind.error) {
+          s.kind != ChatStepKind.error &&
+          !s.waitingForInteraction) {
         return false;
       }
       return true;
     }).toList();
 
-    final isEmptyDraft = ctrl.activeCascadeId == null && steps.isEmpty;
+    final isEmptyDraft =
+        ctrl.activeCascadeId == null && steps.isEmpty && !ctrl.loadingConversation;
 
     if (ctrl.activeCascadeId != _lastCascadeId) {
       final prevId = _lastCascadeId;
@@ -329,24 +829,111 @@ class _ChatPageState extends State<ChatPage> {
       });
     }
 
-    return Column(
-      children: [
-        _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
-        Expanded(
-          child: isEmptyDraft
-              ? _buildEmptyHero(context, ctrl)
-              : _buildTimeline(context, ctrl, steps),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 780),
-              child: _buildComposerArea(context, ctrl, isEmptyDraft: isEmptyDraft),
+    final scheme = Theme.of(context).colorScheme;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          if (!isEmptyDraft) {
+            setState(() => _chatSearchOpen = true);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              _chatSearchFocusNode.requestFocus();
+            });
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_chatSearchOpen) {
+            setState(() {
+              _chatSearchOpen = false;
+              _chatSearchQuery = '';
+              _chatSearchCtrl.clear();
+            });
+          }
+        },
+      },
+      child: Column(
+        children: [
+          _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
+          AnimatedSize(
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            alignment: Alignment.topCenter,
+            child: (_chatSearchOpen && !isEmptyDraft)
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: ctrl.settings.conversationMaxWidth,
+                        ),
+                        child: Material(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius:
+                              ExpressiveShape.radius(ExpressiveShape.large),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.search_rounded,
+                                  size: 16,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _chatSearchCtrl,
+                                    focusNode: _chatSearchFocusNode,
+                                    style: Theme.of(context).textTheme.bodySmall,
+                                    onChanged: (v) => setState(
+                                      () => _chatSearchQuery =
+                                          v.trim().toLowerCase(),
+                                    ),
+                                    decoration: const InputDecoration(
+                                      hintText: 'Search in conversation…',
+                                      border: InputBorder.none,
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Close search (Esc)',
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 16,
+                                  onPressed: () => setState(() {
+                                    _chatSearchOpen = false;
+                                    _chatSearchQuery = '';
+                                    _chatSearchCtrl.clear();
+                                  }),
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          Expanded(
+            child: isEmptyDraft
+                ? _buildEmptyHero(context, ctrl)
+                : _buildTimeline(context, ctrl, steps),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 780),
+                child: _buildComposerArea(context, ctrl, isEmptyDraft: isEmptyDraft),
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -442,7 +1029,9 @@ class _ChatPageState extends State<ChatPage> {
                     ),
                   ),
                 ],
-                if (ctxUsage != null && ctxUsage.maxContextTokens > 0) ...[
+                if (ctrl.settings.showContextWindow &&
+                    ctxUsage != null &&
+                    ctxUsage.maxContextTokens > 0) ...[
                   const SizedBox(width: 10),
                   Tooltip(
                     message:
@@ -492,6 +1081,24 @@ class _ChatPageState extends State<ChatPage> {
           if (!ctrl.isKnowledgeLayout) ...[
             _topActionPill(
               context,
+              icon: Icons.dashboard_outlined,
+              tooltip: 'Overview',
+              active: widget.inspectorOpen &&
+                  widget.inspectorTab == InspectorTab.overview,
+              onTap: () => widget.onOpenInspectorTab(InspectorTab.overview),
+            ),
+            const SizedBox(width: 6),
+            _topActionPill(
+              context,
+              icon: Icons.hub_outlined,
+              tooltip: 'Swarm',
+              active: widget.inspectorOpen &&
+                  widget.inspectorTab == InspectorTab.swarm,
+              onTap: () => widget.onOpenInspectorTab(InspectorTab.swarm),
+            ),
+            const SizedBox(width: 6),
+            _topActionPill(
+              context,
               icon: Icons.folder_copy_outlined,
               tooltip: 'Files & Editor',
               active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.files,
@@ -516,6 +1123,14 @@ class _ChatPageState extends State<ChatPage> {
               tooltip: 'Terminal',
               active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.terminal,
               onTap: () => widget.onOpenInspectorTab(InspectorTab.terminal),
+            ),
+            const SizedBox(width: 6),
+            _topActionPill(
+              context,
+              icon: Icons.devices_other_rounded,
+              tooltip: 'Device Hub & Compose Preview',
+              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.sidecars,
+              onTap: () => widget.onOpenInspectorTab(InspectorTab.sidecars),
             ),
           ],
           if (ctrl.activeCascadeId != null) ...[
@@ -633,12 +1248,96 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  List<_TimelineEntry> _buildTimelineEntries(List<ChatStep> steps) {
+    // Match Antigravity 2.0 (1:1):
+    // - Every `update_focus` starts a new collapsible work phase (`Worked for Xm >`
+    //   when done, or `<focus>  1m 24s v` when active).
+    // - `update_steps` renders only the latest live checklist card for each turn.
+    // - Visible assistant plannerResponses, userInputs, notifyUser, and errors stay outside.
+    final entries = <_TimelineEntry>[];
+    var workBuf = <ChatStep>[];
+    String? activeFocus;
+    int? turnChecklistEntryIdx;
+
+    void flushWork() {
+      if (workBuf.isNotEmpty) {
+        entries.add(_TimelineEntry.workGroup(
+          List<ChatStep>.unmodifiable(workBuf),
+          focusTitle: activeFocus,
+        ));
+        workBuf = <ChatStep>[];
+      }
+    }
+
+    for (final step in steps) {
+      if (step.kind == ChatStepKind.updateSteps) {
+        flushWork();
+        if (turnChecklistEntryIdx != null &&
+            turnChecklistEntryIdx < entries.length) {
+          entries[turnChecklistEntryIdx] = _TimelineEntry.single(step);
+        } else {
+          turnChecklistEntryIdx = entries.length;
+          entries.add(_TimelineEntry.single(step));
+        }
+        continue;
+      }
+
+      if (step.kind == ChatStepKind.updateFocus) {
+        flushWork();
+        activeFocus = step.text.trim().isNotEmpty ? step.text.trim() : activeFocus;
+        continue;
+      }
+
+      final hasVisibleAssistantReply =
+          step.kind == ChatStepKind.plannerResponse &&
+              (step.text.trim().isNotEmpty || step.mediaBase64.isNotEmpty);
+      final staysOutside = step.waitingForInteraction ||
+          step.kind == ChatStepKind.userInput ||
+          step.kind == ChatStepKind.notifyUser ||
+          step.kind == ChatStepKind.error ||
+          hasVisibleAssistantReply;
+
+      if (!staysOutside) {
+        workBuf.add(step);
+      } else {
+        flushWork();
+        if (step.kind == ChatStepKind.userInput) {
+          activeFocus = null;
+          turnChecklistEntryIdx = null;
+        }
+        entries.add(_TimelineEntry.single(step));
+      }
+    }
+    flushWork();
+    return entries;
+  }
+
   Widget _buildTimeline(
     BuildContext context,
     AgyController ctrl,
     List<ChatStep> steps,
   ) {
     if (steps.isEmpty) {
+      if (ctrl.loadingConversation) {
+        return Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ShapeLoadingIndicator(
+                size: 28,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'Loading conversation…',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
+          ),
+        );
+      }
       return Center(
         child: Text(
           'Send a message to start this conversation.',
@@ -649,45 +1348,123 @@ class _ChatPageState extends State<ChatPage> {
       );
     }
 
+    if (!identical(_cachedTimelineSteps, steps)) {
+      _cachedTimelineSteps = steps;
+      _cachedTimelineEntries = _buildTimelineEntries(steps);
+    }
+    final entries = _chatSearchQuery.isEmpty
+        ? _cachedTimelineEntries
+        : _cachedTimelineEntries.where((e) {
+            final q = _chatSearchQuery;
+            if (e.step != null) {
+              return e.step!.text.toLowerCase().contains(q) ||
+                  e.step!.title.toLowerCase().contains(q);
+            }
+            if (e.workGroup != null) {
+              return (e.focusTitle?.toLowerCase().contains(q) ?? false) ||
+                  e.workGroup!.any(
+                    (w) =>
+                        w.text.toLowerCase().contains(q) ||
+                        w.title.toLowerCase().contains(q),
+                  );
+            }
+            return false;
+          }).toList();
+
     return Stack(
       children: [
         ListView.separated(
           controller: _scrollCtrl,
           reverse: true,
           padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
-          itemCount: steps.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 12),
+          itemCount: entries.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
-            final step = steps[steps.length - 1 - index];
-            return Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 820),
-                child: ChatStepCard(
-                  step: step,
-                  showThinking: ctrl.settings.showThinking,
-                  codeFontSize: ctrl.settings.codeFontSize,
-                  tokenUsage: ctrl.turnTokenUsageForStep(step.index),
-                  onOpenFile: (uri) {
-                    ctrl.openFile(uri);
-                    widget.onOpenInspectorTab(InspectorTab.files);
-                  },
-                  onApproveInteraction: () =>
-                      _handleInteraction(ctrl, step, allow: true),
-                  onRejectInteraction: () =>
-                      _handleInteraction(ctrl, step, allow: false),
-                  onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
-                      ctrl.submitAskQuestion(
-                    step.index,
-                    responses,
-                    cancelled: cancelled,
+            final entryIndex = entries.length - 1 - index;
+            final entry = entries[entryIndex];
+            final isLatestEntry = index == 0;
+            // Match Antigravity 2.0: show the assistant action bar (Copy, Thumbs,
+            // Revert, Tokens) only on the final response of a turn (right before
+            // the next user message or at the end of the conversation), not under
+            // every short intermediate progress message.
+            final isFinalTurnResponse = entry.step != null &&
+                entry.step!.kind == ChatStepKind.plannerResponse &&
+                (entryIndex == entries.length - 1 ||
+                    entries[entryIndex + 1].step?.kind == ChatStepKind.userInput);
+            final turnChanges = isFinalTurnResponse
+                ? _turnChangeStatsForStep(ctrl, entry.step!.index)
+                : null;
+            return RepaintBoundary(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: ctrl.settings.conversationMaxWidth,
                   ),
-                  onRevertHere: step.kind == ChatStepKind.userInput ||
-                          step.kind == ChatStepKind.plannerResponse
-                      ? () => _confirmRevert(context, ctrl, step.index)
-                      : null,
-                  onFeedback: step.messageId.isNotEmpty
-                      ? (pos) => ctrl.sendFeedback(step.messageId, positive: pos)
-                      : null,
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: entry.workGroup != null
+                        ? WorkStepsGroupCard(
+                            key: ValueKey('work_${entry.workGroup!.first.index}'),
+                            steps: entry.workGroup!,
+                            showThinking: ctrl.settings.showThinking,
+                            codeFontSize: ctrl.settings.codeFontSize,
+                            isActiveTurn: isLatestEntry && ctrl.activeIsRunning,
+                            focusTitle: entry.focusTitle,
+                            onOpenFile: (uri) {
+                              ctrl.openFile(uri);
+                              widget.onOpenInspectorTab(InspectorTab.files);
+                            },
+                          )
+                        : ChatStepCard(
+                            key: ValueKey('step_${entry.step!.index}'),
+                            step: entry.step!,
+                            showThinking: ctrl.settings.showThinking,
+                            codeFontSize: ctrl.settings.codeFontSize,
+                            showActionBar: isFinalTurnResponse,
+                            tokenUsage: isFinalTurnResponse
+                                ? ctrl.turnTokenUsageForStep(entry.step!.index)
+                                : null,
+                            turnFooter: turnChanges != null && turnChanges.files > 0
+                                ? _buildTurnFilesChangedCard(
+                                    context,
+                                    stepIndex: entry.step!.index,
+                                    turnChanges: turnChanges,
+                                  )
+                                : null,
+                            onOpenFile: (uri) {
+                              ctrl.openFile(uri);
+                              widget.onOpenInspectorTab(InspectorTab.files);
+                            },
+                            onAddToChat: (quote) {
+                              final quoted = quote
+                                  .split('\n')
+                                  .map((l) => '> $l')
+                                  .join('\n');
+                              _insertInputPrefix('$quoted\n\n');
+                            },
+                            onApproveInteraction: () =>
+                                _handleInteraction(ctrl, entry.step!, allow: true),
+                            onRejectInteraction: () =>
+                                _handleInteraction(ctrl, entry.step!, allow: false),
+                            onSubmitAskQuestion: (responses, {bool cancelled = false}) =>
+                                ctrl.submitAskQuestion(
+                              entry.step!.index,
+                              responses,
+                              cancelled: cancelled,
+                            ),
+                            onRevertHere: entry.step!.kind == ChatStepKind.userInput ||
+                                    entry.step!.kind == ChatStepKind.plannerResponse
+                                ? () => _confirmRevert(context, ctrl, entry.step!.index)
+                                : null,
+                            onEditMessage: entry.step!.kind == ChatStepKind.userInput
+                                ? () => _editPastUserMessage(context, ctrl, entry.step!)
+                                : null,
+                            onFeedback: entry.step!.messageId.isNotEmpty
+                                ? (pos) =>
+                                    ctrl.sendFeedback(entry.step!.messageId, positive: pos)
+                                : null,
+                          ),
+                  ),
                 ),
               ),
             );
@@ -713,6 +1490,82 @@ class _ChatPageState extends State<ChatPage> {
           ),
       ],
     );
+  }
+
+  Future<void> _editPastUserMessage(
+    BuildContext context,
+    AgyController ctrl,
+    ChatStep step,
+  ) async {
+    final editCtrl = TextEditingController(text: step.text);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Edit & Resend Message'),
+        content: SizedBox(
+          width: 460,
+          child: TextField(
+            controller: editCtrl,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 8,
+            decoration: const InputDecoration(hintText: 'Edit your message…'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(editCtrl.text.trim()),
+            child: const Text('Resend'),
+          ),
+        ],
+      ),
+    );
+    editCtrl.dispose();
+    if (updated != null && updated.isNotEmpty) {
+      await ctrl.revertToStep(step.index, conversationOnly: true);
+      await ctrl.sendMessage(updated);
+    }
+  }
+
+  Future<void> _editQueuedMessageDialog(
+    BuildContext context,
+    AgyController ctrl,
+    int index,
+  ) async {
+    final editCtrl = TextEditingController(text: ctrl.queuedMessages[index]);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Edit Queued Message'),
+        content: SizedBox(
+          width: 420,
+          child: TextField(
+            controller: editCtrl,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 6,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dCtx).pop(editCtrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    editCtrl.dispose();
+    if (updated != null && updated.isNotEmpty) {
+      ctrl.editQueuedMessage(index, updated);
+    }
   }
 
   Future<void> _confirmRevert(
@@ -759,6 +1612,312 @@ class _ChatPageState extends State<ChatPage> {
     ctrl.respondToInteraction(stepIndex: step.index, interactionPayload: payload);
   }
 
+  ({
+    int files,
+    int added,
+    int removed,
+    List<({String uri, String fileName, String dirPath, int added, int removed})> entries,
+  }) _turnChangeStatsForStep(AgyController ctrl, int endStepIndex) {
+    final steps = ctrl.activeSteps;
+    var endPos = -1;
+    for (var i = 0; i < steps.length; i++) {
+      if (steps[i].index == endStepIndex) {
+        endPos = i;
+        break;
+      }
+    }
+    if (endPos < 0) {
+      return (files: 0, added: 0, removed: 0, entries: const []);
+    }
+    var turnUserPos = -1;
+    for (var i = endPos - 1; i >= 0; i--) {
+      if (steps[i].kind == ChatStepKind.userInput) {
+        turnUserPos = i;
+        break;
+      }
+    }
+    final byKey = <String, ({String uri, String fileName, String dirPath, int added, int removed})>{};
+    var added = 0;
+    var removed = 0;
+    final statRe = RegExp(r'\+(\d+)\s*-(\d+)');
+    for (var i = turnUserPos + 1; i <= endPos; i++) {
+      final s = steps[i];
+      if (s.kind == ChatStepKind.codeAction && !s.isArtifact) {
+        final uri = (s.fileUri != null && s.fileUri!.isNotEmpty) ? s.fileUri! : '';
+        final key = uri.isNotEmpty ? uri.toLowerCase() : s.text.toLowerCase();
+        if (key.isEmpty) continue;
+        var a = 0;
+        var r = 0;
+        final m = statRe.firstMatch(s.subtitle);
+        if (m != null) {
+          a = int.tryParse(m.group(1)!) ?? 0;
+          r = int.tryParse(m.group(2)!) ?? 0;
+          added += a;
+          removed += r;
+        }
+        final prev = byKey[key];
+        if (prev != null) {
+          byKey[key] = (
+            uri: prev.uri,
+            fileName: prev.fileName,
+            dirPath: prev.dirPath,
+            added: prev.added + a,
+            removed: prev.removed + r,
+          );
+        } else {
+          final fsPath = uri.isNotEmpty
+              ? fileUriToPath(uri).replaceAll('\\', '/')
+              : s.text.replaceAll('\\', '/');
+          final parts = fsPath.split('/').where((seg) => seg.isNotEmpty).toList();
+          final fileName = parts.isNotEmpty ? parts.last : s.text;
+          final dirPath = parts.length > 1
+              ? parts.sublist(0, parts.length - 1).join('/')
+              : '';
+          byKey[key] = (
+            uri: uri,
+            fileName: fileName,
+            dirPath: dirPath,
+            added: a,
+            removed: r,
+          );
+        }
+      }
+    }
+    final entries = byKey.values.toList();
+    return (files: entries.length, added: added, removed: removed, entries: entries);
+  }
+
+  Widget _buildTurnFilesChangedCard(
+    BuildContext context, {
+    required int stepIndex,
+    required ({
+      int files,
+      int added,
+      int removed,
+      List<({String uri, String fileName, String dirPath, int added, int removed})> entries,
+    }) turnChanges,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final expanded = _expandedTurnChangeSteps.contains(stepIndex);
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => setState(() {
+                    if (expanded) {
+                      _expandedTurnChangeSteps.remove(stepIndex);
+                    } else {
+                      _expandedTurnChangeSteps.add(stepIndex);
+                    }
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          '${turnChanges.files} ${turnChanges.files == 1 ? 'file' : 'files'} changed',
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                color: scheme.onSurface,
+                                fontWeight: FontWeight.w500,
+                              ),
+                        ),
+                        if (turnChanges.added > 0 || turnChanges.removed > 0) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '+${turnChanges.added}',
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  fontFamily: 'Consolas',
+                                  fontWeight: FontWeight.w600,
+                                  color: const Color(0xFF4CAF50),
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '-${turnChanges.removed}',
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  fontFamily: 'Consolas',
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.error,
+                                  fontFeatures: const [FontFeature.tabularFigures()],
+                                ),
+                          ),
+                        ],
+                        const SizedBox(width: 4),
+                        AnimatedRotation(
+                          turns: expanded ? 0.25 : 0.0,
+                          duration: ExpressiveMotion.durationFast,
+                          curve: ExpressiveMotion.emphasizedDecelerate,
+                          child: Icon(
+                            Icons.keyboard_arrow_right_rounded,
+                            size: 16,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Material(
+                  color: scheme.surfaceContainerHigh,
+                  borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => widget.onOpenInspectorTab(InspectorTab.diffs),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.difference_outlined,
+                            size: 13,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            'Review',
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          AnimatedSize(
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            alignment: Alignment.topCenter,
+            child: (expanded && turnChanges.entries.isNotEmpty)
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Divider(
+                        height: 1,
+                        color: scheme.outlineVariant.withValues(alpha: 0.25),
+                      ),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 220),
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          itemCount: turnChanges.entries.length,
+                          itemBuilder: (context, idx) {
+                            final entry = turnChanges.entries[idx];
+                            final badge = fileTypeBadge(entry.fileName, scheme);
+                            return InkWell(
+                              onTap: () {
+                                if (entry.uri.isNotEmpty &&
+                                    widget.onOpenReviewFile != null) {
+                                  widget.onOpenReviewFile!(entry.uri);
+                                } else {
+                                  widget.onOpenInspectorTab(InspectorTab.diffs);
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(badge.icon, size: 14, color: badge.color),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      entry.fileName,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium
+                                          ?.copyWith(
+                                            color: scheme.onSurface,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                    ),
+                                    if (entry.dirPath.isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          entry.dirPath,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                color: scheme.onSurfaceVariant
+                                                    .withValues(alpha: 0.72),
+                                              ),
+                                        ),
+                                      ),
+                                    ] else
+                                      const Spacer(),
+                                    if (entry.added > 0 || entry.removed > 0) ...[
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        '+${entry.added}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              fontFamily: 'Consolas',
+                                              fontWeight: FontWeight.w600,
+                                              color: const Color(0xFF4CAF50),
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '-${entry.removed}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              fontFamily: 'Consolas',
+                                              fontWeight: FontWeight.w600,
+                                              color: scheme.error,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildComposerArea(
     BuildContext context,
     AgyController ctrl, {
@@ -766,11 +1925,215 @@ class _ChatPageState extends State<ChatPage> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final slashMatches = _matchingSlashCommands(ctrl);
+    final mentionMatches = _matchingMentions(ctrl);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (ctrl.showOpenElsewhereBanner && !isEmptyDraft)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              shape: RoundedRectangleBorder(
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                side: BorderSide(
+                  color: const Color(0xFFE6A23C).withValues(alpha: 0.45),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: Color(0xFFE6A23C),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'This conversation is open in another app. Sending messages here may cause conflicts.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurface,
+                            ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => ctrl.reloadActiveConversation(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          'Reload',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: scheme.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: ctrl.dismissOpenElsewhereBanner,
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (ctrl.mcpServersNeedingAuth.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final srv in ctrl.mcpServersNeedingAuth)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Material(
+                      color: scheme.surfaceContainerHigh,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            ExpressiveShape.radius(ExpressiveShape.medium),
+                        side: BorderSide(
+                          color: scheme.primary.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.vpn_key_outlined,
+                              size: 16,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${srv.name} requires sign-in to connect.',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(color: scheme.onSurface),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.tonal(
+                              onPressed: () => ctrl.startMcpOAuthSignIn(srv),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 4,
+                                ),
+                              ),
+                              child: const Text('Sign in'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (ctrl.queuedMessages.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < ctrl.queuedMessages.length; i++)
+                  Padding(
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : 4),
+                    child: Material(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.schedule_send_rounded,
+                              size: 14,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Queued',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.primary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                ctrl.queuedMessages[i],
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurface,
+                                    ),
+                              ),
+                            ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () => _editQueuedMessageDialog(context, ctrl, i),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.edit_outlined,
+                                  size: 14,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () => ctrl.dismissQueuedMessage(i),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 14,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         if (ctrl.activeIsRunning)
           Padding(
             padding: const EdgeInsets.only(left: 14, bottom: 8),
@@ -788,7 +2151,13 @@ class _ChatPageState extends State<ChatPage> {
                 Text(
                   ctrl.activeExecutionStatus.isNotEmpty
                       ? ctrl.activeExecutionStatus
-                      : 'Working…',
+                      : (!ctrl.activeGenerating &&
+                              ctrl.activeBackgroundTaskCount > 0)
+                          ? '${ctrl.activeBackgroundTaskCount} ${ctrl.activeBackgroundTaskCount == 1 ? 'task' : 'tasks'} running'
+                          : (!ctrl.activeGenerating &&
+                                  ctrl.activeHasRunningSubagents)
+                              ? 'Subagent running…'
+                              : 'Working…',
                   style: Theme.of(context).textTheme.labelMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -796,42 +2165,174 @@ class _ChatPageState extends State<ChatPage> {
               ],
             ),
           ),
+        if (mentionMatches.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              elevation: 8,
+              shadowColor: Colors.black.withValues(alpha: 0.32),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 260),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: mentionMatches.length,
+                  itemBuilder: (context, index) {
+                    final item = mentionMatches[index];
+                    final selected = index ==
+                        _mentionSelectedIndex.clamp(0, mentionMatches.length - 1);
+                    return InkWell(
+                      onTap: () => _applyMention(item),
+                      onHover: (hovering) {
+                        if (hovering && _mentionSelectedIndex != index) {
+                          setState(() => _mentionSelectedIndex = index);
+                        }
+                      },
+                      child: Container(
+                        color: selected
+                            ? scheme.surfaceContainerHighest.withValues(alpha: 0.7)
+                            : Colors.transparent,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              item.icon,
+                              size: 16,
+                              color: selected
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                item.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: scheme.onSurface,
+                                    ),
+                              ),
+                            ),
+                            if (item.subtitle.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  item.subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                              ),
+                            ] else
+                              const Spacer(),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHighest,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                item.category,
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      fontSize: 10.5,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
         if (slashMatches.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Material(
               color: scheme.surfaceContainerHigh,
+              elevation: 8,
+              shadowColor: Colors.black.withValues(alpha: 0.32),
               borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
               clipBehavior: Clip.antiAlias,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final cmd in slashMatches)
-                    ListTile(
-                      dense: true,
-                      leading: Icon(Icons.bolt_rounded, size: 17, color: scheme.primary),
-                      title: Text(
-                        cmd.name,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                              fontFamily: 'Consolas',
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                      subtitle: cmd.description.isNotEmpty
-                          ? Text(
-                              cmd.description,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            )
-                          : null,
-                      onTap: () {
-                        _inputCtrl.text = '${cmd.name} ';
-                        _inputCtrl.selection = TextSelection.collapsed(
-                          offset: _inputCtrl.text.length,
-                        );
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 280),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: slashMatches.length,
+                  itemBuilder: (context, index) {
+                    final cmd = slashMatches[index];
+                    final selected = index ==
+                        _slashSelectedIndex.clamp(0, slashMatches.length - 1);
+                    return InkWell(
+                      onTap: () => _applySlashCommand(cmd),
+                      onHover: (hovering) {
+                        if (hovering && _slashSelectedIndex != index) {
+                          setState(() => _slashSelectedIndex = index);
+                        }
                       },
-                    ),
-                ],
+                      child: Container(
+                        color: selected
+                            ? scheme.surfaceContainerHighest.withValues(alpha: 0.7)
+                            : Colors.transparent,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _slashCommandIcon(cmd),
+                              size: 16,
+                              color: selected
+                                  ? scheme.onSurface
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              cmd.displayName,
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.onSurface,
+                                  ),
+                            ),
+                            if (cmd.description.isNotEmpty) ...[
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  cmd.description,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ),
             ),
           ),
@@ -893,7 +2394,7 @@ class _ChatPageState extends State<ChatPage> {
               enabled: ctrl.serverStatus.isRunning,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
               decoration: InputDecoration(
-                hintText: 'Ask anything, type / for commands…',
+                hintText: 'Ask anything, @ to mention, / for actions',
                 hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
@@ -929,7 +2430,49 @@ class _ChatPageState extends State<ChatPage> {
                   selected: selectedModel,
                   quotaGroups: ctrl.quotaGroups,
                   planName: ctrl.authStatus.planName,
+                  refreshingQuota: ctrl.refreshingQuota,
                   onSelected: ctrl.selectModel,
+                  onRefreshQuota: () {
+                    ctrl.refreshQuota(forceRefresh: true);
+                    ctrl.refreshModels();
+                  },
+                ),
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: ctrl.plannerMode == 'fast'
+                      ? 'Fast mode (click to switch to Planning)'
+                      : 'Planning mode (click to switch to Fast)',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => ctrl.setPlannerMode(
+                      ctrl.plannerMode == 'fast' ? 'planning' : 'fast',
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            ctrl.plannerMode == 'fast'
+                                ? Icons.bolt_rounded
+                                : Icons.architecture_rounded,
+                            size: 14,
+                            color: ctrl.plannerMode == 'fast'
+                                ? scheme.primary
+                                : scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            ctrl.plannerMode == 'fast' ? 'Fast' : 'Planning',
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
                 const Spacer(),
                 PermissionPickerButton(
@@ -938,36 +2481,62 @@ class _ChatPageState extends State<ChatPage> {
                   onSelected: (preset) => ctrl.setPermissionPreset(preset),
                 ),
                 const SizedBox(width: 8),
-                if (ctrl.activeIsRunning)
-                  Tooltip(
-                    message: 'Stop generation',
-                    child: FilledButton.tonal(
-                      onPressed: ctrl.cancelActiveCascade,
-                      style: FilledButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(36, 36),
-                        maximumSize: const Size(36, 36),
-                      ),
-                      child: const Icon(Icons.stop_rounded, size: 18),
-                    ),
-                  )
-                else
-                  Tooltip(
-                    message: ctrl.settings.sendKeyMode == 'ctrl_enter'
-                        ? 'Send (Ctrl+Enter)'
-                        : 'Send (Enter)',
-                    child: FilledButton(
-                      onPressed: ctrl.serverStatus.isRunning ? () => _submit() : null,
-                      style: FilledButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(36, 36),
-                        maximumSize: const Size(36, 36),
-                      ),
-                      child: const Icon(Icons.arrow_forward_rounded, size: 18),
-                    ),
+                AnimatedSwitcher(
+                  duration: ExpressiveMotion.durationFast,
+                  switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                  switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                  transitionBuilder: (child, anim) => ScaleTransition(
+                    scale: Tween<double>(begin: 0.82, end: 1.0).animate(anim),
+                    child: FadeTransition(opacity: anim, child: child),
                   ),
+                  child: (ctrl.activeGenerating &&
+                          !(_hasInput || _attachments.isNotEmpty))
+                      ? Tooltip(
+                          key: const ValueKey('btn_stop'),
+                          message: 'Stop generation',
+                          child: FilledButton(
+                            onPressed: ctrl.cancelActiveCascade,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: scheme.error,
+                              foregroundColor: scheme.onError,
+                              shape: const CircleBorder(),
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(36, 36),
+                              maximumSize: const Size(36, 36),
+                            ),
+                            child: const Icon(Icons.stop_rounded, size: 18),
+                          ),
+                        )
+                      : Tooltip(
+                          key: ValueKey(
+                            ctrl.activeGenerating ? 'btn_queue' : 'btn_send',
+                          ),
+                          message: ctrl.activeGenerating
+                              ? (ctrl.settings.queuedMessageDelivery == 'immediate'
+                                  ? 'Send immediately (Enter)'
+                                  : 'Queue message (Enter)')
+                              : (ctrl.settings.sendKeyMode == 'ctrl_enter'
+                                  ? 'Send (Ctrl+Enter)'
+                                  : 'Send (Enter)'),
+                          child: FilledButton(
+                            onPressed: ctrl.serverStatus.isRunning
+                                ? () => _submit()
+                                : null,
+                            style: FilledButton.styleFrom(
+                              shape: const CircleBorder(),
+                              padding: EdgeInsets.zero,
+                              minimumSize: const Size(36, 36),
+                              maximumSize: const Size(36, 36),
+                            ),
+                            child: Icon(
+                              ctrl.activeGenerating
+                                  ? Icons.arrow_upward_rounded
+                                  : Icons.arrow_forward_rounded,
+                              size: 18,
+                            ),
+                          ),
+                        ),
+                ),
               ],
             ),
           ],
@@ -1034,6 +2603,84 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _openAttachmentImagePreview(
+    BuildContext context,
+    PendingAttachment att,
+  ) async {
+    final bytes = decodeBase64Cached(att.base64Data);
+    if (bytes == null || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.82),
+      builder: (dialogCtx) {
+        final scheme = Theme.of(dialogCtx).colorScheme;
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(24),
+          child: Material(
+            color: scheme.surfaceContainerLow,
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 10, 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.image_outlined,
+                          size: 16,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            att.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(dialogCtx).textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Close',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => Navigator.of(dialogCtx).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Flexible(
+                    child: Container(
+                      color: scheme.surfaceContainerLowest,
+                      padding: const EdgeInsets.all(12),
+                      child: InteractiveViewer(
+                        minScale: 0.5,
+                        maxScale: 6.0,
+                        child: Center(
+                          child: Image.memory(
+                            bytes,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _attachmentThumbnail(
     BuildContext context,
     PendingAttachment att,
@@ -1043,7 +2690,7 @@ class _ChatPageState extends State<ChatPage> {
     final ext = p.extension(att.name).replaceFirst('.', '').toUpperCase();
 
     return Tooltip(
-      message: att.name,
+      message: att.isImage ? '${att.name} (click to preview)' : att.name,
       child: SizedBox(
         width: 52,
         height: 52,
@@ -1056,9 +2703,31 @@ class _ChatPageState extends State<ChatPage> {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(11),
                 child: att.isImage
-                    ? Image.memory(
-                        base64Decode(att.base64Data),
-                        fit: BoxFit.cover,
+                    ? Builder(
+                        builder: (context) {
+                          final imgBytes = decodeBase64Cached(att.base64Data);
+                          if (imgBytes == null) {
+                            return Container(
+                              color: scheme.surfaceContainerHigh,
+                              child: Icon(
+                                Icons.broken_image_outlined,
+                                size: 18,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            );
+                          }
+                          return MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => _openAttachmentImagePreview(context, att),
+                              child: Image.memory(
+                                imgBytes,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                              ),
+                            ),
+                          );
+                        },
                       )
                     : Container(
                         color: scheme.surfaceContainerHigh,
@@ -1151,4 +2820,31 @@ class _AntigravityEmblemPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _AntigravityEmblemPainter oldDelegate) =>
       topColor != oldDelegate.topColor || bottomColor != oldDelegate.bottomColor;
+}
+
+class _TimelineEntry {
+  const _TimelineEntry.single(this.step)
+      : workGroup = null,
+        focusTitle = null;
+  const _TimelineEntry.workGroup(this.workGroup, {this.focusTitle}) : step = null;
+
+  final ChatStep? step;
+  final List<ChatStep>? workGroup;
+  final String? focusTitle;
+}
+
+class _MentionCandidate {
+  const _MentionCandidate({
+    required this.category,
+    required this.label,
+    required this.subtitle,
+    required this.insertText,
+    required this.icon,
+  });
+
+  final String category;
+  final String label;
+  final String subtitle;
+  final String insertText;
+  final IconData icon;
 }

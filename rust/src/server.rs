@@ -230,12 +230,15 @@ impl RunningServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn spawn_language_server<F>(
     binary_path: PathBuf,
     app_data_dir: Option<String>,
     profile_home_dir: Option<PathBuf>,
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
+    alpha_channel_override: bool,
+    data_dir: Option<PathBuf>,
     logs: Arc<Mutex<VecDeque<String>>>,
     on_event: Arc<F>,
 ) -> CoreResult<RunningServer>
@@ -271,6 +274,35 @@ where
         &data_dir_name,
         native_gemini_str.as_deref(),
     );
+
+    if alpha_channel_override || data_dir.as_deref().is_some_and(|d| d.join("alpha_gate_backup.json").is_file()) {
+        let log_line = match crate::alpha_patch::sync_alpha_override_on_disk(
+            &binary_path,
+            data_dir.as_deref(),
+            alpha_channel_override,
+        ) {
+            Ok(crate::alpha_patch::AlphaDiskOutcome::Updated { enabled, file_offset }) => {
+                Some(format!(
+                    "[alpha-override] Disk binary set to {} at file+0x{file_offset:X}",
+                    if enabled { 1 } else { 0 }
+                ))
+            }
+            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(true)) => {
+                Some("[alpha-override] Disk binary already set to 1".to_string())
+            }
+            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(false)) => None,
+            Err(err) => Some(format!("[alpha-override] Skipped: {err}")),
+        };
+        if let Some(msg) = log_line {
+            if let Ok(mut buf) = logs.lock() {
+                if buf.len() >= MAX_LOG_LINES {
+                    buf.pop_front();
+                }
+                buf.push_back(msg.clone());
+            }
+            on_event(ServerEvent::LogLine(msg));
+        }
+    }
 
     let mut cmd = Command::new(&binary_path);
     cmd.args(&args)

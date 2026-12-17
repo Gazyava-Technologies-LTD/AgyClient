@@ -33,7 +33,7 @@ abstract class AgyCoreBackend {
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
   Map<String, dynamic> readClipboardMedia();
-  Map<String, dynamic> getPatchStatus();
+  Map<String, dynamic> getAlphaGateState();
   void shutdown();
 }
 
@@ -76,8 +76,8 @@ class AgyCoreFfi implements AgyCoreBackend {
     _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
     _readClipboardMedia =
         _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_read_clipboard_media');
-    _getPatchStatus =
-        _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_patch_status');
+    _getAlphaGateState =
+        _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_alpha_gate_state');
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
   }
 
@@ -96,7 +96,7 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _Str1Dart _streamStop;
   late final _NoArgDart _pollEvents;
   late final _NoArgDart _readClipboardMedia;
-  late final _NoArgDart _getPatchStatus;
+  late final _NoArgDart _getAlphaGateState;
   late final _NoArgDart _shutdown;
 
   @override
@@ -285,12 +285,14 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
-  Map<String, dynamic> getPatchStatus() {
+  Map<String, dynamic> getAlphaGateState() {
     try {
-      final data = _consume(_getPatchStatus());
-      return data is Map<String, dynamic> ? data : const {};
+      final data = _consume(_getAlphaGateState());
+      return data is Map<String, dynamic>
+          ? data
+          : const {'state': 'unknown', 'canRestore': false};
     } catch (_) {
-      return const {};
+      return const {'state': 'unknown', 'canRestore': false};
     }
   }
 
@@ -405,7 +407,8 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   Map<String, dynamic> readClipboardMedia() => const {'kind': 'none'};
 
   @override
-  Map<String, dynamic> getPatchStatus() => const {};
+  Map<String, dynamic> getAlphaGateState() =>
+      const {'state': 'unknown', 'canRestore': false};
 
   @override
   void shutdown() {}

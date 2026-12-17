@@ -88,9 +88,14 @@ class Win32Window {
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
   // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  void UpdateTheme(HWND const window);
+
+  void SyncChildContentSize(bool repaint);
 
   bool quit_on_close_ = false;
+  bool in_size_move_ = false;
+  bool pending_resize_ = false;
+  HBRUSH background_brush_ = nullptr;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

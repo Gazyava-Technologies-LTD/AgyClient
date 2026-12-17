@@ -1,7 +1,34 @@
+import 'dart:collection';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'code_syntax.dart';
+import 'rich_renderers.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+final LinkedHashMap<String, List<_MdBlock>> _mdBlockCache =
+    LinkedHashMap<String, List<_MdBlock>>();
+const int _kMdBlockCacheMaxEntries = 128;
+
+List<_MdBlock> _parseBlocksCached(String data) {
+  if (data.length > 32768) {
+    return _parseBlocks(data);
+  }
+  final cached = _mdBlockCache.remove(data);
+  if (cached != null) {
+    _mdBlockCache[data] = cached;
+    return cached;
+  }
+  final parsed = _parseBlocks(data);
+  if (_mdBlockCache.length >= _kMdBlockCacheMaxEntries) {
+    _mdBlockCache.remove(_mdBlockCache.keys.first);
+  }
+  _mdBlockCache[data] = parsed;
+  return parsed;
+}
 
 /// Borderless Material 3 Expressive Markdown renderer matching Antigravity 2.0:
 /// - Clickable file chips with language-colored icons for `[name](file:///...)`
@@ -15,19 +42,47 @@ class AgyMarkdownView extends StatelessWidget {
     required this.data,
     this.codeFontSize = 12.5,
     this.onOpenFile,
+    this.onAddToChat,
   });
 
   final String data;
   final double codeFontSize;
   final ValueChanged<String>? onOpenFile;
+  final ValueChanged<String>? onAddToChat;
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _parseBlocks(data);
+    final blocks = _parseBlocksCached(data);
     if (blocks.isEmpty) {
       return const SizedBox.shrink();
     }
+    String selectedPlainText = '';
     return SelectionArea(
+      onSelectionChanged: (content) {
+        selectedPlainText = content?.plainText.trim() ?? '';
+      },
+      contextMenuBuilder: (ctx, selectableRegionState) {
+        final items = List<ContextMenuButtonItem>.from(
+          selectableRegionState.contextMenuButtonItems,
+        );
+        if (onAddToChat != null && selectedPlainText.isNotEmpty) {
+          final quote = selectedPlainText;
+          items.insert(
+            0,
+            ContextMenuButtonItem(
+              label: 'Add to Chat',
+              onPressed: () {
+                ContextMenuController.removeAny();
+                onAddToChat!(quote);
+              },
+            ),
+          );
+        }
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: selectableRegionState.contextMenuAnchors,
+          buttonItems: items,
+        );
+      },
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -57,6 +112,12 @@ class AgyMarkdownView extends StatelessWidget {
 
     switch (block.kind) {
       case _MdKind.code:
+        if (block.language.toLowerCase() == 'mermaid') {
+          return _MermaidDiagramCard(
+            source: block.text,
+            codeFontSize: codeFontSize,
+          );
+        }
         return Material(
           color: scheme.surfaceContainerLow,
           borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
@@ -78,51 +139,24 @@ class AgyMarkdownView extends StatelessWidget {
                       ),
                     ),
                     const Spacer(),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: block.text));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Code copied'),
-                            duration: Duration(seconds: 1),
-                          ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.copy_rounded,
-                              size: 14,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Copy',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    _QuietCopyButton(text: block.text),
                   ],
                 ),
               ),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.all(14),
-                child: Text(
-                  block.text,
-                  style: TextStyle(
-                    fontFamily: 'Consolas',
-                    fontSize: codeFontSize,
-                    height: 1.5,
-                    color: scheme.onSurface,
+                child: Text.rich(
+                  highlightCodeBlock(
+                    block.text,
+                    brightness: Theme.of(context).brightness,
+                    language: block.language.toLowerCase(),
+                    baseStyle: TextStyle(
+                      fontFamily: 'Consolas',
+                      fontSize: codeFontSize,
+                      height: 1.5,
+                      color: scheme.onSurface,
+                    ),
                   ),
                 ),
               ),
@@ -221,6 +255,19 @@ class AgyMarkdownView extends StatelessWidget {
           ),
         );
 
+      case _MdKind.math:
+        return NativeLatexMathView(
+          source: block.text,
+          fontSize: (textTheme.bodyMedium?.fontSize ?? 14) + 1.5,
+        );
+
+      case _MdKind.image:
+        return _MarkdownImageCard(
+          source: block.text,
+          alt: block.language,
+          onOpenFile: onOpenFile,
+        );
+
       case _MdKind.table:
         return _buildTable(context, block.tableRows);
 
@@ -245,51 +292,57 @@ class AgyMarkdownView extends StatelessWidget {
     final colCount = rows.fold<int>(0, (m, r) => r.length > m ? r.length : m);
     if (colCount == 0) return const SizedBox.shrink();
 
+    final table = Table(
+      defaultColumnWidth:
+          colCount <= 5 ? const FlexColumnWidth() : const IntrinsicColumnWidth(),
+      defaultVerticalAlignment: TableCellVerticalAlignment.top,
+      border: TableBorder.symmetric(
+        inside: BorderSide(
+          color: scheme.outlineVariant.withValues(alpha: 0.25),
+          width: 0.8,
+        ),
+      ),
+      children: [
+        for (var rIdx = 0; rIdx < rows.length; rIdx++)
+          TableRow(
+            decoration: rIdx == 0
+                ? BoxDecoration(color: scheme.surfaceContainer)
+                : null,
+            children: [
+              for (var cIdx = 0; cIdx < colCount; cIdx++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  child: Text.rich(
+                    _inlineSpans(
+                      context,
+                      cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
+                      textTheme.bodySmall?.copyWith(
+                        fontWeight: rIdx == 0
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                        height: 1.45,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+
     return Material(
       color: scheme.surfaceContainerLow,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Table(
-          defaultColumnWidth: const IntrinsicColumnWidth(),
-          border: TableBorder.symmetric(
-            inside: BorderSide(
-              color: scheme.outlineVariant.withValues(alpha: 0.25),
-              width: 0.8,
+      child: colCount <= 5
+          ? table
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: table,
             ),
-          ),
-          children: [
-            for (var rIdx = 0; rIdx < rows.length; rIdx++)
-              TableRow(
-                decoration: rIdx == 0
-                    ? BoxDecoration(color: scheme.surfaceContainer)
-                    : null,
-                children: [
-                  for (var cIdx = 0; cIdx < colCount; cIdx++)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      child: Text.rich(
-                        _inlineSpans(
-                          context,
-                          cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
-                          textTheme.bodySmall?.copyWith(
-                            fontWeight: rIdx == 0
-                                ? FontWeight.w700
-                                : FontWeight.w400,
-                            height: 1.45,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -488,7 +541,7 @@ class AgyMarkdownView extends StatelessWidget {
   }
 }
 
-enum _MdKind { paragraph, heading, code, listItem, quote, divider, table }
+enum _MdKind { paragraph, heading, code, math, image, listItem, quote, divider, table }
 
 class _MdBlock {
   const _MdBlock({
@@ -560,6 +613,32 @@ List<_MdBlock> _parseBlocks(String input) {
       continue;
     }
 
+    if (trimmed.startsWith(r'$$')) {
+      flushParagraph();
+      if (trimmed.length > 4 && trimmed.endsWith(r'$$')) {
+        blocks.add(_MdBlock(
+          kind: _MdKind.math,
+          text: trimmed.substring(2, trimmed.length - 2).trim(),
+        ));
+        continue;
+      }
+      final mathBuf = StringBuffer();
+      final firstRest = trimmed.substring(2).trim();
+      if (firstRest.isNotEmpty) mathBuf.writeln(firstRest);
+      while (idx < lines.length) {
+        final ml = lines[idx++];
+        final mTrim = ml.trim();
+        if (mTrim.endsWith(r'$$')) {
+          final beforeEnd = mTrim.substring(0, mTrim.length - 2).trim();
+          if (beforeEnd.isNotEmpty) mathBuf.writeln(beforeEnd);
+          break;
+        }
+        mathBuf.writeln(ml);
+      }
+      blocks.add(_MdBlock(kind: _MdKind.math, text: mathBuf.toString().trim()));
+      continue;
+    }
+
     if (RegExp(r'^(-{3,}|\*{3,}|_{3,})$').hasMatch(trimmed)) {
       flushParagraph();
       blocks.add(const _MdBlock(kind: _MdKind.divider));
@@ -581,6 +660,17 @@ List<_MdBlock> _parseBlocks(String input) {
         idx++;
       }
       blocks.add(_MdBlock(kind: _MdKind.table, tableRows: tableRows));
+      continue;
+    }
+
+    final imgMatch = RegExp(r'^!\[([^\]]*)\]\(([^)]+)\)$').firstMatch(trimmed);
+    if (imgMatch != null) {
+      flushParagraph();
+      blocks.add(_MdBlock(
+        kind: _MdKind.image,
+        language: imgMatch.group(1)?.trim() ?? '',
+        text: imgMatch.group(2)?.trim() ?? '',
+      ));
       continue;
     }
 
@@ -646,4 +736,397 @@ List<_MdBlock> _parseBlocks(String input) {
 List<String> _splitTableRow(String line) {
   final inner = line.substring(1, line.length - 1);
   return inner.split('|').map((c) => c.trim()).toList();
+}
+
+/// Converts common LaTeX math commands into clean Unicode mathematical typography
+/// for 100% native rendering without embedding a WebView.
+String formatLatexToReadable(String raw) {
+  var s = raw.trim();
+  const replacements = <String, String>{
+    r'\alpha': 'α',
+    r'\beta': 'β',
+    r'\gamma': 'γ',
+    r'\delta': 'δ',
+    r'\epsilon': 'ε',
+    r'\theta': 'θ',
+    r'\lambda': 'λ',
+    r'\mu': 'μ',
+    r'\pi': 'π',
+    r'\sigma': 'σ',
+    r'\tau': 'τ',
+    r'\phi': 'φ',
+    r'\omega': 'ω',
+    r'\Delta': 'Δ',
+    r'\Sigma': 'Σ',
+    r'\Omega': 'Ω',
+    r'\infty': '∞',
+    r'\sum': '∑',
+    r'\prod': '∏',
+    r'\int': '∫',
+    r'\partial': '∂',
+    r'\nabla': '∇',
+    r'\pm': '±',
+    r'\mp': '∓',
+    r'\times': '×',
+    r'\cdot': '·',
+    r'\div': '÷',
+    r'\leq': '≤',
+    r'\le': '≤',
+    r'\geq': '≥',
+    r'\ge': '≥',
+    r'\neq': '≠',
+    r'\ne': '≠',
+    r'\approx': '≈',
+    r'\equiv': '≡',
+    r'\in': '∈',
+    r'\notin': '∉',
+    r'\subset': '⊂',
+    r'\subseteq': '⊆',
+    r'\cup': '∪',
+    r'\cap': '∩',
+    r'\forall': '∀',
+    r'\exists': '∃',
+    r'\rightarrow': '→',
+    r'\to': '→',
+    r'\leftarrow': '←',
+    r'\Rightarrow': '⇒',
+    r'\Leftarrow': '⇐',
+    r'\Leftrightarrow': '⇔',
+    r'\sqrt': '√',
+    r'\left': '',
+    r'\right': '',
+  };
+  // Handle \frac{a}{b} -> (a)/(b)
+  s = s.replaceAllMapped(
+    RegExp(r'\\frac\{([^{}]+)\}\{([^{}]+)\}'),
+    (m) => '(${m.group(1)}) / (${m.group(2)})',
+  );
+  // Handle \text{...} / \mathrm{...}
+  s = s.replaceAllMapped(
+    RegExp(r'\\(?:text|mathrm|mathbf)\{([^{}]+)\}'),
+    (m) => m.group(1)!,
+  );
+  replacements.forEach((k, v) {
+    s = s.replaceAll(k, v);
+  });
+  return s.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+class _MermaidDiagramCard extends StatefulWidget {
+  const _MermaidDiagramCard({
+    required this.source,
+    required this.codeFontSize,
+  });
+
+  final String source;
+  final double codeFontSize;
+
+  @override
+  State<_MermaidDiagramCard> createState() => _MermaidDiagramCardState();
+}
+
+class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
+  bool _showSource = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final graph = parseMermaidDiagram(widget.source);
+    final canRenderVisual = graph.isRenderable;
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            color: scheme.surfaceContainer,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Row(
+              children: [
+                Icon(Icons.account_tree_outlined, size: 14, color: scheme.primary),
+                const SizedBox(width: 6),
+                Text(
+                  'mermaid',
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                if (canRenderVisual) ...[
+                  TextButton(
+                    onPressed: () => setState(() => _showSource = !_showSource),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    child: Text(_showSource ? 'Diagram' : 'Source'),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                _QuietCopyButton(text: widget.source),
+              ],
+            ),
+          ),
+          if (_showSource || !canRenderVisual)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.all(14),
+              child: SelectableText(
+                widget.source,
+                style: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: widget.codeFontSize,
+                  height: 1.5,
+                  color: scheme.onSurface,
+                ),
+              ),
+            )
+          else
+            NativeMermaidCanvas(graph: graph),
+        ],
+      ),
+    );
+  }
+}
+
+/// Resolves a Markdown image target (`file:///...` or local path) to a local
+/// filesystem path, or returns `null` for remote URLs.
+String? resolveMarkdownImagePath(String raw) {
+  final trimmed = raw.trim().replaceAll('"', '');
+  if (trimmed.isEmpty) return null;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return null;
+  }
+  if (trimmed.startsWith('file://')) {
+    try {
+      return Uri.parse(trimmed).toFilePath(windows: Platform.isWindows);
+    } catch (_) {
+      var p = Uri.decodeFull(trimmed.replaceFirst(RegExp(r'^file:///'), ''));
+      if (Platform.isWindows && p.startsWith('/') && p.length > 2 && p[2] == ':') {
+        p = p.substring(1);
+      }
+      return p;
+    }
+  }
+  return trimmed;
+}
+
+class _MarkdownImageCard extends StatelessWidget {
+  const _MarkdownImageCard({
+    required this.source,
+    required this.alt,
+    this.onOpenFile,
+  });
+
+  final String source;
+  final String alt;
+  final ValueChanged<String>? onOpenFile;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final isRemote = source.startsWith('http://') || source.startsWith('https://');
+    final localPath = isRemote ? null : resolveMarkdownImagePath(source);
+    final file = localPath != null ? File(localPath) : null;
+    final exists = file != null && file.existsSync();
+
+    Widget imageWidget;
+    if (isRemote) {
+      imageWidget = Image.network(
+        source,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => _brokenPlaceholder(context, source),
+      );
+    } else if (exists) {
+      imageWidget = Image.file(
+        file,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => _brokenPlaceholder(context, localPath!),
+      );
+    } else {
+      imageWidget = _brokenPlaceholder(context, localPath ?? source);
+    }
+
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onTap: (isRemote || exists)
+                ? () => showDialog<void>(
+                      context: context,
+                      builder: (_) => Dialog(
+                        backgroundColor: scheme.surface,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: InteractiveViewer(
+                                minScale: 0.5,
+                                maxScale: 4.0,
+                                child: imageWidget,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      alt.isNotEmpty ? alt : source,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.bodySmall,
+                                    ),
+                                  ),
+                                  if (onOpenFile != null && localPath != null)
+                                    TextButton(
+                                      onPressed: () {
+                                        Navigator.of(context).pop();
+                                        onOpenFile!(source);
+                                      },
+                                      child: const Text('Open in Inspector'),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                : null,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 340),
+              child: imageWidget,
+            ),
+          ),
+          if (alt.isNotEmpty || (onOpenFile != null && localPath != null))
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      alt.isNotEmpty ? alt : (localPath ?? source),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  if (onOpenFile != null && localPath != null)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => onOpenFile!(source),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          'Inspect',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _brokenPlaceholder(BuildContext context, String label) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          Icon(Icons.broken_image_outlined, size: 18, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuietCopyButton extends StatefulWidget {
+  const _QuietCopyButton({required this.text});
+
+  final String text;
+
+  @override
+  State<_QuietCopyButton> createState() => _QuietCopyButtonState();
+}
+
+class _QuietCopyButtonState extends State<_QuietCopyButton> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.text));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    if (mounted) {
+      setState(() => _copied = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: _copy,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _copied ? Icons.check_rounded : Icons.copy_rounded,
+              size: 14,
+              color: _copied ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              _copied ? 'Copied' : 'Copy',
+              style: textTheme.labelSmall?.copyWith(
+                color: _copied ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

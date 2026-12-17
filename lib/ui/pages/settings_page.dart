@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../../core/update_checker.dart';
 import '../theme.dart';
 import '../widgets/permission_picker_popover.dart';
 
@@ -19,7 +21,6 @@ enum _SettingsPageId {
   models,
   environment,
   browser,
-  patches,
   project,
   conversations,
   account,
@@ -59,8 +60,9 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _showAllProjects = false;
   bool _showAdvancedLogs = false;
   bool _deviceNameInitialized = false;
-  ({int count, int bytes})? _taskLogStats;
-  bool _cleaningLogs = false;
+  String? _selectedBackendVersion;
+  bool _showBackendChangelog = true;
+  final Set<String> _expandedBreakdowns = <String>{};
 
   @override
   void initState() {
@@ -86,6 +88,18 @@ class _SettingsPageState extends State<SettingsPage> {
     if (path != null && path.isNotEmpty) {
       widget.controller.updateClientSettings(
         widget.controller.settings.copyWith(languageServerPath: path),
+      );
+    }
+  }
+
+  Future<void> _pickBackendsDir() async {
+    // ignore: deprecated_member_use
+    final dir = await FilePicker.getDirectoryPath(
+      dialogTitle: 'Select folder for downloaded language_server versions',
+    );
+    if (dir != null && dir.trim().isNotEmpty) {
+      widget.controller.updateClientSettings(
+        widget.controller.settings.copyWith(managedBackendsDir: dir.trim()),
       );
     }
   }
@@ -172,14 +186,13 @@ class _SettingsPageState extends State<SettingsPage> {
 
     final navEntries = <(_SettingsPageId, String, String)>[
       (_SettingsPageId.general, 'General', 'permissions layout input voice'),
-      (_SettingsPageId.application, 'Application', 'sleep remote version server logs'),
+      (_SettingsPageId.application, 'Application', 'sleep remote version server logs updates'),
       (_SettingsPageId.appearance, 'Appearance', 'theme dark light dynamic color font'),
       (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter'),
       (_SettingsPageId.notifications, 'Notifications', 'alerts sound'),
       (_SettingsPageId.models, 'Models', 'quota usage gemini claude default'),
       (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli'),
       (_SettingsPageId.browser, 'Browser', 'web subagent headless credits'),
-      (_SettingsPageId.patches, 'Patches', 'patches wal sqlite ssd ram io job'),
     ];
 
     final filteredNav = navEntries
@@ -434,7 +447,6 @@ class _SettingsPageState extends State<SettingsPage> {
       _SettingsPageId.models => _buildModelsPage(context, ctrl),
       _SettingsPageId.environment => _buildEnvironmentPage(context, ctrl),
       _SettingsPageId.browser => _buildBrowserPage(context, ctrl),
-      _SettingsPageId.patches => _buildPatchesPage(context, ctrl),
       _SettingsPageId.project => _buildProjectPage(context, ctrl),
       _SettingsPageId.conversations => _buildConversationsPage(context, ctrl),
       _SettingsPageId.account => _buildAccountPage(context, ctrl),
@@ -643,6 +655,65 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ],
+              ),
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Internet access policy',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          'Controls whether the agent can make outbound network requests.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _inlinePillToggle(
+                    context,
+                    options: const [
+                      ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
+                      ('AGENT_SETTING_POLICY_ASK', 'Ask'),
+                      ('AGENT_SETTING_POLICY_DENY', 'Deny'),
+                    ],
+                    selected: gus.internetAccessPolicy,
+                    onSelected: (v) => ctrl.updateGeminiUserSettings(
+                      gus.copyWith(internetAccessPolicy: v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            _buildCommandListTile(
+              context,
+              title: 'Command allowlist',
+              subtitle: 'Commands always permitted without confirmation.',
+              items: gus.commandAllowlist,
+              hintText: 'e.g. git status, cargo test',
+              onChanged: (next) => ctrl.updateGeminiUserSettings(
+                gus.copyWith(commandAllowlist: next),
+              ),
+            ),
+            _buildCommandListTile(
+              context,
+              title: 'Command denylist',
+              subtitle: 'Commands always blocked from execution.',
+              items: gus.commandDenylist,
+              hintText: 'e.g. rm -rf, format',
+              onChanged: (next) => ctrl.updateGeminiUserSettings(
+                gus.copyWith(commandDenylist: next),
               ),
             ),
             ExpressiveGroupTile(
@@ -1154,6 +1225,12 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ],
+        _groupTitle(
+          context,
+          'Connect over SSH',
+          subtitle: 'Hosts discovered in ~/.ssh/config or connect directly by user@host.',
+        ),
+        _buildSshHostsGroup(context, ctrl, scheme),
         _groupTitle(context, 'Language Server'),
         ExpressiveGroup(
           children: [
@@ -1204,6 +1281,58 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
+              child: _buildBackendUpdateAndVersionSection(context, ctrl, scheme),
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              onTap: _pickBackendsDir,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Backends folder',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          ctrl.effectiveBackendsFolderPath,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                fontFamily: 'Consolas',
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if ((settings.managedBackendsDir ?? '').trim().isNotEmpty) ...[
+                    TextButton(
+                      onPressed: () => ctrl.updateClientSettings(
+                        settings.copyWith(clearManagedBackendsDir: true),
+                      ),
+                      child: const Text('Reset'),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  IconButton(
+                    tooltip: 'Select folder',
+                    onPressed: _pickBackendsDir,
+                    icon: Icon(
+                      Icons.folder_open_rounded,
+                      size: 20,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
               onTap: _pickLsBinary,
               child: Row(
                 children: [
@@ -1231,16 +1360,33 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Browse',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
+                  if ((settings.languageServerPath ?? '').trim().isNotEmpty) ...[
+                    TextButton(
+                      onPressed: () => ctrl.updateClientSettings(
+                        settings.copyWith(clearLanguageServerPath: true),
+                      ),
+                      child: const Text('Reset'),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  IconButton(
+                    tooltip: 'Select binary',
+                    onPressed: _pickLsBinary,
+                    icon: Icon(
+                      Icons.folder_open_rounded,
+                      size: 20,
+                      color: scheme.primary,
+                    ),
                   ),
                 ],
               ),
+            ),
+            _switchTile(
+              context,
+              title: 'Region fix (experimental)',
+              subtitle: _alphaGateSubtitle(ctrl, settings),
+              value: ctrl.effectiveAlphaOverride,
+              onChanged: ctrl.setAlphaChannelOverride,
             ),
           ],
         ),
@@ -1434,6 +1580,55 @@ class _SettingsPageState extends State<SettingsPage> {
               value: settings.showToolSteps,
               onChanged: (v) => ctrl.updateClientSettings(
                 settings.copyWith(showToolSteps: v),
+              ),
+            ),
+            _switchTile(
+              context,
+              title: 'Show context window indicator',
+              subtitle: 'Display remaining context window usage in the chat header.',
+              value: settings.showContextWindow,
+              onChanged: (v) => ctrl.updateClientSettings(
+                settings.copyWith(showContextWindow: v),
+              ),
+            ),
+            ExpressiveGroupTile(
+              color: scheme.surfaceContainerLow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Conversation width',
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        Text(
+                          'Maximum reading column width for chat messages.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _inlinePillToggle(
+                    context,
+                    selected: settings.conversationWidth,
+                    options: const [
+                      ('compact', 'Compact'),
+                      ('standard', 'Standard'),
+                      ('wide', 'Wide'),
+                      ('full', 'Full'),
+                    ],
+                    onSelected: (v) => ctrl.updateClientSettings(
+                      settings.copyWith(conversationWidth: v),
+                    ),
+                  ),
+                ],
               ),
             ),
             ExpressiveGroupTile(
@@ -1823,7 +2018,18 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
-        _groupTitle(context, 'Language Server Logs (${ctrl.logs.length})'),
+        Row(
+          children: [
+            Expanded(
+              child: _groupTitle(context, 'Language Server Logs (${ctrl.logs.length})'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: () => _exportSupportLogs(context, ctrl),
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: const Text('Download Logs for Support'),
+            ),
+          ],
+        ),
         _logsCard(context, ctrl),
       ],
     );
@@ -1869,290 +2075,6 @@ class _SettingsPageState extends State<SettingsPage> {
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: scheme.onSurfaceVariant,
                         ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // 8b. Patches (Optional copy-on-write server patches & process telemetry)
-  // ---------------------------------------------------------------------------
-  Future<void> _refreshPatchAndLogs(AgyController ctrl) async {
-    ctrl.refreshPatchStatus();
-    final stats = await ctrl.scanTaskLogs();
-    if (mounted) {
-      setState(() => _taskLogStats = stats);
-    }
-  }
-
-  String _formatBytes(int bytes) {
-    if (bytes >= 1024 * 1024 * 1024) {
-      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
-    }
-    if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-    }
-    if (bytes >= 1024) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    }
-    return '$bytes B';
-  }
-
-  Widget _buildPatchesPage(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final settings = ctrl.settings;
-    final ps = ctrl.patchStatus;
-    if (ps.originalBinaryPath == null && _taskLogStats == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _refreshPatchAndLogs(ctrl);
-      });
-    }
-    final needsRestart = settings.patchWalPassive != ps.usingPatchedBinary;
-
-    return _pageShell(
-      context,
-      title: 'Patches',
-      subtitle:
-          'Optional copy-on-write performance patches for language_server. The original binary is never modified.',
-      children: [
-        _groupTitle(
-          context,
-          'SQLite & SSD I/O Patches',
-          subtitle:
-              'Applied to an isolated copy in AgyClient config folder; disabling restores the original binary.',
-        ),
-        ExpressiveGroup(
-          children: [
-            _switchTile(
-              context,
-              title: 'Passive SQLite WAL checkpoint',
-              subtitle: ps.walPassiveSupported
-                  ? 'Replaces PRAGMA wal_checkpoint(TRUNCATE) with PASSIVE to reduce aggressive SSD WAL rewrites.'
-                  : 'Signature not found in current binary (or binary not scanned yet).',
-              value: settings.patchWalPassive,
-              onChanged: (v) {
-                ctrl.updateClientSettings(settings.copyWith(patchWalPassive: v));
-                ctrl.refreshPatchStatus();
-              },
-            ),
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ps.usingPatchedBinary
-                              ? 'Running patched copy'
-                              : 'Running original binary',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          needsRestart
-                              ? 'Restart language_server to apply patch changes.'
-                              : (ps.activeBinaryPath ?? ps.originalBinaryPath ?? 'Not started'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                fontFamily: 'Consolas',
-                                color: needsRestart
-                                    ? scheme.primary
-                                    : scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed: ctrl.serverStatus.isStarting
-                        ? null
-                        : () {
-                            ctrl.startServer();
-                            Future<void>.delayed(
-                              const Duration(seconds: 2),
-                              () {
-                                if (mounted) _refreshPatchAndLogs(ctrl);
-                              },
-                            );
-                          },
-                    child: Text(needsRestart ? 'Apply & Restart' : 'Restart'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        _groupTitle(context, 'Runtime Guardrails'),
-        ExpressiveGroup(
-          children: [
-            _switchTile(
-              context,
-              title: 'Kill process tree on exit (Win32 Job Object)',
-              subtitle:
-                  'Guarantees language_server and all child sidecars terminate when AgyClient closes.',
-              value: settings.killOnExitJob,
-              onChanged: (v) => ctrl.updateClientSettings(
-                settings.copyWith(killOnExitJob: v),
-              ),
-            ),
-          ],
-        ),
-        _groupTitle(
-          context,
-          'Backend Updates (Patch-Safe)',
-          subtitle:
-              'Updates are applied to the original binary; enabled copy-on-write patches are automatically re-applied on restart.',
-        ),
-        ExpressiveGroup(
-          children: [
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ctrl.backendUpdateStatus.updateAvailable
-                              ? 'Update available: ${ctrl.backendUpdateStatus.latestVersion}'
-                              : (ctrl.backendUpdateStatus.checked
-                                  ? (ctrl.backendUpdateStatus.currentVersion.isNotEmpty
-                                      ? 'Up to date (${ctrl.backendUpdateStatus.currentVersion})'
-                                      : 'Update status checked')
-                                  : 'Backend version 2.39.0'),
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          ctrl.backendUpdateStatus.message.isNotEmpty
-                              ? ctrl.backendUpdateStatus.message
-                              : 'Copy-on-write patcher tracks binary size/mtime and re-patches automatically after updates.',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (ctrl.backendUpdateStatus.updateAvailable)
-                    FilledButton(
-                      onPressed: ctrl.applyBackendUpdate,
-                      child: const Text('Update & Re-patch'),
-                    )
-                  else
-                    FilledButton.tonal(
-                      onPressed: ctrl.serverStatus.isRunning
-                          ? ctrl.checkBackendUpdates
-                          : null,
-                      child: const Text('Check updates'),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        _groupTitle(context, 'Live Process Telemetry'),
-        ExpressiveGroup(
-          children: [
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          ps.pid != null
-                              ? 'PID ${ps.pid} · RAM ${_formatBytes(ps.workingSetBytes)}'
-                              : 'Server process not running',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          ps.pid != null
-                              ? 'Disk Written: ${_formatBytes(ps.writeTransferBytes)} · Read: ${_formatBytes(ps.readTransferBytes)}'
-                              : 'Start language_server to inspect live memory & disk I/O.',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => _refreshPatchAndLogs(ctrl),
-                    child: const Text('Refresh'),
-                  ),
-                ],
-              ),
-            ),
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Background task logs (task-*.log)',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          _taskLogStats != null
-                              ? '${_taskLogStats!.count} files · ${_formatBytes(_taskLogStats!.bytes)}'
-                              : 'Scanning ~/.gemini/antigravity/brain…',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton.tonal(
-                    onPressed: _cleaningLogs
-                        ? null
-                        : () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            setState(() => _cleaningLogs = true);
-                            final res = await ctrl.cleanTaskLogs();
-                            final next = await ctrl.scanTaskLogs();
-                            if (mounted) {
-                              setState(() {
-                                _cleaningLogs = false;
-                                _taskLogStats = next;
-                              });
-                              messenger.showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Removed ${res.count} task logs (${_formatBytes(res.bytes)})',
-                                  ),
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
-                            }
-                          },
-                    child: Text(_cleaningLogs ? 'Cleaning…' : 'Clean logs'),
                   ),
                 ],
               ),
@@ -2280,20 +2202,37 @@ class _SettingsPageState extends State<SettingsPage> {
     final rules = ctrl.rules;
     final workflows = ctrl.workflows;
     final mcps = ctrl.mcpServers;
+    final tokenBase = ctrl.customizationTokenBase;
 
-    int estTokens(Iterable<CustomizationItem> items) {
+    int fallbackTokens(Iterable<CustomizationItem> items) {
       var chars = 0;
       for (final i in items) {
-        chars += i.name.length + i.description.length + 120;
+        chars += i.name.length + i.description.length + i.content.length;
       }
       return (chars / 4).round();
     }
 
-    final rulesTokens = estTokens(rules);
-    final skillsTokens = estTokens(skills);
-    final mcpTokens = mcps.length * 420;
-    final otherTokens = skillsTokens + mcpTokens;
-    const budget = 20000;
+    final hasExact = tokenBase.hasData;
+    final rulesBudget = tokenBase.rulesBudget;
+    final otherBudget = tokenBase.customizationBudget;
+    final rulesTokens = hasExact ? tokenBase.rulesTokens : fallbackTokens(rules);
+    final skillsTokens = hasExact ? tokenBase.skillsTokens : fallbackTokens(skills);
+    final mcpTokens = hasExact
+        ? tokenBase.mcpTokens
+        : mcps.fold<int>(0, (sum, m) => sum + (m.tools.isEmpty ? 120 : m.tools.length * 140));
+    final otherTokens = hasExact
+        ? tokenBase.otherCustomizationsTokens
+        : (skillsTokens + mcpTokens);
+    final extraOtherTokens =
+        (otherTokens - skillsTokens - mcpTokens).clamp(0, otherTokens);
+
+    final rulesChildren = tokenBase.childrenForKind('rules');
+    final skillsChildren = tokenBase.childrenForKind('skills');
+    final mcpChildren = tokenBase.childrenForKind('mcp');
+
+    const rulesColor = Color(0xFF4BA3F7);
+    const skillsColor = Color(0xFF34A853);
+    const mcpColor = Color(0xFFB366E8);
 
     return _pageShell(
       context,
@@ -2309,37 +2248,64 @@ class _SettingsPageState extends State<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Active rules, skills, workflows, and MCP tools loaded by language_server.',
+                'The breakdown below shows token usage from customizations like rules, skills, and MCP. '
+                'If a budget is exceeded, large rules are demoted to path pointers and large customizations are excluded automatically.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: scheme.onSurfaceVariant,
+                      height: 1.45,
                     ),
+              ),
+              const SizedBox(height: 16),
+              _budgetBarRow(
+                context,
+                label: 'Rules',
+                tokens: rulesTokens,
+                budget: rulesBudget,
+                segments: [(rulesTokens, rulesColor)],
+                exact: hasExact,
               ),
               const SizedBox(height: 14),
               _budgetBarRow(
                 context,
-                label: 'Rules (${rules.length})',
-                tokens: rulesTokens,
-                budget: budget,
-                color: scheme.primary,
-              ),
-              const SizedBox(height: 10),
-              _budgetBarRow(
-                context,
-                label: 'Skills & MCP (${skills.length} skills · ${mcps.length} MCP)',
+                label: 'Other Customizations',
                 tokens: otherTokens,
-                budget: budget,
-                color: scheme.tertiary,
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 14,
-                runSpacing: 6,
-                children: [
-                  _legendDot(context, scheme.primary, 'Rules (${rules.length})'),
-                  _legendDot(context, Colors.green, 'Skills (${skills.length})'),
-                  _legendDot(context, scheme.tertiary, 'MCP Servers (${mcps.length})'),
-                  _legendDot(context, scheme.secondary, 'Workflows (${workflows.length})'),
+                budget: otherBudget,
+                segments: [
+                  (skillsTokens, skillsColor),
+                  (mcpTokens, mcpColor),
+                  if (extraOtherTokens > 0) (extraOtherTokens, scheme.secondary),
                 ],
+                exact: hasExact,
+              ),
+              const SizedBox(height: 14),
+              _breakdownLegendRow(
+                context,
+                keyId: 'rules',
+                color: rulesColor,
+                label: 'Rules',
+                tokens: rulesTokens,
+                budget: rulesBudget,
+                children: rulesChildren,
+              ),
+              const SizedBox(height: 8),
+              _breakdownLegendRow(
+                context,
+                keyId: 'skills',
+                color: skillsColor,
+                label: 'Skills',
+                tokens: skillsTokens,
+                budget: otherBudget,
+                children: skillsChildren,
+              ),
+              const SizedBox(height: 8),
+              _breakdownLegendRow(
+                context,
+                keyId: 'mcp',
+                color: mcpColor,
+                label: 'Mcp Tools',
+                tokens: mcpTokens,
+                budget: otherBudget,
+                children: mcpChildren,
               ),
             ],
           ),
@@ -2362,6 +2328,15 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ],
+        if (workflows.isNotEmpty) ...[
+          _groupTitle(context, 'Workflows (${workflows.length})'),
+          ExpressiveGroup(
+            children: [
+              for (final w in workflows)
+                _customizationRow(context, w),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -2371,10 +2346,13 @@ class _SettingsPageState extends State<SettingsPage> {
     required String label,
     required int tokens,
     required int budget,
-    required Color color,
+    required List<(int, Color)> segments,
+    required bool exact,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final frac = (tokens / budget).clamp(0.0, 1.0);
+    final safeBudget = budget > 0 ? budget : 1;
+    final frac = (tokens / safeBudget).clamp(0.0, 1.0);
+    final prefix = exact ? '' : '~';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2389,7 +2367,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             Text(
-              '~${formatTokenCount(tokens)} / ${formatTokenCount(budget)} (${(frac * 100).toStringAsFixed(1)}%)',
+              '$prefix${formatCommaInt(tokens)} / ${formatCommaInt(budget)} tokens (${(frac * 100).toStringAsFixed(1)}%)',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -2397,36 +2375,134 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
-        const SizedBox(height: 5),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(999),
-          child: LinearProgressIndicator(
-            value: frac,
-            minHeight: 5,
-            backgroundColor: scheme.surfaceContainerHighest,
-            color: color,
-          ),
+        const SizedBox(height: 6),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final totalW = constraints.maxWidth;
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                height: 6,
+                color: scheme.surfaceContainerHighest,
+                child: Row(
+                  children: [
+                    for (final seg in segments)
+                      if (seg.$1 > 0)
+                        Container(
+                          width: (totalW * (seg.$1 / safeBudget)).clamp(0.0, totalW),
+                          height: 6,
+                          color: seg.$2,
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       ],
     );
   }
 
-  Widget _legendDot(BuildContext context, Color color, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+  Widget _breakdownLegendRow(
+    BuildContext context, {
+    required String keyId,
+    required Color color,
+    required String label,
+    required int tokens,
+    required int budget,
+    required List<TokenGroupItem> children,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final safeBudget = budget > 0 ? budget : 1;
+    final pct = ((tokens / safeBudget) * 100).toStringAsFixed(1);
+    final expanded = _expandedBreakdowns.contains(keyId);
+    final count = children.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+        Row(
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$label  (${formatCommaInt(tokens)} tokens) $pct%',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
               ),
+            ),
+            if (count > 0)
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() {
+                  if (expanded) {
+                    _expandedBreakdowns.remove(keyId);
+                  } else {
+                    _expandedBreakdowns.add(keyId);
+                  }
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    expanded
+                        ? 'Hide breakdown'
+                        : 'Show $count ${count == 1 ? 'breakdown' : 'breakdowns'}',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: const Color(0xFF6BB5FF),
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                ),
+              ),
+          ],
         ),
+        if (expanded && children.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Container(
+            margin: const EdgeInsets.only(left: 15),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.4),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              children: [
+                for (final item in children)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurface,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${formatCommaInt(item.numTokens)} tokens',
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -2603,12 +2679,23 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
-                  if (auth.hasValidAuth)
+                  if (auth.hasValidAuth) ...[
+                    IconButton(
+                      tooltip: 'Refresh plan & quota',
+                      onPressed: ctrl.serverStatus.isRunning
+                          ? () {
+                              ctrl.refreshAuthAndProfile();
+                              ctrl.refreshModels();
+                            }
+                          : null,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                    ),
+                    const SizedBox(width: 4),
                     FilledButton.tonal(
                       onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
                       child: const Text('Sign out'),
-                    )
-                  else
+                    ),
+                  ] else
                     FilledButton(
                       onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
                           ? ctrl.startLogin
@@ -2836,6 +2923,24 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
+    final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
+    return switch (ctrl.alphaGateState) {
+      'patched' when !ctrl.alphaGateCanRestore =>
+        'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
+      'patched' when settings.alphaChannelOverride =>
+        'Active on disk (1) — turn off and $actionVerb server to restore original (0).',
+      'patched' =>
+        'Patched on disk (1) — $actionVerb server to restore original (0).',
+      'unpatched' when settings.alphaChannelOverride =>
+        'Inactive on disk (0) — $actionVerb server to apply region fix (1).',
+      'unpatched' =>
+        'Inactive on disk (0) — applies region fix (1) to language_server.exe before launch.',
+      _ =>
+        'Region fix pattern not found on current language_server.exe.',
+    };
+  }
+
   Widget _switchTile(
     BuildContext context, {
     required String title,
@@ -2872,6 +2977,692 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
+  }
+
+  Widget _buildBackendUpdateAndVersionSection(
+    BuildContext context,
+    AgyController ctrl,
+    ColorScheme scheme,
+  ) {
+    final upd = ctrl.backendUpdateStatus;
+    final textTheme = Theme.of(context).textTheme;
+
+    final String title;
+    if (upd.updateAvailable) {
+      title = upd.currentVersion.isNotEmpty
+          ? 'Backend update available: v${upd.currentVersion} → v${upd.latestVersion}'
+          : 'Backend update available: v${upd.latestVersion}';
+    } else if (upd.hasError) {
+      title = 'Update check failed';
+    } else if (upd.isUpToDate) {
+      title = 'Backend up to date (v${upd.currentVersion})';
+    } else if (upd.checked && upd.latestVersion.isNotEmpty) {
+      title = 'Latest Antigravity release: v${upd.latestVersion}';
+    } else if (upd.currentVersion.isNotEmpty) {
+      title = 'language_server v${upd.currentVersion}';
+    } else {
+      title = 'Backend updates & versions';
+    }
+
+    final String subtitle;
+    if (upd.message.isNotEmpty) {
+      subtitle = upd.message;
+    } else if (upd.updateAvailable) {
+      subtitle = upd.releaseDate.isNotEmpty
+          ? 'Released ${upd.releaseDate}. Standalone language_server extraction (no Electron app).'
+          : 'Standalone language_server extraction (no Electron app).';
+    } else {
+      subtitle = 'Select any version to extract only language_server, or switch installed binaries.';
+    }
+
+    // Build deduplicated selectable version list (installed + top 25 releases).
+    final versionSet = <String>{};
+    final versions = <String>[];
+    for (final b in upd.installedBackends) {
+      if (b.version.isNotEmpty && versionSet.add(b.version)) {
+        versions.add(b.version);
+      }
+    }
+    var addedReleases = 0;
+    for (final r in upd.releases) {
+      if (r.version.isEmpty) continue;
+      if (versionSet.add(r.version)) {
+        versions.add(r.version);
+        addedReleases++;
+        if (addedReleases >= 25) break;
+      }
+    }
+    versions.sort((a, b) => compareSemver(b, a));
+
+    String? selected = _selectedBackendVersion;
+    if (selected == null || !versions.contains(selected)) {
+      if (upd.updateAvailable && versions.contains(upd.latestVersion)) {
+        selected = upd.latestVersion;
+      } else if (upd.currentVersion.isNotEmpty && versions.contains(upd.currentVersion)) {
+        selected = upd.currentVersion;
+      } else if (versions.isNotEmpty) {
+        selected = versions.first;
+      } else {
+        selected = null;
+      }
+    }
+
+    final selectedRelease = selected != null ? upd.releaseByVersion(selected) : null;
+    final selectedInstalled = selected != null ? upd.installedByVersion(selected) : null;
+    final isSelectedActive = selected != null &&
+        upd.currentVersion.isNotEmpty &&
+        compareSemver(selected, upd.currentVersion) == 0;
+
+    final changelogItems = (selected != null && upd.releases.isNotEmpty)
+        ? changelogBetweenVersions(upd.releases, upd.currentVersion, selected)
+        : const <HubReleaseInfo>[];
+    final isDowngrade = selected != null &&
+        upd.currentVersion.isNotEmpty &&
+        compareSemver(selected, upd.currentVersion) < 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: upd.hasError ? scheme.error : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonal(
+              onPressed: ctrl.checkingBackendUpdates
+                  ? null
+                  : () => ctrl.checkBackendUpdates(),
+              child: Text(
+                ctrl.checkingBackendUpdates ? 'Checking…' : 'Check updates',
+              ),
+            ),
+          ],
+        ),
+        if (versions.isNotEmpty && selected != null) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: selected,
+                      isExpanded: true,
+                      menuMaxHeight: 300,
+                      borderRadius: BorderRadius.circular(14),
+                      dropdownColor: scheme.surfaceContainerHigh,
+                      style: textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
+                      items: versions.map((ver) {
+                        final rel = upd.releaseByVersion(ver);
+                        final inst = upd.installedByVersion(ver);
+                        final tags = <String>[];
+                        if (upd.currentVersion.isNotEmpty &&
+                            compareSemver(ver, upd.currentVersion) == 0) {
+                          tags.add('Active');
+                        }
+                        if (upd.latestVersion.isNotEmpty &&
+                            compareSemver(ver, upd.latestVersion) == 0) {
+                          tags.add('Latest');
+                        }
+                        if (inst != null) {
+                          tags.add(inst.source == 'managed' ? 'Standalone' : 'Installed');
+                        }
+                        final dateSuffix =
+                            (rel != null && rel.date.isNotEmpty) ? ' · ${rel.date}' : '';
+                        final tagSuffix = tags.isNotEmpty ? ' (${tags.join(', ')})' : '';
+                        return DropdownMenuItem<String>(
+                          value: ver,
+                          child: Text(
+                            'v$ver$tagSuffix$dateSuffix',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: ctrl.applyingBackendUpdate
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setState(() => _selectedBackendVersion = val);
+                              }
+                            },
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isSelectedActive)
+                FilledButton.tonal(
+                  onPressed: null,
+                  child: const Text('Active'),
+                )
+              else if (selectedInstalled != null)
+                FilledButton.tonal(
+                  onPressed: ctrl.applyingBackendUpdate
+                      ? null
+                      : () => ctrl.switchBackendBinary(selectedInstalled.binaryPath),
+                  child: Text('Switch to v$selected'),
+                )
+              else if (selectedRelease != null && selectedRelease.canDirectInstall)
+                FilledButton(
+                  onPressed: ctrl.applyingBackendUpdate
+                      ? null
+                      : () => ctrl.installAndSwitchBackendVersion(selectedRelease),
+                  child: Text(
+                    ctrl.applyingBackendUpdate &&
+                            ctrl.installingBackendVersion == selected
+                        ? 'Installing…'
+                        : 'Install v$selected',
+                  ),
+                )
+              else
+                FilledButton.tonal(
+                  onPressed: ctrl.checkingBackendUpdates
+                      ? null
+                      : () => ctrl.checkBackendUpdates(),
+                  child: const Text('Load packages'),
+                ),
+            ],
+          ),
+        ],
+        if (ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: ctrl.backendInstallProgress,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            ctrl.backendInstallStage,
+            style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
+        if (changelogItems.isNotEmpty && selected != null) ...[
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() => _showBackendChangelog = !_showBackendChangelog),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(
+                          _showBackendChangelog
+                              ? Icons.expand_more_rounded
+                              : Icons.chevron_right_rounded,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            upd.currentVersion.isNotEmpty &&
+                                    compareSemver(upd.currentVersion, selected) != 0
+                                ? (isDowngrade
+                                    ? 'Changes between v$selected and v${upd.currentVersion} (${changelogItems.length} ${changelogItems.length == 1 ? 'release' : 'releases'})'
+                                    : 'Changelog: v${upd.currentVersion} → v$selected (${changelogItems.length} ${changelogItems.length == 1 ? 'release' : 'releases'})')
+                                : 'Changelog: v$selected',
+                            style: textTheme.labelLarge?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (upd.changelogUrl.isNotEmpty)
+                TextButton(
+                  onPressed: ctrl.openBackendChangelog,
+                  child: const Text('Open on web'),
+                ),
+            ],
+          ),
+          if (_showBackendChangelog) ...[
+            const SizedBox(height: 6),
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 320),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var i = 0; i < changelogItems.length; i++) ...[
+                      _buildReleaseChangelogCard(context, changelogItems[i], scheme),
+                      if (i + 1 < changelogItems.length)
+                        Divider(
+                          height: 20,
+                          color: scheme.outlineVariant.withValues(alpha: 0.4),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _buildReleaseChangelogCard(
+    BuildContext context,
+    HubReleaseInfo rel,
+    ColorScheme scheme,
+  ) {
+    final textTheme = Theme.of(context).textTheme;
+    final changesLabel = rel.changesSummaryLabel;
+
+    Widget bulletGroup(String heading, List<String> items) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              heading,
+              style: textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: scheme.onSurface,
+              ),
+            ),
+            const SizedBox(height: 3),
+            for (final item in items)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 3, left: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '• ',
+                      style: textTheme.bodySmall?.copyWith(color: scheme.primary),
+                    ),
+                    Expanded(
+                      child: SelectableText(
+                        item,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'v${rel.version}',
+              style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            if (rel.date.isNotEmpty)
+              Text(
+                rel.date,
+                style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            if (changesLabel.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  changesLabel,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSecondaryContainer,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (rel.description.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            rel.description,
+            style: textTheme.bodySmall?.copyWith(
+              color: scheme.onSurface,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+        if (rel.improvements.isNotEmpty)
+          bulletGroup('Improvements', rel.improvements),
+        if (rel.fixes.isNotEmpty)
+          bulletGroup('Fixes', rel.fixes),
+        if (rel.patches.isNotEmpty)
+          bulletGroup('Patches', rel.patches),
+      ],
+    );
+  }
+
+  List<String> _discoverSshHosts() {
+    final home = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        '';
+    if (home.isEmpty) return const [];
+    final cfg = File('$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config');
+    if (!cfg.existsSync()) return const [];
+    final hosts = <String>[];
+    try {
+      for (final raw in cfg.readAsLinesSync()) {
+        final line = raw.trim();
+        if (line.toLowerCase().startsWith('host ')) {
+          for (final part in line.substring(5).trim().split(RegExp(r'\s+'))) {
+            if (part.isNotEmpty && !part.contains('*') && !part.contains('?')) {
+              if (!hosts.contains(part)) hosts.add(part);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return hosts;
+  }
+
+  Future<void> _launchSshSession(BuildContext context, String host) async {
+    final trimmed = host.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      if (Platform.isWindows) {
+        await Process.start('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', 'ssh', trimmed]);
+      } else if (Platform.isMacOS) {
+        await Process.start('osascript', [
+          '-e',
+          'tell application "Terminal" to do script "ssh $trimmed"',
+        ]);
+      } else {
+        await Process.start('x-terminal-emulator', ['-e', 'ssh', trimmed]);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('SSH launch failed: $e')),
+        );
+      }
+    }
+  }
+
+  Widget _buildSshHostsGroup(
+    BuildContext context,
+    AgyController ctrl,
+    ColorScheme scheme,
+  ) {
+    final hosts = _discoverSshHosts();
+    return ExpressiveGroup(
+      children: [
+        ExpressiveGroupTile(
+          color: scheme.surfaceContainerLow,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  hosts.isEmpty
+                      ? 'No hosts in ~/.ssh/config'
+                      : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: () async {
+                  final hostCtrl = TextEditingController();
+                  final target = await showDialog<String>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text('Connect over SSH'),
+                      content: TextField(
+                        controller: hostCtrl,
+                        autofocus: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Host or user@hostname',
+                          hintText: 'dev@192.168.1.10',
+                        ),
+                        onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          child: const Text('Cancel'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(hostCtrl.text.trim()),
+                          child: const Text('Connect'),
+                        ),
+                      ],
+                    ),
+                  );
+                  hostCtrl.dispose();
+                  if (target != null && target.isNotEmpty && context.mounted) {
+                    await _launchSshSession(context, target);
+                  }
+                },
+                icon: const Icon(Icons.terminal_rounded, size: 15),
+                label: const Text('Connect host…'),
+              ),
+            ],
+          ),
+        ),
+        for (final host in hosts.take(8))
+          ExpressiveGroupTile(
+            color: scheme.surfaceContainerLow,
+            child: Row(
+              children: [
+                Icon(Icons.dns_outlined, size: 16, color: scheme.primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    host,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontFamily: 'Consolas',
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ),
+                FilledButton.tonal(
+                  onPressed: () => _launchSshSession(context, host),
+                  child: const Text('SSH'),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildCommandListTile(
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required List<String> items,
+    required String hintText,
+    required ValueChanged<List<String>> onChanged,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    Future<void> promptAdd() async {
+      final ctrl = TextEditingController();
+      final added = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Add to $title'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: InputDecoration(hintText: hintText),
+            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              child: const Text('Add'),
+            ),
+          ],
+        ),
+      );
+      ctrl.dispose();
+      if (added != null && added.isNotEmpty && !items.contains(added)) {
+        onChanged([...items, added]);
+      }
+    }
+
+    return ExpressiveGroupTile(
+      color: scheme.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      subtitle,
+                      style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton.icon(
+                onPressed: promptAdd,
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text('Add'),
+              ),
+            ],
+          ),
+          if (items.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final item in items)
+                  InputChip(
+                    label: Text(
+                      item,
+                      style: textTheme.labelSmall?.copyWith(fontFamily: 'Consolas'),
+                    ),
+                    onDeleted: () =>
+                        onChanged(items.where((x) => x != item).toList()),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _exportSupportLogs(BuildContext context, AgyController ctrl) async {
+    String redact(String input) {
+      return input
+          .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._\-]+'), 'Bearer [REDACTED]')
+          .replaceAll(RegExp(r'AIza[0-9A-Za-z\-_]{20,}'), '[REDACTED_API_KEY]')
+          .replaceAll(
+            RegExp(r'(csrf[_-]?token["=:\s]+)[^\s",}]+', caseSensitive: false),
+            r'$1[REDACTED]',
+          );
+    }
+
+    final buf = StringBuffer()
+      ..writeln('=== AgyClient Support Diagnostics (Redacted) ===')
+      ..writeln('Timestamp: ${DateTime.now().toUtc().toIso8601String()}')
+      ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
+      ..writeln('Server state: ${ctrl.serverStatus.state}')
+      ..writeln('Backend version: ${ctrl.backendUpdateStatus.currentVersion}')
+      ..writeln('Execution mode: ${ctrl.executionMode}')
+      ..writeln('Models loaded: ${ctrl.models.length}')
+      ..writeln('Conversations: ${ctrl.conversations.length}')
+      ..writeln('MCP servers: ${ctrl.mcpServers.length}')
+      ..writeln('')
+      ..writeln('=== Language Server Logs (${ctrl.logs.length} lines) ===');
+    for (final line in ctrl.logs) {
+      buf.writeln(redact(line));
+    }
+
+    try {
+      final bytes = Uint8List.fromList(utf8.encode(buf.toString()));
+      final saveUri = await FilePicker.saveFile(
+        dialogTitle: 'Save Redacted Support Diagnostics',
+        fileName: 'agy_client_diagnostics.txt',
+        bytes: bytes,
+      );
+      if (saveUri == null) return;
+      final outPath = fileUriToPath(saveUri.toString());
+      if (outPath.isNotEmpty) {
+        final f = File(outPath);
+        if (!await f.exists() || await f.length() == 0) {
+          await f.writeAsBytes(bytes);
+        }
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved diagnostics to ${outPath.isNotEmpty ? outPath : saveUri}'),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save diagnostics: $e')),
+        );
+      }
+    }
   }
 
   Widget _logsCard(BuildContext context, AgyController ctrl) {

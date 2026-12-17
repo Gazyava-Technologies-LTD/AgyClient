@@ -1,0 +1,929 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:kequi/kequi.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../core/agy_controller.dart';
+
+class SwarmWorkerInfo {
+  const SwarmWorkerInfo({
+    required this.name,
+    this.role = '',
+    this.model = '',
+    this.state = 'waiting',
+    this.conversationId = '',
+    this.task = '',
+  });
+
+  final String name;
+  final String role;
+  final String model;
+  final String state; // working | waiting | stopped | killed
+  final String conversationId;
+  final String task;
+}
+
+class SwarmThreadInfo {
+  const SwarmThreadInfo({
+    required this.id,
+    required this.title,
+    required this.goal,
+    required this.tasks,
+  });
+
+  final String id;
+  final String title;
+  final String goal;
+  final List<String> tasks;
+}
+
+class SwarmBoardMessage {
+  const SwarmBoardMessage({
+    required this.author,
+    required this.body,
+    this.timestamp = '',
+    this.mentions = const [],
+    this.screenshots = const [],
+  });
+
+  final String author;
+  final String body;
+  final String timestamp;
+  final List<String> mentions;
+  final List<SwarmScreenshotEntry> screenshots;
+}
+
+class SwarmScreenshotEntry {
+  const SwarmScreenshotEntry({
+    required this.path,
+    required this.caption,
+    required this.author,
+    this.timestamp = '',
+  });
+
+  final String path;
+  final String caption;
+  final String author;
+  final String timestamp;
+}
+
+class SwarmSnapshot {
+  const SwarmSnapshot({
+    this.title = '',
+    this.goalTitle = '',
+    this.goalLine = '',
+    this.workers = const [],
+    this.threads = const [],
+    this.messages = const [],
+    this.screenshots = const [],
+  });
+
+  final String title;
+  final String goalTitle;
+  final String goalLine;
+  final List<SwarmWorkerInfo> workers;
+  final List<SwarmThreadInfo> threads;
+  final List<SwarmBoardMessage> messages;
+  final List<SwarmScreenshotEntry> screenshots;
+
+  bool get isEmpty =>
+      title.isEmpty &&
+      goalTitle.isEmpty &&
+      workers.isEmpty &&
+      threads.isEmpty &&
+      messages.isEmpty &&
+      screenshots.isEmpty;
+
+  static final RegExp _screenshotLineRe = RegExp(
+    r'^\s*Screenshot:\s*([^|\r\n]+?)(?:\s*\|\s*(.+))?$',
+    multiLine: true,
+    caseSensitive: false,
+  );
+  static final RegExp _mentionRe = RegExp(r'@([a-z0-9_-]+)');
+
+  /// Parses raw `swarm.json`, `plan.json`, and `board.jsonl` contents into a
+  /// structured [SwarmSnapshot].
+  static SwarmSnapshot parse({
+    Map<String, dynamic>? swarmJson,
+    Map<String, dynamic>? planJson,
+    String? boardJsonl,
+  }) {
+    final title = swarmJson?['title']?.toString().trim() ?? '';
+    final goal = planJson?['goal'] as Map<String, dynamic>?;
+    final goalTitle = goal?['title']?.toString().trim() ?? '';
+    final goalLine = goal?['line']?.toString().trim() ?? '';
+
+    final taskMap = <String, String>{};
+    final rawTasks = planJson?['tasks'];
+    if (rawTasks is Map) {
+      rawTasks.forEach((k, v) {
+        final key = k.toString().trim();
+        final val = v?.toString().trim() ?? '';
+        if (key.isNotEmpty) taskMap[key] = val;
+      });
+    }
+
+    final threads = <SwarmThreadInfo>[];
+    final rawThreads = planJson?['threads'];
+    if (rawThreads is List) {
+      for (final item in rawThreads) {
+        if (item is! Map) continue;
+        final tTasks = (item['tasks'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString().trim())
+            .where((s) => s.isNotEmpty)
+            .toList();
+        threads.add(SwarmThreadInfo(
+          id: item['id']?.toString() ?? '',
+          title: item['title']?.toString() ?? 'Thread',
+          goal: item['goal']?.toString() ?? '',
+          tasks: tTasks,
+        ));
+      }
+    }
+
+    final workersByName = <String, SwarmWorkerInfo>{};
+    final rawMembers = swarmJson?['members'] ??
+        swarmJson?['workers'] ??
+        swarmJson?['roster'];
+    if (rawMembers is List) {
+      for (final m in rawMembers) {
+        if (m is! Map) continue;
+        final name = (m['name'] ?? m['memberName'] ?? '').toString().trim();
+        if (name.isEmpty) continue;
+        final state = (m['state'] ?? m['phase'] ?? m['status'] ?? 'waiting')
+            .toString()
+            .toLowerCase()
+            .replaceAll('swarm_member_phase_', '');
+        workersByName[name] = SwarmWorkerInfo(
+          name: name,
+          role: m['role']?.toString() ?? '',
+          model: m['model']?.toString() ?? '',
+          state: state,
+          conversationId:
+              (m['conversationId'] ?? m['conversation_id'] ?? '').toString(),
+          task: taskMap[name] ?? '',
+        );
+      }
+    } else if (rawMembers is Map) {
+      rawMembers.forEach((k, v) {
+        final name = k.toString().trim();
+        if (name.isEmpty || v is! Map) return;
+        final state = (v['state'] ?? v['phase'] ?? v['status'] ?? 'waiting')
+            .toString()
+            .toLowerCase();
+        workersByName[name] = SwarmWorkerInfo(
+          name: name,
+          role: v['role']?.toString() ?? '',
+          model: v['model']?.toString() ?? '',
+          state: state,
+          conversationId:
+              (v['conversationId'] ?? v['conversation_id'] ?? '').toString(),
+          task: taskMap[name] ?? '',
+        );
+      });
+    }
+
+    // Ensure workers named in plan.json tasks also appear even if swarm.json is absent.
+    for (final entry in taskMap.entries) {
+      workersByName.putIfAbsent(
+        entry.key,
+        () => SwarmWorkerInfo(name: entry.key, task: entry.value),
+      );
+    }
+
+    final messages = <SwarmBoardMessage>[];
+    final screenshots = <SwarmScreenshotEntry>[];
+    if (boardJsonl != null && boardJsonl.trim().isNotEmpty) {
+      for (final rawLine in boardJsonl.split('\n')) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+        try {
+          final decoded = jsonDecode(line);
+          if (decoded is! Map) continue;
+          final author = (decoded['from'] ??
+                  decoded['author'] ??
+                  decoded['sender'] ??
+                  decoded['member'] ??
+                  'coordinator')
+              .toString()
+              .trim();
+          final body = (decoded['body'] ??
+                  decoded['text'] ??
+                  decoded['message'] ??
+                  decoded['content'] ??
+                  '')
+              .toString()
+              .trim();
+          final ts = (decoded['timestamp'] ??
+                  decoded['time'] ??
+                  decoded['createdAt'] ??
+                  decoded['ts'] ??
+                  '')
+              .toString()
+              .trim();
+          if (body.isEmpty) continue;
+
+          final mentions = _mentionRe
+              .allMatches(body)
+              .map((m) => m.group(1) ?? '')
+              .where((s) => s.isNotEmpty)
+              .toSet()
+              .toList();
+
+          final msgShots = <SwarmScreenshotEntry>[];
+          for (final match in _screenshotLineRe.allMatches(body)) {
+            final shotPath = (match.group(1) ?? '').trim();
+            final caption = (match.group(2) ?? '').trim();
+            if (shotPath.isNotEmpty) {
+              final entry = SwarmScreenshotEntry(
+                path: shotPath,
+                caption: caption.isEmpty ? p.basename(shotPath) : caption,
+                author: author,
+                timestamp: ts,
+              );
+              msgShots.add(entry);
+              screenshots.add(entry);
+            }
+          }
+
+          messages.add(SwarmBoardMessage(
+            author: author,
+            body: body,
+            timestamp: ts,
+            mentions: mentions,
+            screenshots: msgShots,
+          ));
+        } catch (_) {}
+      }
+    }
+
+    return SwarmSnapshot(
+      title: title,
+      goalTitle: goalTitle,
+      goalLine: goalLine,
+      workers: workersByName.values.toList(),
+      threads: threads,
+      messages: messages,
+      screenshots: screenshots,
+    );
+  }
+}
+
+/// Native Swarm UI pane displaying Overview (goal + threads + worker roster),
+/// Message Board (`board.jsonl`), and Screenshot Timeline.
+class SwarmPanel extends StatefulWidget {
+  const SwarmPanel({
+    super.key,
+    required this.controller,
+  });
+
+  final AgyController controller;
+
+  @override
+  State<SwarmPanel> createState() => _SwarmPanelState();
+}
+
+class _SwarmPanelState extends State<SwarmPanel> {
+  int _subTab = 0; // 0 = Overview, 1 = Board, 2 = Timeline
+  String? _loadedForId;
+  bool _loading = false;
+  SwarmSnapshot _snapshot = const SwarmSnapshot();
+  String _filterWorker = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSwarmData();
+  }
+
+  @override
+  void didUpdateWidget(covariant SwarmPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller.activeCascadeId != _loadedForId) {
+      _loadSwarmData();
+    }
+  }
+
+  Directory? _resolveSwarmDir(String cascadeId) {
+    final home = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        '';
+    if (home.isEmpty) return null;
+    final brainDir = p.join(home, '.gemini', 'antigravity', 'brain', cascadeId);
+    final candidates = [
+      Directory(p.join(brainDir, '.system_generated', 'swarm')),
+      Directory(p.join(brainDir, 'swarm')),
+    ];
+    for (final dir in candidates) {
+      if (dir.existsSync()) return dir;
+    }
+    return null;
+  }
+
+  Future<void> _loadSwarmData() async {
+    final cid = widget.controller.activeCascadeId;
+    _loadedForId = cid;
+    if (cid == null || cid.isEmpty) {
+      if (mounted) setState(() => _snapshot = const SwarmSnapshot());
+      return;
+    }
+    setState(() => _loading = true);
+    try {
+      final dir = _resolveSwarmDir(cid);
+      Map<String, dynamic>? swarmJson;
+      Map<String, dynamic>? planJson;
+      String? boardJsonl;
+
+      if (dir != null) {
+        final swarmFile = File(p.join(dir.path, 'swarm.json'));
+        if (await swarmFile.exists()) {
+          try {
+            final dec = jsonDecode(await swarmFile.readAsString());
+            if (dec is Map<String, dynamic>) swarmJson = dec;
+          } catch (_) {}
+        }
+        final planFile = File(p.join(dir.path, 'plan.json'));
+        if (await planFile.exists()) {
+          try {
+            final dec = jsonDecode(await planFile.readAsString());
+            if (dec is Map<String, dynamic>) planJson = dec;
+          } catch (_) {}
+        }
+        final boardFile = File(p.join(dir.path, 'board.jsonl'));
+        if (await boardFile.exists()) {
+          try {
+            boardJsonl = await boardFile.readAsString();
+          } catch (_) {}
+        }
+      }
+
+      final parsed = SwarmSnapshot.parse(
+        swarmJson: swarmJson,
+        planJson: planJson,
+        boardJsonl: boardJsonl,
+      );
+      if (mounted && _loadedForId == cid) {
+        setState(() {
+          _snapshot = parsed;
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Color _stateColor(String state, ColorScheme scheme) {
+    return switch (state.toLowerCase()) {
+      'working' || 'running' || 'active' => const Color(0xFF4CAF50),
+      'waiting' || 'idle' => const Color(0xFFE6A23C),
+      'killed' || 'failed' || 'error' => scheme.error,
+      _ => scheme.onSurfaceVariant,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final snap = _snapshot;
+
+    if (_loading && snap.isEmpty) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+
+    if (snap.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.hub_outlined,
+                size: 36,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'No active swarm in this conversation',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Use /swarm in chat to coordinate multiple worker agents on a shared message board.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                onPressed: _loadSwarmData,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Refresh'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+          child: Row(
+            children: [
+              Icon(Icons.hub_outlined, size: 16, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  snap.title.isNotEmpty
+                      ? snap.title
+                      : (snap.goalTitle.isNotEmpty ? snap.goalTitle : 'Swarm'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh swarm state',
+                onPressed: _loadSwarmData,
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                visualDensity: VisualDensity.compact,
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Row(
+            children: [
+              _pillTab(context, 0, 'Overview'),
+              const SizedBox(width: 6),
+              _pillTab(context, 1, 'Board (${snap.messages.length})'),
+              const SizedBox(width: 6),
+              _pillTab(context, 2, 'Timeline (${snap.screenshots.length})'),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: switch (_subTab) {
+            0 => _buildOverview(context, snap),
+            1 => _buildBoard(context, snap),
+            _ => _buildTimeline(context, snap),
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _pillTab(BuildContext context, int idx, String label) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = _subTab == idx;
+    return Material(
+      color: active ? scheme.secondaryContainer : scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(999),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => setState(() => _subTab = idx),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: active
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOverview(BuildContext context, SwarmSnapshot snap) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        if (snap.goalTitle.isNotEmpty || snap.goalLine.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.all(12),
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLow,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'GOAL',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                        letterSpacing: 0.8,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                if (snap.goalTitle.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    snap.goalTitle,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ],
+                if (snap.goalLine.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    snap.goalLine,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        if (snap.workers.isNotEmpty) ...[
+          Text(
+            'WORKERS (${snap.workers.length})',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  letterSpacing: 0.7,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: 8),
+          for (final w in snap.workers)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Material(
+                color: scheme.surfaceContainerLow,
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+                child: InkWell(
+                  borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+                  onTap: w.conversationId.isNotEmpty
+                      ? () => widget.controller
+                          .openSplitConversation(w.conversationId)
+                      : () => setState(() {
+                            _filterWorker = w.name;
+                            _subTab = 1;
+                          }),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _stateColor(w.state, scheme),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    w.name,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelMedium
+                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                  if (w.model.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        w.model,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (w.task.isNotEmpty)
+                                Text(
+                                  w.task,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          w.state,
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelSmall
+                              ?.copyWith(
+                                color: _stateColor(w.state, scheme),
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+        ],
+        if (snap.threads.isNotEmpty) ...[
+          Text(
+            'THREADS (${snap.threads.length})',
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  letterSpacing: 0.7,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: 8),
+          for (final t in snap.threads)
+            Container(
+              padding: const EdgeInsets.all(10),
+              margin: const EdgeInsets.only(bottom: 8),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    t.title,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  if (t.goal.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      t.goal,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                  if (t.tasks.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final worker in t.tasks)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '@$worker',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(color: scheme.primary),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildBoard(BuildContext context, SwarmSnapshot snap) {
+    final scheme = Theme.of(context).colorScheme;
+    final filtered = _filterWorker.isEmpty
+        ? snap.messages
+        : snap.messages
+            .where((m) =>
+                m.author == _filterWorker ||
+                m.mentions.contains(_filterWorker))
+            .toList();
+
+    return Column(
+      children: [
+        if (_filterWorker.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Row(
+              children: [
+                Text(
+                  'Filtered by @$_filterWorker',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.primary,
+                      ),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: () => setState(() => _filterWorker = ''),
+                  child: const Text('Clear'),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: filtered.isEmpty
+              ? Center(
+                  child: Text(
+                    'No board messages yet.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: filtered.length,
+                  itemBuilder: (context, idx) {
+                    final m = filtered[idx];
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius:
+                            ExpressiveShape.radius(ExpressiveShape.small),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                '@${m.author}',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelMedium
+                                    ?.copyWith(
+                                      color: scheme.primary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                              const Spacer(),
+                              if (m.timestamp.isNotEmpty)
+                                Text(
+                                  m.timestamp,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelSmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          SelectableText(
+                            m.body,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTimeline(BuildContext context, SwarmSnapshot snap) {
+    final scheme = Theme.of(context).colorScheme;
+    if (snap.screenshots.isEmpty) {
+      return Center(
+        child: Text(
+          'No flagged screenshots in board messages.',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: snap.screenshots.length,
+      itemBuilder: (context, idx) {
+        final s = snap.screenshots[idx];
+        final file = File(s.path);
+        final exists = file.existsSync();
+        return Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLow,
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (exists)
+                GestureDetector(
+                  onTap: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => Dialog(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: InteractiveViewer(
+                              child: Image.file(file, fit: BoxFit.contain),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Text(
+                              '${s.caption} (@${s.author})',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 180),
+                    child: Image.file(file, fit: BoxFit.cover),
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    'Missing file: ${s.path}',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.error,
+                        ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.all(10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        s.caption,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '@${s.author}',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.primary,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

@@ -33,6 +33,8 @@ pub struct AccountProfile {
 pub struct ClientSettings {
     #[serde(default)]
     pub language_server_path: Option<String>,
+    #[serde(default)]
+    pub managed_backends_dir: Option<String>,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
     #[serde(default = "default_seed_color")]
@@ -73,10 +75,14 @@ pub struct ClientSettings {
     pub notify_sound: bool,
     #[serde(default = "default_execution_mode")]
     pub execution_mode: String,
-    #[serde(default)]
-    pub patch_wal_passive: bool,
     #[serde(default = "default_true")]
     pub kill_on_exit_job: bool,
+    #[serde(default)]
+    pub alpha_channel_override: bool,
+    #[serde(default = "default_conversation_width")]
+    pub conversation_width: String,
+    #[serde(default = "default_true")]
+    pub show_context_window: bool,
 }
 
 fn default_account_id() -> String {
@@ -115,10 +121,15 @@ fn default_font_scale() -> f64 {
     13.0
 }
 
+fn default_conversation_width() -> String {
+    "standard".to_string()
+}
+
 impl Default for ClientSettings {
     fn default() -> Self {
         Self {
             language_server_path: None,
+            managed_backends_dir: None,
             theme_mode: default_theme_mode(),
             seed_color_argb: default_seed_color(),
             use_dynamic_color: true,
@@ -139,8 +150,10 @@ impl Default for ClientSettings {
             notify_permission_prompt: true,
             notify_sound: false,
             execution_mode: default_execution_mode(),
-            patch_wal_passive: false,
             kill_on_exit_job: true,
+            alpha_channel_override: false,
+            conversation_width: default_conversation_width(),
+            show_context_window: true,
         }
     }
 }
@@ -204,9 +217,108 @@ pub fn save_settings(override_dir: Option<&Path>, settings: &ClientSettings) -> 
     std::fs::write(&path, body)
 }
 
-/// Resolves the official `language_server` binary path using explicit override,
-/// environment variables, or standard platform installation locations.
+/// Returns the directory where AgyClient stores standalone extracted
+/// `language_server` binaries (`<root>/<version>/language_server(.exe)`).
+pub fn managed_backends_root_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.trim().is_empty() {
+                return PathBuf::from(local).join("AgyClient").join("backends");
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(base) = BaseDirs::new() {
+            return base
+                .home_dir()
+                .join("Library")
+                .join("Application Support")
+                .join("AgyClient")
+                .join("backends");
+        }
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("AgyClient").join("backends");
+            }
+        }
+        if let Some(base) = BaseDirs::new() {
+            return base
+                .home_dir()
+                .join(".local")
+                .join("share")
+                .join("AgyClient")
+                .join("backends");
+        }
+    }
+    client_data_dir().join("backends")
+}
+
+fn parse_semver_key(raw: &str) -> Vec<u64> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed
+        .split(['-', '+'])
+        .next()
+        .unwrap_or(trimmed);
+    core.split('.')
+        .map(|p| p.trim().parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+/// Scans `<root>/<version>/language_server(.exe)` and returns the highest SemVer binary.
+pub fn discover_managed_language_server(root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    #[cfg(target_os = "windows")]
+    let bin_name = "language_server.exe";
+    #[cfg(not(target_os = "windows"))]
+    let bin_name = "language_server";
+
+    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let candidate = dir.join(bin_name);
+        if !candidate.is_file() {
+            continue;
+        }
+        let ver_str = std::fs::read_to_string(dir.join("version.txt"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| entry.file_name().to_string_lossy().to_string());
+        let key = parse_semver_key(&ver_str);
+        match &best {
+            Some((best_key, _)) if *best_key >= key => {}
+            _ => best = Some((key, candidate)),
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+pub fn resolve_managed_backends_root(custom_dir: Option<&str>) -> PathBuf {
+    if let Some(dir) = custom_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    managed_backends_root_dir()
+}
+
+/// Resolves the `language_server` binary path using explicit override,
+/// environment variables, AgyClient's own managed backends directory, or
+/// standard platform installation locations.
 pub fn discover_language_server_binary(explicit: Option<&str>) -> Option<PathBuf> {
+    discover_language_server_binary_in(explicit, None)
+}
+
+pub fn discover_language_server_binary_in(
+    explicit: Option<&str>,
+    managed_dir: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(p) = explicit.filter(|s| !s.trim().is_empty()) {
         let pb = PathBuf::from(p.trim());
         if pb.is_file() {
@@ -221,6 +333,11 @@ pub fn discover_language_server_binary(explicit: Option<&str>) -> Option<PathBuf
                 return Some(pb);
             }
         }
+    }
+
+    let root = resolve_managed_backends_root(managed_dir);
+    if let Some(managed) = discover_managed_language_server(&root) {
+        return Some(managed);
     }
 
     platform_default_candidates()
@@ -379,5 +496,23 @@ mod tests {
         assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(loaded.seed_color_argb, 0xFF6750A4);
         assert_eq!(loaded.recent_workspaces, vec!["file:///d:/code"]);
+    }
+
+    #[test]
+    fn discovers_highest_managed_backend_version() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "windows")]
+        let bin = "language_server.exe";
+        #[cfg(not(target_os = "windows"))]
+        let bin = "language_server";
+
+        for ver in ["2.9.0", "2.41.1", "2.39.0"] {
+            let sub = dir.path().join(ver);
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(bin), b"stub").unwrap();
+            std::fs::write(sub.join("version.txt"), ver).unwrap();
+        }
+        let picked = discover_managed_language_server(dir.path()).unwrap();
+        assert!(picked.parent().unwrap().ends_with("2.41.1"));
     }
 }

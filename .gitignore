@@ -49,3 +49,13 @@ app.*.map.json
 
 # Rust build artifacts
 /rust/target/
+
+# Local language_server binaries & reverse-engineering databases
+/backend/
+/language_server*
+*.i64
+*.id0
+*.id1
+*.id2
+*.nam
+*.til

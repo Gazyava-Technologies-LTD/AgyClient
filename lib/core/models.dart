@@ -1,4 +1,31 @@
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:typed_data';
+
+final LinkedHashMap<String, Uint8List> _base64DecodeCache =
+    LinkedHashMap<String, Uint8List>();
+const int _kBase64CacheMax = 64;
+
+/// Decodes a base64 image payload with a bounded LRU cache so Flutter builds
+/// never re-decode large PNG/JPEG attachments on every frame or keystroke.
+Uint8List? decodeBase64Cached(String b64) {
+  if (b64.isEmpty) return null;
+  final hit = _base64DecodeCache.remove(b64);
+  if (hit != null) {
+    _base64DecodeCache[b64] = hit;
+    return hit;
+  }
+  try {
+    final decoded = base64Decode(b64);
+    if (_base64DecodeCache.length >= _kBase64CacheMax) {
+      _base64DecodeCache.remove(_base64DecodeCache.keys.first);
+    }
+    _base64DecodeCache[b64] = decoded;
+    return decoded;
+  } catch (_) {
+    return null;
+  }
+}
 
 class ServerStatus {
   const ServerStatus({
@@ -114,6 +141,7 @@ class AccountProfile {
 class ClientSettings {
   const ClientSettings({
     this.languageServerPath,
+    this.managedBackendsDir,
     this.themeMode = 'system',
     this.seedColorArgb = 0xFF1A73E8,
     this.useDynamicColor = true,
@@ -134,11 +162,14 @@ class ClientSettings {
     this.notifyPermissionPrompt = true,
     this.notifySound = false,
     this.executionMode = 'local',
-    this.patchWalPassive = false,
     this.killOnExitJob = true,
+    this.alphaChannelOverride = false,
+    this.conversationWidth = 'standard',
+    this.showContextWindow = true,
   });
 
   final String? languageServerPath;
+  final String? managedBackendsDir;
   final String themeMode; // system | light | dark
   final int seedColorArgb;
   final bool useDynamicColor;
@@ -159,12 +190,23 @@ class ClientSettings {
   final bool notifyPermissionPrompt;
   final bool notifySound;
   final String executionMode; // local | cloud
-  final bool patchWalPassive;
   final bool killOnExitJob;
+  final bool alphaChannelOverride;
+  final String conversationWidth; // compact | standard | wide | full
+  final bool showContextWindow;
+
+  double get conversationMaxWidth => switch (conversationWidth) {
+        'compact' => 700.0,
+        'wide' => 1040.0,
+        'full' => double.infinity,
+        _ => 820.0,
+      };
 
   ClientSettings copyWith({
     String? languageServerPath,
     bool clearLanguageServerPath = false,
+    String? managedBackendsDir,
+    bool clearManagedBackendsDir = false,
     String? themeMode,
     int? seedColorArgb,
     bool? useDynamicColor,
@@ -186,13 +228,18 @@ class ClientSettings {
     bool? notifyPermissionPrompt,
     bool? notifySound,
     String? executionMode,
-    bool? patchWalPassive,
     bool? killOnExitJob,
+    bool? alphaChannelOverride,
+    String? conversationWidth,
+    bool? showContextWindow,
   }) {
     return ClientSettings(
       languageServerPath: clearLanguageServerPath
           ? null
           : (languageServerPath ?? this.languageServerPath),
+      managedBackendsDir: clearManagedBackendsDir
+          ? null
+          : (managedBackendsDir ?? this.managedBackendsDir),
       themeMode: themeMode ?? this.themeMode,
       seedColorArgb: seedColorArgb ?? this.seedColorArgb,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
@@ -217,13 +264,17 @@ class ClientSettings {
           notifyPermissionPrompt ?? this.notifyPermissionPrompt,
       notifySound: notifySound ?? this.notifySound,
       executionMode: executionMode ?? this.executionMode,
-      patchWalPassive: patchWalPassive ?? this.patchWalPassive,
       killOnExitJob: killOnExitJob ?? this.killOnExitJob,
+      alphaChannelOverride:
+          alphaChannelOverride ?? this.alphaChannelOverride,
+      conversationWidth: conversationWidth ?? this.conversationWidth,
+      showContextWindow: showContextWindow ?? this.showContextWindow,
     );
   }
 
   factory ClientSettings.fromJson(Map<String, dynamic> json) => ClientSettings(
         languageServerPath: json['languageServerPath'] as String?,
+        managedBackendsDir: json['managedBackendsDir'] as String?,
         themeMode: json['themeMode'] as String? ?? 'system',
         seedColorArgb: (json['seedColorArgb'] as num?)?.toInt() ?? 0xFF1A73E8,
         useDynamicColor: json['useDynamicColor'] as bool? ?? true,
@@ -250,12 +301,15 @@ class ClientSettings {
         notifyPermissionPrompt: json['notifyPermissionPrompt'] as bool? ?? true,
         notifySound: json['notifySound'] as bool? ?? false,
         executionMode: json['executionMode'] as String? ?? 'local',
-        patchWalPassive: json['patchWalPassive'] as bool? ?? false,
         killOnExitJob: json['killOnExitJob'] as bool? ?? true,
+        alphaChannelOverride: json['alphaChannelOverride'] as bool? ?? false,
+        conversationWidth: json['conversationWidth'] as String? ?? 'standard',
+        showContextWindow: json['showContextWindow'] as bool? ?? true,
       );
 
   Map<String, dynamic> toJson() => {
         'languageServerPath': languageServerPath,
+        'managedBackendsDir': managedBackendsDir,
         'themeMode': themeMode,
         'seedColorArgb': seedColorArgb,
         'useDynamicColor': useDynamicColor,
@@ -276,75 +330,162 @@ class ClientSettings {
         'notifyPermissionPrompt': notifyPermissionPrompt,
         'notifySound': notifySound,
         'executionMode': executionMode,
-        'patchWalPassive': patchWalPassive,
         'killOnExitJob': killOnExitJob,
+        'alphaChannelOverride': alphaChannelOverride,
+        'conversationWidth': conversationWidth,
+        'showContextWindow': showContextWindow,
       };
+}
+
+class HubReleaseInfo {
+  const HubReleaseInfo({
+    required this.version,
+    this.date = '',
+    this.description = '',
+    this.executionId = '',
+    this.changelogUrl = '',
+    this.improvementsCount = 0,
+    this.fixesCount = 0,
+    this.patchesCount = 0,
+    this.summary = '',
+    this.improvements = const [],
+    this.fixes = const [],
+    this.patches = const [],
+  });
+
+  final String version;
+  final String date;
+  final String description;
+  final String executionId;
+  final String changelogUrl;
+  final int improvementsCount;
+  final int fixesCount;
+  final int patchesCount;
+  final String summary;
+  final List<String> improvements;
+  final List<String> fixes;
+  final List<String> patches;
+
+  bool get canDirectInstall => executionId.isNotEmpty;
+  bool get hasDetailedNotes =>
+      summary.isNotEmpty ||
+      improvements.isNotEmpty ||
+      fixes.isNotEmpty ||
+      patches.isNotEmpty;
+
+  String get changesSummaryLabel {
+    final parts = <String>[];
+    final imp = improvements.isNotEmpty ? improvements.length : improvementsCount;
+    final fix = fixes.isNotEmpty ? fixes.length : fixesCount;
+    final pat = patches.isNotEmpty ? patches.length : patchesCount;
+    if (imp > 0) parts.add('$imp improvement${imp == 1 ? '' : 's'}');
+    if (fix > 0) parts.add('$fix fix${fix == 1 ? '' : 'es'}');
+    if (pat > 0) parts.add('$pat patch${pat == 1 ? '' : 'es'}');
+    return parts.join(' · ');
+  }
+}
+
+class InstalledBackendVersion {
+  const InstalledBackendVersion({
+    required this.version,
+    required this.binaryPath,
+    required this.source, // managed | system | custom
+  });
+
+  final String version;
+  final String binaryPath;
+  final String source;
 }
 
 class BackendUpdateStatus {
   const BackendUpdateStatus({
     this.currentVersion = '',
     this.latestVersion = '',
+    this.releaseDate = '',
+    this.changelogUrl = '',
+    this.downloadUrl = '',
     this.updateAvailable = false,
     this.checked = false,
+    this.hasError = false,
     this.message = '',
+    this.releases = const [],
+    this.installedBackends = const [],
   });
 
   final String currentVersion;
   final String latestVersion;
+  final String releaseDate;
+  final String changelogUrl;
+  final String downloadUrl;
   final bool updateAvailable;
   final bool checked;
+  final bool hasError;
   final String message;
+  final List<HubReleaseInfo> releases;
+  final List<InstalledBackendVersion> installedBackends;
+
+  bool get isUpToDate =>
+      checked && !hasError && !updateAvailable && currentVersion.isNotEmpty;
+
+  HubReleaseInfo? releaseByVersion(String version) {
+    final v = version.trim();
+    if (v.isEmpty) return null;
+    for (final r in releases) {
+      if (r.version == v) return r;
+    }
+    return null;
+  }
+
+  InstalledBackendVersion? installedByVersion(String version) {
+    final v = version.trim();
+    if (v.isEmpty) return null;
+    for (final b in installedBackends) {
+      if (b.version == v) return b;
+    }
+    return null;
+  }
+
+  BackendUpdateStatus copyWith({
+    String? currentVersion,
+    String? latestVersion,
+    String? releaseDate,
+    String? changelogUrl,
+    String? downloadUrl,
+    bool? updateAvailable,
+    bool? checked,
+    bool? hasError,
+    String? message,
+    List<HubReleaseInfo>? releases,
+    List<InstalledBackendVersion>? installedBackends,
+  }) =>
+      BackendUpdateStatus(
+        currentVersion: currentVersion ?? this.currentVersion,
+        latestVersion: latestVersion ?? this.latestVersion,
+        releaseDate: releaseDate ?? this.releaseDate,
+        changelogUrl: changelogUrl ?? this.changelogUrl,
+        downloadUrl: downloadUrl ?? this.downloadUrl,
+        updateAvailable: updateAvailable ?? this.updateAvailable,
+        checked: checked ?? this.checked,
+        hasError: hasError ?? this.hasError,
+        message: message ?? this.message,
+        releases: releases ?? this.releases,
+        installedBackends: installedBackends ?? this.installedBackends,
+      );
 
   factory BackendUpdateStatus.fromJson(Map<String, dynamic> json) {
     final st = (json['status'] as Map<String, dynamic>?) ?? json;
+    final current = st['currentVersion']?.toString().trim() ?? '';
+    final latest = st['latestVersion']?.toString().trim() ?? '';
+    final available = st['updateAvailable'] == true;
+    final hasData = current.isNotEmpty || latest.isNotEmpty || available;
     return BackendUpdateStatus(
-      currentVersion: st['currentVersion']?.toString() ?? '',
-      latestVersion: st['latestVersion']?.toString() ?? '',
-      updateAvailable: st['updateAvailable'] == true,
-      checked: true,
-    );
-  }
-}
-
-class PatchStatusReport {
-  const PatchStatusReport({
-    this.originalBinaryPath,
-    this.activeBinaryPath,
-    this.patchedBinaryPath,
-    this.walPassiveSupported = false,
-    this.walPassiveEnabled = false,
-    this.usingPatchedBinary = false,
-    this.pid,
-    this.workingSetBytes = 0,
-    this.readTransferBytes = 0,
-    this.writeTransferBytes = 0,
-  });
-
-  final String? originalBinaryPath;
-  final String? activeBinaryPath;
-  final String? patchedBinaryPath;
-  final bool walPassiveSupported;
-  final bool walPassiveEnabled;
-  final bool usingPatchedBinary;
-  final int? pid;
-  final int workingSetBytes;
-  final int readTransferBytes;
-  final int writeTransferBytes;
-
-  factory PatchStatusReport.fromJson(Map<String, dynamic> json) {
-    final ps = json['processStats'] as Map<String, dynamic>? ?? const {};
-    return PatchStatusReport(
-      originalBinaryPath: json['originalBinaryPath'] as String?,
-      activeBinaryPath: json['activeBinaryPath'] as String?,
-      patchedBinaryPath: json['patchedBinaryPath'] as String?,
-      walPassiveSupported: json['walPassiveSupported'] == true,
-      walPassiveEnabled: json['walPassiveEnabled'] == true,
-      usingPatchedBinary: json['usingPatchedBinary'] == true,
-      pid: (ps['pid'] as num?)?.toInt(),
-      workingSetBytes: (ps['workingSetBytes'] as num?)?.toInt() ?? 0,
-      readTransferBytes: (ps['readTransferBytes'] as num?)?.toInt() ?? 0,
-      writeTransferBytes: (ps['writeTransferBytes'] as num?)?.toInt() ?? 0,
+      currentVersion: current,
+      latestVersion: latest,
+      releaseDate: st['releaseDate']?.toString().trim() ?? '',
+      changelogUrl: st['changelogUrl']?.toString().trim() ?? '',
+      downloadUrl: st['downloadUrl']?.toString().trim() ?? '',
+      updateAvailable: available,
+      checked: hasData,
     );
   }
 }
@@ -358,8 +499,11 @@ class GeminiUserSettings {
     this.enableSoundsForSpecialEvents = false,
     this.enableTerminalSandbox = false,
     this.nonWorkspaceFileAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
+    this.internetAccessPolicy = 'AGENT_SETTING_POLICY_ASK',
     this.autoExecutionPolicy = 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
     this.useAiCredits = false,
+    this.commandAllowlist = const [],
+    this.commandDenylist = const [],
   });
 
   final bool remoteControlEnabled;
@@ -367,8 +511,11 @@ class GeminiUserSettings {
   final bool enableSoundsForSpecialEvents;
   final bool enableTerminalSandbox;
   final String nonWorkspaceFileAccessPolicy;
+  final String internetAccessPolicy;
   final String autoExecutionPolicy;
   final bool useAiCredits;
+  final List<String> commandAllowlist;
+  final List<String> commandDenylist;
 
   GeminiUserSettings copyWith({
     bool? remoteControlEnabled,
@@ -376,8 +523,11 @@ class GeminiUserSettings {
     bool? enableSoundsForSpecialEvents,
     bool? enableTerminalSandbox,
     String? nonWorkspaceFileAccessPolicy,
+    String? internetAccessPolicy,
     String? autoExecutionPolicy,
     bool? useAiCredits,
+    List<String>? commandAllowlist,
+    List<String>? commandDenylist,
   }) =>
       GeminiUserSettings(
         remoteControlEnabled: remoteControlEnabled ?? this.remoteControlEnabled,
@@ -389,8 +539,11 @@ class GeminiUserSettings {
             enableTerminalSandbox ?? this.enableTerminalSandbox,
         nonWorkspaceFileAccessPolicy:
             nonWorkspaceFileAccessPolicy ?? this.nonWorkspaceFileAccessPolicy,
+        internetAccessPolicy: internetAccessPolicy ?? this.internetAccessPolicy,
         autoExecutionPolicy: autoExecutionPolicy ?? this.autoExecutionPolicy,
         useAiCredits: useAiCredits ?? this.useAiCredits,
+        commandAllowlist: commandAllowlist ?? this.commandAllowlist,
+        commandDenylist: commandDenylist ?? this.commandDenylist,
       );
 
   factory GeminiUserSettings.fromJson(Map<String, dynamic> json) =>
@@ -403,9 +556,19 @@ class GeminiUserSettings {
         nonWorkspaceFileAccessPolicy:
             json['nonWorkspaceFileAccessPolicy'] as String? ??
                 'AGENT_SETTING_POLICY_ASK',
+        internetAccessPolicy: json['internetAccessPolicy'] as String? ??
+            'AGENT_SETTING_POLICY_ASK',
         autoExecutionPolicy: json['autoExecutionPolicy'] as String? ??
             'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
         useAiCredits: json['useAiCredits'] as bool? ?? false,
+        commandAllowlist: (json['commandAllowlist'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList(),
+        commandDenylist: (json['commandDenylist'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.trim().isNotEmpty)
+            .toList(),
       );
 
   Map<String, dynamic> toJsonPatch() => {
@@ -415,8 +578,11 @@ class GeminiUserSettings {
         'enableSoundsForSpecialEvents': enableSoundsForSpecialEvents,
         'enableTerminalSandbox': enableTerminalSandbox,
         'nonWorkspaceFileAccessPolicy': nonWorkspaceFileAccessPolicy,
+        'internetAccessPolicy': internetAccessPolicy,
         'autoExecutionPolicy': autoExecutionPolicy,
         'useAiCredits': useAiCredits,
+        'commandAllowlist': commandAllowlist,
+        'commandDenylist': commandDenylist,
       };
 }
 
@@ -700,6 +866,26 @@ class ModelFamilyGroup {
   }
 }
 
+/// Returns true if [pathOrName] refers to an internal Antigravity/plugin/sidecar
+/// directory or synthetic workspace that should never appear as a user project
+/// or conversation in the sidebar.
+bool isInternalAntigravityPath(String pathOrName) {
+  final norm = Uri.decodeFull(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
+  if (norm.isEmpty) return false;
+  if (norm.contains('/.gemini/config/plugins/') ||
+      norm.contains('/.gemini/antigravity/builtin/') ||
+      norm.contains('/.gemini/antigravity/brain/') ||
+      norm.contains('/.gemini/antigravity/scratch/') ||
+      norm.contains('android-cli-plugin/device-hub') ||
+      norm.contains('android-cli-plugin/compose-preview') ||
+      norm.contains('swarm/swarm_board') ||
+      norm == 'swarm_board' ||
+      norm.contains('antigravity-plugins-')) {
+    return true;
+  }
+  return false;
+}
+
 class ProjectItem {
   const ProjectItem({
     required this.id,
@@ -718,6 +904,19 @@ class ProjectItem {
   final bool archived;
   final bool isCloud;
   final DateTime? updatedAt;
+
+  /// True for synthetic or internal plugin/sidecar projects (e.g. `outside-of-project`,
+  /// `android-cli-plugin/device-hub`, `swarm/swarm_board`) hidden from the sidebar.
+  bool get isInternalProject {
+    if (archived) return true;
+    if (id == 'outside-of-project' || name.toLowerCase() == 'outside of project') {
+      return true;
+    }
+    if (isInternalAntigravityPath(id) || isInternalAntigravityPath(name)) {
+      return true;
+    }
+    return workspaceUris.any(isInternalAntigravityPath);
+  }
 
   factory ProjectItem.fromJson(Map<String, dynamic> json) {
     final convs = <String>[];
@@ -808,11 +1007,15 @@ class SlashCommandItem {
     required this.name,
     this.title = '',
     this.description = '',
+    this.category = 'server', // builtin | mcp | skill | workflow | server
   });
 
   final String name;
   final String title;
   final String description;
+  final String category;
+
+  String get displayName => name.startsWith('/') ? name.substring(1) : name;
 
   factory SlashCommandItem.fromJson(Map<String, dynamic> json) {
     final info = json['info'] as Map<String, dynamic>?;
@@ -824,6 +1027,7 @@ class SlashCommandItem {
       name: rawName.startsWith('/') ? rawName : '/$rawName',
       title: json['title']?.toString() ?? rawName,
       description: json['description']?.toString() ?? info?['description']?.toString() ?? '',
+      category: rawName.startsWith('mcp:') ? 'mcp' : 'server',
     );
   }
 }
@@ -845,7 +1049,8 @@ class PendingAttachment {
 
   Map<String, dynamic> toMediaJson() => {
         'mimeType': mimeType,
-        'data': base64Data,
+        'inlineData': base64Data,
+        if (name.isNotEmpty) 'description': name,
       };
 }
 
@@ -896,6 +1101,7 @@ class StepTokenUsage {
     this.inputTokens = 0,
     this.outputTokens = 0,
     this.thinkingOutputTokens = 0,
+    this.responseOutputTokens = 0,
     this.cacheReadTokens = 0,
     this.cacheWriteTokens = 0,
     this.llmCalls = 1,
@@ -904,19 +1110,28 @@ class StepTokenUsage {
   final int inputTokens;
   final int outputTokens;
   final int thinkingOutputTokens;
+  final int responseOutputTokens;
   final int cacheReadTokens;
   final int cacheWriteTokens;
   final int llmCalls;
 
   int get totalInputTokens => inputTokens + cacheReadTokens;
-  int get totalTokens => totalInputTokens + outputTokens;
+  int get effectiveOutputTokens {
+    final splitSum = thinkingOutputTokens + responseOutputTokens;
+    return outputTokens >= splitSum ? outputTokens : splitSum;
+  }
+
+  int get totalTokens => totalInputTokens + effectiveOutputTokens;
   bool get hasData =>
-      inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0;
+      inputTokens > 0 ||
+      effectiveOutputTokens > 0 ||
+      cacheReadTokens > 0;
 
   StepTokenUsage operator +(StepTokenUsage other) => StepTokenUsage(
         inputTokens: inputTokens + other.inputTokens,
         outputTokens: outputTokens + other.outputTokens,
         thinkingOutputTokens: thinkingOutputTokens + other.thinkingOutputTokens,
+        responseOutputTokens: responseOutputTokens + other.responseOutputTokens,
         cacheReadTokens: cacheReadTokens + other.cacheReadTokens,
         cacheWriteTokens: cacheWriteTokens + other.cacheWriteTokens,
         llmCalls: llmCalls + other.llmCalls,
@@ -925,7 +1140,7 @@ class StepTokenUsage {
   String get compactLabel {
     final parts = <String>[
       if (totalInputTokens > 0) '${formatTokenCount(totalInputTokens)} in',
-      if (outputTokens > 0) '${formatTokenCount(outputTokens)} out',
+      if (effectiveOutputTokens > 0) '${formatTokenCount(effectiveOutputTokens)} out',
     ];
     final base = parts.join(' · ');
     if (llmCalls > 1 && base.isNotEmpty) {
@@ -942,9 +1157,11 @@ class StepTokenUsage {
         'Input (cached): ${formatTokenCount(cacheReadTokens)} ($cacheReadTokens)',
       if (cacheWriteTokens > 0)
         'Cache write: ${formatTokenCount(cacheWriteTokens)} ($cacheWriteTokens)',
-      'Output: ${formatTokenCount(outputTokens)} ($outputTokens)',
+      'Output: ${formatTokenCount(effectiveOutputTokens)} ($effectiveOutputTokens)',
       if (thinkingOutputTokens > 0)
         'Thinking: ${formatTokenCount(thinkingOutputTokens)} ($thinkingOutputTokens)',
+      if (responseOutputTokens > 0 && responseOutputTokens != effectiveOutputTokens)
+        'Response: ${formatTokenCount(responseOutputTokens)} ($responseOutputTokens)',
       'Total (in + cached + out): ${formatTokenCount(totalTokens)} ($totalTokens)',
     ];
     return lines.join('\n');
@@ -955,6 +1172,7 @@ class StepTokenUsage {
         inputTokens: _parseInt64(json['inputTokens']),
         outputTokens: _parseInt64(json['outputTokens']),
         thinkingOutputTokens: _parseInt64(json['thinkingOutputTokens']),
+        responseOutputTokens: _parseInt64(json['responseOutputTokens']),
         cacheReadTokens: _parseInt64(json['cacheReadTokens']),
         cacheWriteTokens: _parseInt64(json['cacheWriteTokens']),
       );
@@ -1048,6 +1266,9 @@ class ConversationSummary {
     this.archived = false,
     this.isCloud = false,
     this.projectId = '',
+    this.parentConversationId = '',
+    this.isSubagent = false,
+    this.trajectoryType = '',
   });
 
   final String cascadeId;
@@ -1069,6 +1290,29 @@ class ConversationSummary {
   final bool archived;
   final bool isCloud;
   final String projectId;
+  final String parentConversationId;
+  final bool isSubagent;
+  final String trajectoryType;
+
+  /// True for child subagent trajectories (`image-generator`, `research`,
+  /// `browser`, `swarm`) and internal helper trajectories (`/btw`, commit msg,
+  /// brain update) that Antigravity 2.0 hides from the sidebar.
+  bool get isHiddenFromSidebar {
+    if (archived || isSubagent || parentConversationId.isNotEmpty) return true;
+    final t = trajectoryType.toUpperCase();
+    if (t.isNotEmpty &&
+        !t.contains('CASCADE') &&
+        !t.contains('UNSPECIFIED') &&
+        !t.contains('USER_MAINLINE')) {
+      return true;
+    }
+    if (isInternalAntigravityPath(workspaceName) ||
+        isInternalAntigravityPath(projectId) ||
+        workspaceUris.any(isInternalAntigravityPath)) {
+      return true;
+    }
+    return false;
+  }
 
   bool get isRunning =>
       status.contains('RUNNING') || notFullyIdle || hasRunningSubagents;
@@ -1132,6 +1376,13 @@ class ConversationSummary {
     final projId = trajMeta?['projectId']?.toString() ??
         json['projectId']?.toString() ??
         '';
+    final parentConvId = trajMeta?['parentConversationId']?.toString().trim() ??
+        json['parentConversationId']?.toString().trim() ??
+        '';
+    final isSubagent = parentConvId.isNotEmpty ||
+        trajMeta?['subagentSpec'] != null ||
+        json['subagentSpec'] != null;
+    final trajType = json['trajectoryType']?.toString().trim() ?? '';
     final isCloud = json['cloud'] == true ||
         json['cloudOptions'] != null ||
         json['remoteControlDetails'] != null ||
@@ -1155,6 +1406,9 @@ class ConversationSummary {
       archived: ann?['archived'] == true,
       isCloud: isCloud,
       projectId: projId,
+      parentConversationId: parentConvId,
+      isSubagent: isSubagent,
+      trajectoryType: trajType,
     );
   }
 }
@@ -1169,8 +1423,20 @@ enum ChatStepKind {
   mcpTool,
   notifyUser,
   taskBoundary,
+  updateSteps,
+  updateFocus,
   error,
   other,
+}
+
+class AgentChecklistItem {
+  const AgentChecklistItem({
+    required this.title,
+    required this.status,
+  });
+
+  final String title;
+  final String status; // pending | in_progress | done | skipped | failed
 }
 
 class ChatStep {
@@ -1195,6 +1461,7 @@ class ChatStep {
     this.waitingForInteraction = false,
     this.requestedInteraction,
     this.mediaBase64 = const [],
+    this.checklistItems = const [],
     this.raw = const {},
   });
 
@@ -1218,12 +1485,58 @@ class ChatStep {
   final bool waitingForInteraction;
   final Map<String, dynamic>? requestedInteraction;
   final List<PendingAttachment> mediaBase64;
+  final List<AgentChecklistItem> checklistItems;
   final Map<String, dynamic> raw;
 
   bool get isRunning =>
       status.contains('RUNNING') ||
       status.contains('GENERATING') ||
       status.contains('PENDING');
+
+  /// Internal protocol/bookkeeping steps that Antigravity 2.0 hides from the
+  /// user-facing timeline (e.g. `SYSTEM_MESSAGE`, `GENERIC`, `CHECKPOINT`).
+  bool get isInternalStep {
+    if (waitingForInteraction) return false;
+    if (kind == ChatStepKind.updateSteps || kind == ChatStepKind.updateFocus) {
+      return false;
+    }
+    final t = rawType.toUpperCase();
+    if (t.contains('SYSTEM_MESSAGE') ||
+        t.contains('EPHEMERAL') ||
+        t.contains('CHECKPOINT') ||
+        t.contains('CONVERSATION_HISTORY') ||
+        t.contains('USER_STATUS') ||
+        t.contains('KNOWLEDGE_ARTIFACTS') ||
+        t.contains('FINISH') ||
+        t.endsWith('_GENERIC') ||
+        t == 'GENERIC') {
+      return true;
+    }
+    if (kind == ChatStepKind.other &&
+        text.trim().isEmpty &&
+        codeOrOutput.trim().isEmpty &&
+        (fileUri == null || fileUri!.isEmpty)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// True for intermediate agent work steps that belong inside a collapsible
+  /// `Worked for Xs` group (matching Antigravity 2.0).
+  bool get isWorkStep {
+    if (waitingForInteraction) return false;
+    if (kind == ChatStepKind.plannerResponse) {
+      // Thinking-only planner steps (tool-call turns with no visible response)
+      // belong inside the `Worked for Xs` group.
+      return text.trim().isEmpty && mediaBase64.isEmpty;
+    }
+    return kind == ChatStepKind.viewFile ||
+        kind == ChatStepKind.runCommand ||
+        kind == ChatStepKind.codeAction ||
+        kind == ChatStepKind.search ||
+        kind == ChatStepKind.mcpTool ||
+        kind == ChatStepKind.other;
+  }
 
   /// Best available duration for thinking/step execution.
   Duration? get effectiveThinkingDuration {
@@ -1247,24 +1560,117 @@ class ChatStep {
         _parseTimestamp(meta?['createdAt']);
     final completedAt = _parseTimestamp(meta?['finishedGeneratingAt']) ??
         _parseTimestamp(meta?['completedAt']);
-    final toolSummary = meta?['toolSummary']?.toString() ?? '';
+    final toolCall = meta?['toolCall'] as Map<String, dynamic>?;
+    final toolCallName = toolCall?['name']?.toString() ?? '';
+    Map<String, dynamic>? toolCallArgs;
+    final rawArgsJson = toolCall?['argumentsJson']?.toString() ?? '';
+    if (rawArgsJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawArgsJson);
+        if (decoded is Map<String, dynamic>) {
+          toolCallArgs = decoded;
+        }
+      } catch (_) {}
+    }
+    final toolSummary = (meta?['toolSummary']?.toString() ?? '').trim().isNotEmpty
+        ? meta!['toolSummary'].toString().trim()
+        : (toolCallArgs?['toolSummary']?.toString() ?? '').trim();
     final modelInfo = meta?['modelInfo'] as Map<String, dynamic>?;
     final modelLabel = modelInfo?['displayName']?.toString() ??
         modelInfo?['label']?.toString() ??
         '';
 
-    List<PendingAttachment> parseMedia(Object? rawList) {
-      if (rawList is! List) return const [];
-      final out = <PendingAttachment>[];
-      for (final m in rawList) {
-        if (m is Map<String, dynamic>) {
-          final mime = m['mimeType']?.toString() ?? 'application/octet-stream';
-          final data = m['data']?.toString() ?? '';
-          if (data.isNotEmpty) {
-            out.add(PendingAttachment(name: 'attachment', mimeType: mime, base64Data: data));
+    // Antigravity 2.0 live checklist (`update_steps`) & live focus (`update_focus`)
+    // emitted via CortexStepGeneric + metadata.toolCall.
+    final genericMap = json['generic'] as Map<String, dynamic>?;
+    final genericArgs = genericMap?['args'] as Map<String, dynamic>?;
+    if (toolCallName == 'update_steps' ||
+        rawType.toUpperCase().contains('UPDATE_STEPS') ||
+        (genericArgs != null && genericArgs.containsKey('steps'))) {
+      Object? rawSteps = toolCallArgs?['steps'] ?? genericArgs?['steps'];
+      if (rawSteps is String && rawSteps.trim().isNotEmpty) {
+        try {
+          rawSteps = jsonDecode(rawSteps);
+        } catch (_) {}
+      }
+      final items = <AgentChecklistItem>[];
+      if (rawSteps is List) {
+        for (final it in rawSteps) {
+          if (it is Map) {
+            final title = it['title']?.toString().trim() ?? '';
+            final st = it['status']?.toString().trim().toLowerCase() ?? 'pending';
+            if (title.isNotEmpty) {
+              items.add(AgentChecklistItem(title: title, status: st));
+            }
           }
         }
       }
+      if (items.isNotEmpty) {
+        return ChatStep(
+          index: index,
+          kind: ChatStepKind.updateSteps,
+          rawType: rawType,
+          status: status,
+          title: 'Steps',
+          startedAt: startedAt,
+          completedAt: completedAt,
+          checklistItems: items,
+          raw: json,
+        );
+      }
+    }
+
+    if (toolCallName == 'update_focus' ||
+        rawType.toUpperCase().contains('UPDATE_FOCUS') ||
+        (genericArgs != null && genericArgs.containsKey('focus'))) {
+      final focus = (toolCallArgs?['focus'] ?? genericArgs?['focus'])
+              ?.toString()
+              .trim() ??
+          '';
+      if (focus.isNotEmpty) {
+        return ChatStep(
+          index: index,
+          kind: ChatStepKind.updateFocus,
+          rawType: rawType,
+          status: status,
+          title: 'Focus',
+          text: focus,
+          startedAt: startedAt,
+          completedAt: completedAt,
+          raw: json,
+        );
+      }
+    }
+
+    List<PendingAttachment> parseMedia(Object? rawList, [Object? rawImages]) {
+      final out = <PendingAttachment>[];
+      void collect(Object? list) {
+        if (list is! List) return;
+        for (final m in list) {
+          if (m is Map<String, dynamic>) {
+            final mime = m['mimeType']?.toString() ?? 'image/png';
+            final data = m['inlineData']?.toString() ??
+                m['base64Data']?.toString() ??
+                m['data']?.toString() ??
+                '';
+            final uri = m['uri']?.toString() ?? '';
+            final desc = m['description']?.toString() ??
+                m['caption']?.toString() ??
+                (uri.isNotEmpty ? _shortFileName(uri) : 'attachment');
+            if (data.isNotEmpty || uri.isNotEmpty) {
+              out.add(PendingAttachment(
+                name: desc,
+                mimeType: mime,
+                base64Data: data,
+                filePath: uri.isNotEmpty ? fileUriToPath(uri) : null,
+              ));
+            }
+          }
+        }
+      }
+
+      collect(rawList);
+      collect(rawImages);
       return out;
     }
 
@@ -1289,7 +1695,7 @@ class ChatStep {
         startedAt: startedAt,
         completedAt: completedAt,
         title: 'You',
-        mediaBase64: parseMedia(ui['media']),
+        mediaBase64: parseMedia(ui['media'], ui['images']),
         raw: json,
       );
     }
@@ -1358,12 +1764,14 @@ class ChatStep {
           : [rc['stdout']?.toString() ?? '', rc['stderr']?.toString() ?? '']
               .where((s) => s.isNotEmpty)
               .join('\n');
+      final rcSummary = (rc['toolSummary']?.toString() ?? '').trim();
+      final effectiveSummary = rcSummary.isNotEmpty ? rcSummary : toolSummary;
       return ChatStep(
         index: index,
         kind: ChatStepKind.runCommand,
         rawType: rawType,
         status: status,
-        title: toolSummary.isNotEmpty ? toolSummary : 'Run Command',
+        title: effectiveSummary.isNotEmpty ? effectiveSummary : 'Run Command',
         subtitle: cwd,
         text: cmd,
         codeOrOutput: out,
@@ -1403,25 +1811,121 @@ class ChatStep {
     if (json['codeAction'] is Map<String, dynamic>) {
       final ca = json['codeAction'] as Map<String, dynamic>;
       final spec = ca['actionSpec'] as Map<String, dynamic>?;
-      final uri = spec?['targetFileUri']?.toString() ??
-          spec?['createFile']?['path']?['absoluteUri']?.toString() ??
-          spec?['command']?['targetFileUri']?.toString() ??
-          '';
-      final desc = ca['description']?.toString() ?? ca['codeInstruction']?.toString() ?? '';
+      final cmdSpec = spec?['command'] as Map<String, dynamic>?;
+      final createSpec = spec?['createFile'] as Map<String, dynamic>?;
+      final deleteSpec = spec?['deleteFile'] as Map<String, dynamic>?;
+      final sedSpec = spec?['sed'] as Map<String, dynamic>?;
+      final actionRes = ca['actionResult'] as Map<String, dynamic>?;
+      final editRes = actionRes?['edit'] as Map<String, dynamic>?;
+
+      String extractPathScopeUri(Object? scope) {
+        if (scope is! Map<String, dynamic>) return '';
+        final u = scope['absoluteUri']?.toString() ??
+            scope['absolutePathMigrateMeToUri']?.toString() ??
+            '';
+        if (u.isNotEmpty) return u;
+        final relMap = scope['workspaceUrisToRelativePaths'];
+        if (relMap is Map && relMap.isNotEmpty) {
+          return relMap.values.first?.toString() ?? '';
+        }
+        return '';
+      }
+
+      String uri = spec?['targetFileUri']?.toString() ?? '';
+      if (uri.isEmpty) uri = extractPathScopeUri(cmdSpec?['file']);
+      if (uri.isEmpty) {
+        final cci = cmdSpec?['codeContext'] as Map<String, dynamic>?;
+        uri = cci?['absoluteUri']?.toString() ?? '';
+      }
+      if (uri.isEmpty) uri = extractPathScopeUri(createSpec?['path']);
+      if (uri.isEmpty) uri = extractPathScopeUri(deleteSpec?['path']);
+      if (uri.isEmpty) uri = extractPathScopeUri(sedSpec?['path']);
+      if (uri.isEmpty) {
+        uri = editRes?['absoluteUri']?.toString() ??
+            editRes?['absolutePathMigrateMeToUri']?.toString() ??
+            '';
+      }
+
+      // Build unified diff & +/- counts from actionResult.edit.diff or replacementChunks.
+      int added = 0;
+      int removed = 0;
+      final diffBuf = StringBuffer();
+
+      final diffBlock = editRes?['diff'] as Map<String, dynamic>?;
+      final unifiedDiff = diffBlock?['unifiedDiff'] as Map<String, dynamic>?;
+      final diffLines = unifiedDiff?['lines'] as List<dynamic>? ?? const [];
+      if (diffLines.isNotEmpty) {
+        for (final rawLine in diffLines) {
+          if (rawLine is! Map<String, dynamic>) continue;
+          final lineText = rawLine['text']?.toString() ?? '';
+          final lineType = rawLine['type']?.toString().toUpperCase() ?? '';
+          if (lineType.contains('INSERT') || lineType.contains('ADD')) {
+            added++;
+            diffBuf.writeln('+ $lineText');
+          } else if (lineType.contains('DELETE') || lineType.contains('REMOVE')) {
+            removed++;
+            diffBuf.writeln('- $lineText');
+          } else {
+            diffBuf.writeln('  $lineText');
+          }
+        }
+      } else {
+        final chunks = cmdSpec?['replacementChunks'] as List<dynamic>? ?? const [];
+        for (final rawChunk in chunks) {
+          if (rawChunk is! Map<String, dynamic>) continue;
+          final target = rawChunk['targetContent']?.toString() ?? '';
+          final repl = rawChunk['replacementContent']?.toString() ?? '';
+          if (target.isNotEmpty) {
+            for (final l in const LineSplitter().convert(target)) {
+              removed++;
+              diffBuf.writeln('- $l');
+            }
+          }
+          if (repl.isNotEmpty) {
+            for (final l in const LineSplitter().convert(repl)) {
+              added++;
+              diffBuf.writeln('+ $l');
+            }
+          }
+          if (chunks.length > 1) diffBuf.writeln('---');
+        }
+      }
+
       final stats = ca['diffStats'] as Map<String, dynamic>?;
-      final added = (stats?['linesAdded'] as num?)?.toInt();
-      final removed = (stats?['linesRemoved'] as num?)?.toInt();
-      final statStr = (added != null || removed != null)
-          ? '+${added ?? 0} / -${removed ?? 0}'
-          : '';
+      if (added == 0 && removed == 0 && stats != null) {
+        added = (stats['linesAdded'] as num?)?.toInt() ?? 0;
+        removed = (stats['linesRemoved'] as num?)?.toInt() ?? 0;
+      }
+      final statStr = (added > 0 || removed > 0) ? '+$added -$removed' : '';
+
+      final String actionTitle;
+      if (ca['isArtifactFile'] == true) {
+        actionTitle = 'Artifact';
+      } else if (createSpec != null) {
+        actionTitle = 'Created';
+      } else if (deleteSpec != null) {
+        actionTitle = 'Deleted';
+      } else {
+        actionTitle = 'Edited';
+      }
+
+      final fileName = _shortFileName(uri);
+      final desc = ca['description']?.toString() ??
+          ca['codeInstruction']?.toString() ??
+          cmdSpec?['instruction']?.toString() ??
+          createSpec?['instruction']?.toString() ??
+          '';
+      final displayText = fileName.isNotEmpty ? fileName : desc;
+
       return ChatStep(
         index: index,
         kind: ChatStepKind.codeAction,
         rawType: rawType,
         status: status,
-        title: ca['isArtifactFile'] == true ? 'Artifact' : 'Edit File',
+        title: actionTitle,
         subtitle: statStr,
-        text: desc.isNotEmpty ? desc : _shortFileName(uri),
+        text: displayText,
+        codeOrOutput: diffBuf.toString().trimRight(),
         fileUri: uri.isNotEmpty ? uri : null,
         isArtifact: ca['isArtifactFile'] == true,
         startedAt: startedAt,
@@ -1740,12 +2244,23 @@ class TerminalSession {
       );
 }
 
+class McpPromptItem {
+  const McpPromptItem({
+    required this.name,
+    this.description = '',
+  });
+
+  final String name;
+  final String description;
+}
+
 class McpServerItem {
   const McpServerItem({
     required this.name,
     required this.status,
     this.error = '',
     this.tools = const [],
+    this.prompts = const [],
     this.authUrl = '',
     this.hasAuthToken = false,
     this.needsPluginSignIn = false,
@@ -1756,10 +2271,18 @@ class McpServerItem {
   final String status;
   final String error;
   final List<String> tools;
+  final List<McpPromptItem> prompts;
   final String authUrl;
   final bool hasAuthToken;
   final bool needsPluginSignIn;
   final bool disabled;
+
+  bool get needsAuth =>
+      !disabled &&
+      (needsPluginSignIn ||
+          authUrl.isNotEmpty ||
+          status.toUpperCase().contains('AUTH') ||
+          status.toUpperCase().contains('SIGN_IN'));
 
   factory McpServerItem.fromJson(Map<String, dynamic> json) {
     final spec = json['spec'] as Map<String, dynamic>? ?? const {};
@@ -1770,6 +2293,15 @@ class McpServerItem {
         .map((t) => t['name']?.toString() ?? '')
         .where((s) => s.isNotEmpty)
         .toList();
+    final rawPrompts = json['prompts'] as List<dynamic>? ?? const [];
+    final promptItems = rawPrompts
+        .whereType<Map<String, dynamic>>()
+        .map((p) => McpPromptItem(
+              name: p['name']?.toString() ?? '',
+              description: p['description']?.toString() ?? '',
+            ))
+        .where((p) => p.name.isNotEmpty)
+        .toList();
     return McpServerItem(
       name: spec['serverName']?.toString() ??
           info['name']?.toString() ??
@@ -1778,6 +2310,7 @@ class McpServerItem {
       status: json['status']?.toString() ?? 'UNKNOWN',
       error: json['error']?.toString() ?? '',
       tools: toolNames,
+      prompts: promptItems,
       authUrl: json['authUrl']?.toString() ?? '',
       hasAuthToken: json['hasAuthToken'] == true,
       needsPluginSignIn: json['needsPluginSignIn'] == true,
@@ -1825,6 +2358,133 @@ class CustomizationItem {
         scope: json['scope']?.toString() ?? '',
         content: json['textMemory']?['content']?.toString() ?? '',
       );
+}
+
+String formatCommaInt(int n) {
+  final neg = n < 0;
+  final s = n.abs().toString();
+  final buf = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+    buf.write(s[i]);
+  }
+  return neg ? '-$buf' : buf.toString();
+}
+
+int _parseTokenInt(dynamic v) {
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v) ?? 0;
+  return 0;
+}
+
+class TokenGroupItem {
+  const TokenGroupItem({
+    required this.name,
+    required this.source,
+    required this.numTokens,
+    this.scope = '',
+    this.children = const [],
+  });
+
+  final String name;
+  final String source;
+  final int numTokens;
+  final String scope;
+  final List<TokenGroupItem> children;
+
+  String get normalizedKind {
+    final key = '${source}_$name'.toUpperCase();
+    if (key.contains('RULE') || key.contains('MEMOR')) return 'rules';
+    if (key.contains('SKILL')) return 'skills';
+    if (key.contains('MCP')) return 'mcp';
+    if (key.contains('WORKFLOW')) return 'workflows';
+    return 'other';
+  }
+
+  factory TokenGroupItem.fromJson(Map<String, dynamic> json) {
+    final rawChildren = json['children'] as List<dynamic>? ?? const [];
+    final source = (json['source'] ?? json['type'] ?? '').toString();
+    final name = (json['name'] as String?)?.isNotEmpty == true
+        ? json['name'] as String
+        : source;
+    return TokenGroupItem(
+      name: name,
+      source: source,
+      numTokens: _parseTokenInt(json['numTokens'] ?? json['num_tokens']),
+      scope: (json['customizationScope'] ?? json['customization_scope'] ?? '')
+          .toString(),
+      children: rawChildren
+          .whereType<Map<String, dynamic>>()
+          .map(TokenGroupItem.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class CustomizationTokenBase {
+  const CustomizationTokenBase({
+    this.groups = const [],
+    this.totalTokens = 0,
+    this.rulesBudget = 20000,
+    this.customizationBudget = 20000,
+    this.remainingRulesBudget = 20000,
+    this.remainingBudget = 20000,
+  });
+
+  final List<TokenGroupItem> groups;
+  final int totalTokens;
+  final int rulesBudget;
+  final int customizationBudget;
+  final int remainingRulesBudget;
+  final int remainingBudget;
+
+  bool get hasData => groups.isNotEmpty || totalTokens > 0;
+
+  List<TokenGroupItem> groupsForKind(String kind) =>
+      groups.where((g) => g.normalizedKind == kind).toList();
+
+  int tokensForKind(String kind) =>
+      groupsForKind(kind).fold<int>(0, (sum, g) => sum + g.numTokens);
+
+  List<TokenGroupItem> childrenForKind(String kind) =>
+      groupsForKind(kind).expand((g) => g.children.isNotEmpty ? g.children : [g]).toList();
+
+  int get rulesTokens => tokensForKind('rules');
+  int get skillsTokens => tokensForKind('skills');
+  int get mcpTokens => tokensForKind('mcp');
+  int get otherCustomizationsTokens => groups
+      .where((g) => g.normalizedKind != 'rules')
+      .fold<int>(0, (sum, g) => sum + g.numTokens);
+
+  factory CustomizationTokenBase.fromJson(Map<String, dynamic> json) {
+    final breakdown = (json['customizationTokenBase'] ??
+            json['customization_token_base'] ??
+            json['truncatedCustomizationTokenBase'] ??
+            json['truncated_customization_token_base'])
+        as Map<String, dynamic>?;
+    final rawGroups = breakdown?['groups'] as List<dynamic>? ?? const [];
+    final rulesBudget = _parseTokenInt(json['rulesBudget'] ?? json['rules_budget']);
+    final customizationBudget = _parseTokenInt(
+      json['customizationBudget'] ?? json['customization_budget'],
+    );
+    return CustomizationTokenBase(
+      groups: rawGroups
+          .whereType<Map<String, dynamic>>()
+          .map(TokenGroupItem.fromJson)
+          .toList(),
+      totalTokens: _parseTokenInt(
+        breakdown?['totalTokens'] ?? breakdown?['total_tokens'],
+      ),
+      rulesBudget: rulesBudget > 0 ? rulesBudget : 20000,
+      customizationBudget: customizationBudget > 0 ? customizationBudget : 20000,
+      remainingRulesBudget: _parseTokenInt(
+        json['remainingRulesBudget'] ?? json['remaining_rules_budget'],
+      ),
+      remainingBudget: _parseTokenInt(
+        json['remainingBudget'] ?? json['remaining_budget'],
+      ),
+    );
+  }
 }
 
 class PluginItem {

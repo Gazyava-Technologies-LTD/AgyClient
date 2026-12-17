@@ -19,6 +19,8 @@ class ModelPickerButton extends StatefulWidget {
     required this.quotaGroups,
     this.planName = '',
     required this.onSelected,
+    this.onRefreshQuota,
+    this.refreshingQuota = false,
   });
 
   final List<ModelOption> models;
@@ -26,6 +28,8 @@ class ModelPickerButton extends StatefulWidget {
   final List<QuotaSummaryGroup> quotaGroups;
   final String planName;
   final ValueChanged<ModelOption> onSelected;
+  final VoidCallback? onRefreshQuota;
+  final bool refreshingQuota;
 
   @override
   State<ModelPickerButton> createState() => _ModelPickerButtonState();
@@ -40,6 +44,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   bool _hoveringUsageTrigger = false;
   bool _hoveringUsageCard = false;
   Timer? _usageHideTimer;
+  DateTime? _lastQuotaRefreshAt;
 
   @override
   void dispose() {
@@ -47,8 +52,23 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     super.dispose();
   }
 
-  void _openUsageFlyout() {
+  void _triggerUsageRefreshIfStale() {
+    final cb = widget.onRefreshQuota;
+    if (cb == null) return;
+    final now = DateTime.now();
+    if (_lastQuotaRefreshAt != null &&
+        now.difference(_lastQuotaRefreshAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastQuotaRefreshAt = now;
+    cb();
+  }
+
+  void _openUsageFlyout({bool refresh = false}) {
     _usageHideTimer?.cancel();
+    if (refresh) {
+      _triggerUsageRefreshIfStale();
+    }
     if (!_usageFlyoutOpen) {
       setState(() => _usageFlyoutOpen = true);
     }
@@ -258,14 +278,35 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-              child: Text(
-                'Model',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 11.5,
+              padding: const EdgeInsets.fromLTRB(14, 10, 10, 4),
+              child: Row(
+                children: [
+                  Text(
+                    'Model',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                        ),
+                  ),
+                  const Spacer(),
+                  if (widget.onRefreshQuota != null)
+                    Tooltip(
+                      message: 'Refresh models & quota',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: widget.onRefreshQuota,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.refresh_rounded,
+                            size: 14,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
                     ),
+                ],
               ),
             ),
             Flexible(
@@ -285,7 +326,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               child: MouseRegion(
                 onEnter: (_) {
                   _hoveringUsageTrigger = true;
-                  _openUsageFlyout();
+                  _openUsageFlyout(refresh: true);
                 },
                 onExit: (_) {
                   _hoveringUsageTrigger = false;
@@ -302,7 +343,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       if (_usageFlyoutOpen) {
                         _closeUsageFlyoutNow();
                       } else {
-                        _openUsageFlyout();
+                        _openUsageFlyout(refresh: true);
                       }
                     },
                     child: Padding(
@@ -582,13 +623,27 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Usage',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 11.5,
+              Row(
+                children: [
+                  Text(
+                    'Usage',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 11.5,
+                        ),
+                  ),
+                  const Spacer(),
+                  if (widget.refreshingQuota)
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.7,
+                        color: scheme.primary,
+                      ),
                     ),
+                ],
               ),
               const SizedBox(height: 8),
               if (quotaGroups.isNotEmpty)

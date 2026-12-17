@@ -1,5 +1,10 @@
+﻿import 'dart:convert';
+import 'dart:io';
+
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
@@ -28,11 +33,62 @@ class ExtensionsPage extends StatefulWidget {
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
   late int _tab;
+  final TextEditingController _marketSearchCtrl = TextEditingController();
+  List<Map<String, dynamic>> _marketplacePlugins = const [];
+  bool _loadingMarketplace = false;
+  String? _marketplaceError;
 
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+    _marketSearchCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _marketSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadMarketplace({bool force = false}) async {
+    if (_loadingMarketplace || (!force && _marketplacePlugins.isNotEmpty)) return;
+    setState(() {
+      _loadingMarketplace = true;
+      _marketplaceError = null;
+    });
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('https://antigravity.google/api/marketplace'))
+          .timeout(const Duration(seconds: 12));
+      req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
+      final resp = await req.close().timeout(const Duration(seconds: 12));
+      final body =
+          await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 12));
+      if (resp.statusCode != HttpStatus.ok) {
+        throw HttpException('HTTP ${resp.statusCode}');
+      }
+      final decoded = jsonDecode(body);
+      final raw = decoded is Map<String, dynamic>
+          ? (decoded['plugins'] as List<dynamic>? ?? const [])
+          : const <dynamic>[];
+      if (!mounted) return;
+      setState(() {
+        _marketplacePlugins = raw.whereType<Map<String, dynamic>>().toList();
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _marketplaceError = e.toString());
+      }
+    } finally {
+      client.close(force: true);
+      if (mounted) {
+        setState(() => _loadingMarketplace = false);
+      }
+    }
   }
 
   @override
@@ -122,6 +178,13 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                       3,
                       'Automation (${ctrl.triggers.length + ctrl.sidecars.length})',
                     ),
+                    _pillTab(
+                      context,
+                      4,
+                      _marketplacePlugins.isEmpty
+                          ? 'Marketplace'
+                          : 'Marketplace (${_marketplacePlugins.length})',
+                    ),
                   ],
                 ),
               ),
@@ -142,7 +205,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                     0 => _buildMcpList(context, ctrl),
                     1 => _buildPluginsList(context, ctrl),
                     2 => _buildCustomizationsList(context, ctrl),
-                    _ => _buildAutomationList(context, ctrl),
+                    3 => _buildAutomationList(context, ctrl),
+                    _ => _buildMarketplaceTab(context),
                   },
                 ),
               ),
@@ -161,7 +225,12 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
       borderRadius: BorderRadius.circular(999),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => setState(() => _tab = idx),
+        onTap: () {
+          setState(() => _tab = idx);
+          if (idx == 4) {
+            _loadMarketplace();
+          }
+        },
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Text(
@@ -218,7 +287,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                                 ),
                           ),
                           Text(
-                            '${srv.tools.length} tools • ${srv.status}',
+                            '${srv.tools.length} tools â€¢ ${srv.status}',
                             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -318,7 +387,62 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     );
   }
 
+  List<CustomizationItem> _loadLocalHooks() {
+    final home = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        '';
+    if (home.isEmpty) return const [];
+    final hooksFile = File(p.join(home, '.gemini', 'hooks.json'));
+    if (!hooksFile.existsSync()) return const [];
+    try {
+      final decoded = jsonDecode(hooksFile.readAsStringSync());
+      final items = <CustomizationItem>[];
+      if (decoded is Map<String, dynamic>) {
+        decoded.forEach((eventName, val) {
+          final count = val is List ? val.length : 1;
+          items.add(CustomizationItem(
+            kind: 'hook',
+            name: eventName,
+            description: '$count handler${count == 1 ? '' : 's'} in hooks.json',
+            path: hooksFile.path,
+            scope: 'global',
+          ));
+        });
+      }
+      return items;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  List<CustomizationItem> _loadLocalCustomSubagents() {
+    final home = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        '';
+    if (home.isEmpty) return const [];
+    final dir = Directory(p.join(home, '.gemini', 'agents'));
+    if (!dir.existsSync()) return const [];
+    final items = <CustomizationItem>[];
+    try {
+      for (final entity in dir.listSync()) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.md')) {
+          final name = p.basenameWithoutExtension(entity.path);
+          items.add(CustomizationItem(
+            kind: 'subagent',
+            name: name,
+            description: entity.path,
+            path: entity.path,
+            scope: 'global',
+          ));
+        }
+      }
+    } catch (_) {}
+    return items;
+  }
+
   Widget _buildCustomizationsList(BuildContext context, AgyController ctrl) {
+    final hooks = _loadLocalHooks();
+    final subagents = _loadLocalCustomSubagents();
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       children: [
@@ -333,6 +457,16 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           items: ctrl.rules,
         ),
         _CustomizationExpressiveSection(
+          title: 'Hooks (hooks.json)',
+          icon: Icons.webhook_rounded,
+          items: hooks,
+        ),
+        _CustomizationExpressiveSection(
+          title: 'Custom Subagents',
+          icon: Icons.groups_outlined,
+          items: subagents,
+        ),
+        _CustomizationExpressiveSection(
           title: 'Workflows',
           icon: Icons.account_tree_outlined,
           items: ctrl.workflows,
@@ -341,20 +475,86 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     );
   }
 
+  Future<void> _createAutomationDialog(BuildContext context, AgyController ctrl) async {
+    final cronCtrl = TextEditingController(text: '0 9 * * 1-5');
+    final promptCtrl = TextEditingController();
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Scheduled Automation'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: cronCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Cron schedule (5-field)',
+                  hintText: '0 9 * * 1-5',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: promptCtrl,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Prompt / instruction',
+                  hintText: 'Summarize open PRs and send a brief report.',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Create via /schedule'),
+          ),
+        ],
+      ),
+    );
+    final cron = cronCtrl.text.trim();
+    final prompt = promptCtrl.text.trim();
+    cronCtrl.dispose();
+    promptCtrl.dispose();
+    if (created == true && prompt.isNotEmpty) {
+      widget.onBackToChat();
+      await ctrl.sendMessage('/schedule $cron $prompt');
+    }
+  }
+
   Widget _buildAutomationList(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       children: [
-        ExpressiveSectionHeader(
-          'Scheduled Triggers (${ctrl.triggers.length})',
-          icon: Icons.schedule_rounded,
+        Row(
+          children: [
+            Expanded(
+              child: ExpressiveSectionHeader(
+                'Scheduled Triggers (${ctrl.triggers.length})',
+                icon: Icons.schedule_rounded,
+              ),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: ctrl.serverStatus.isRunning
+                  ? () => _createAutomationDialog(context, ctrl)
+                  : null,
+              icon: const Icon(Icons.add_rounded, size: 16),
+              label: const Text('New'),
+            ),
+          ],
         ),
         if (ctrl.triggers.isEmpty)
           ExpressiveCard(
             color: scheme.surfaceContainerLow,
             child: Text(
-              'No scheduled triggers configured.',
+              'No scheduled triggers configured. Click "New" to create one via /schedule.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                   ),
@@ -366,20 +566,40 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               for (final t in ctrl.triggers)
                 ExpressiveGroupTile(
                   color: scheme.surfaceContainerLow,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  child: Row(
                     children: [
-                      Text(
-                        t['name']?.toString() ?? t['id']?.toString() ?? 'Trigger',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      if ((t['schedule']?.toString() ?? '').isNotEmpty)
-                        Text(
-                          t['schedule'].toString(),
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              t['name']?.toString() ?? t['id']?.toString() ?? 'Trigger',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            if ((t['schedule']?.toString() ?? '').isNotEmpty)
+                              Text(
+                                t['schedule'].toString(),
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
                               ),
+                          ],
                         ),
+                      ),
+                      FilledButton.tonal(
+                        onPressed: ctrl.serverStatus.isRunning
+                            ? () {
+                                final prompt = t['prompt']?.toString() ??
+                                    t['name']?.toString() ??
+                                    '';
+                                if (prompt.isNotEmpty) {
+                                  widget.onBackToChat();
+                                  ctrl.sendMessage(prompt);
+                                }
+                              }
+                            : null,
+                        child: const Text('Run now'),
+                      ),
                     ],
                   ),
                 ),
@@ -412,6 +632,183 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 ),
             ],
           ),
+      ],
+    );
+  }
+
+  Widget _buildMarketplaceTab(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final q = _marketSearchCtrl.text.trim().toLowerCase();
+    final filtered = _marketplacePlugins.where((p) {
+      if (q.isEmpty) return true;
+      final name = p['name']?.toString().toLowerCase() ?? '';
+      final desc = p['description']?.toString().toLowerCase() ?? '';
+      final author = p['author']?.toString().toLowerCase() ?? '';
+      final shelf = p['shelf']?.toString().toLowerCase() ?? '';
+      return name.contains(q) ||
+          desc.contains(q) ||
+          author.contains(q) ||
+          shelf.contains(q);
+    }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: Material(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(999),
+                  child: TextField(
+                    controller: _marketSearchCtrl,
+                    style: textTheme.bodySmall,
+                    decoration: const InputDecoration(
+                      hintText: 'Search Antigravity Marketplace pluginsâ€¦',
+                      prefixIcon: Icon(Icons.search_rounded, size: 18),
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                onPressed: _loadingMarketplace
+                    ? null
+                    : () => _loadMarketplace(force: true),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Reload'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _loadingMarketplace && _marketplacePlugins.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : _marketplaceError != null && _marketplacePlugins.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          'Failed to load Marketplace: $_marketplaceError',
+                          style: textTheme.bodySmall?.copyWith(color: scheme.error),
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
+                      itemBuilder: (context, idx) {
+                        final p = filtered[idx];
+                        final name = p['name']?.toString() ?? 'Plugin';
+                        final author = p['author']?.toString() ?? '';
+                        final desc = p['description']?.toString() ?? '';
+                        final shelf = p['shelf']?.toString() ?? '';
+                        final repo = p['repository']?.toString() ??
+                            p['homepage']?.toString() ??
+                            '';
+                        return ExpressiveCard(
+                          color: scheme.surfaceContainerLow,
+                          corner: ExpressiveShape.large,
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const ExpressiveIconBadge(
+                                icon: Icons.extension_rounded,
+                                size: 36,
+                                iconSize: 18,
+                                accent: ExpressiveAccent.primary,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            name,
+                                            style: textTheme.titleSmall?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        if (author.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            'by $author',
+                                            style: textTheme.labelSmall?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                        if (shelf.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 1,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: scheme.surfaceContainerHigh,
+                                              borderRadius: BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              shelf,
+                                              style: textTheme.labelSmall?.copyWith(
+                                                fontSize: 10.5,
+                                                color: scheme.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    if (desc.isNotEmpty) ...[
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        desc,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              if (repo.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: () {
+                                    final uri = Uri.tryParse(repo);
+                                    if (uri != null) {
+                                      launchUrl(
+                                        uri,
+                                        mode: LaunchMode.externalApplication,
+                                      );
+                                    }
+                                  },
+                                  child: const Text('Docs'),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+        ),
       ],
     );
   }

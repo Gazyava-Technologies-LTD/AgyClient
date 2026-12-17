@@ -1,0 +1,2519 @@
+import 'dart:collection';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+// =============================================================================
+// 1. Lightweight Native Syntax Highlighter (VS Code Dark+ / Light+ palette)
+// =============================================================================
+
+const Set<String> _kKeywords = {
+  // C / C++ / C#
+  'auto', 'bool', 'break', 'case', 'catch', 'char', 'class', 'const',
+  'constexpr', 'continue', 'default', 'delete', 'do', 'double', 'else', 'enum',
+  'explicit', 'export', 'extern', 'false', 'float', 'for', 'friend', 'goto',
+  'if', 'inline', 'int', 'long', 'mutable', 'namespace', 'new', 'noexcept',
+  'nullptr', 'operator', 'override', 'private', 'protected', 'public', 'return',
+  'short', 'signed', 'sizeof', 'static', 'struct', 'switch', 'template', 'this',
+  'throw', 'true', 'try', 'typedef', 'typename', 'union', 'unsigned', 'using',
+  'virtual', 'void', 'volatile', 'while', 'final', 'sealed', 'abstract',
+  'async', 'await', 'internal', 'readonly', 'ref', 'out', 'in', 'is', 'as',
+  'var', 'object', 'string', 'decimal', 'byte', 'uint', 'ulong', 'ushort',
+  // Dart / JS / TS
+  'import', 'part', 'library', 'extends', 'implements', 'with', 'mixin', 'get',
+  'set', 'late', 'required', 'super', 'yield', 'sync', 'factory', 'covariant',
+  'function', 'let', 'typeof', 'instanceof', 'interface', 'type', 'declare',
+  'from', 'null', 'undefined', 'of', 'package',
+  // Rust
+  'fn', 'pub', 'mod', 'use', 'crate', 'impl', 'trait', 'where', 'match', 'loop',
+  'move', 'mut', 'unsafe', 'dyn', 'Self', 'self', 'Some', 'None', 'Ok', 'Err',
+  // Python / Go
+  'def', 'elif', 'except', 'finally', 'global', 'lambda', 'nonlocal', 'not',
+  'or', 'and', 'pass', 'raise', 'True', 'False', 'func', 'go', 'defer',
+  'chan', 'select', 'range', 'map', 'fallthrough',
+};
+
+class _SyntaxPalette {
+  const _SyntaxPalette({
+    required this.plain,
+    required this.keyword,
+    required this.typeName,
+    required this.string,
+    required this.comment,
+    required this.number,
+    required this.preprocessor,
+    required this.functionName,
+  });
+
+  final Color plain;
+  final Color keyword;
+  final Color typeName;
+  final Color string;
+  final Color comment;
+  final Color number;
+  final Color preprocessor;
+  final Color functionName;
+
+  static _SyntaxPalette of(Brightness brightness) {
+    if (brightness == Brightness.dark) {
+      return const _SyntaxPalette(
+        plain: Color(0xFFD4D4D4),
+        keyword: Color(0xFF569CD6),
+        typeName: Color(0xFF4EC9B0),
+        string: Color(0xFFCE9178),
+        comment: Color(0xFF6A9955),
+        number: Color(0xFFB5CEA8),
+        preprocessor: Color(0xFFC586C0),
+        functionName: Color(0xFFDCDCAA),
+      );
+    }
+    return const _SyntaxPalette(
+      plain: Color(0xFF1F2328),
+      keyword: Color(0xFF0000FF),
+      typeName: Color(0xFF267F99),
+      string: Color(0xFFA31515),
+      comment: Color(0xFF008000),
+      number: Color(0xFF098658),
+      preprocessor: Color(0xFFAF00DB),
+      functionName: Color(0xFF795E26),
+    );
+  }
+}
+
+final RegExp _kTokenRe = RegExp(
+  r'(//[^\n]*|#\s*(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif)\b|"(?:\\.|[^"\\])*"|'
+  r"'(?:\\.|[^'\\])*'|"
+  r'@[A-Za-z_][A-Za-z0-9_]*|\b0[xX][0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?\b|'
+  r'\b[A-Za-z_][A-Za-z0-9_]*\b)',
+);
+
+final RegExp _kNumberRe = RegExp(r'^(?:0[xX][0-9a-fA-F_]+|\d)');
+
+final LinkedHashMap<String, List<TextSpan>> _syntaxLineCache =
+    LinkedHashMap<String, List<TextSpan>>();
+const int _kSyntaxLineCacheMax = 4096;
+
+/// Cached version of [highlightCodeLine] keyed by line, language, brightness,
+/// and font size so scrolling/hovering/resizing performs zero regex work.
+List<TextSpan> highlightCodeLineCached(
+  String line, {
+  required Brightness brightness,
+  required TextStyle baseStyle,
+  String language = '',
+}) {
+  if (line.isEmpty) {
+    return [TextSpan(text: '', style: baseStyle)];
+  }
+  if (line.length > 512) {
+    return highlightCodeLine(
+      line,
+      brightness: brightness,
+      baseStyle: baseStyle,
+      language: language,
+    );
+  }
+  final key =
+      '${brightness.index}|${baseStyle.fontSize?.toStringAsFixed(1) ?? ''}|$language|$line';
+  final cached = _syntaxLineCache.remove(key);
+  if (cached != null) {
+    _syntaxLineCache[key] = cached;
+    return cached;
+  }
+  final spans = highlightCodeLine(
+    line,
+    brightness: brightness,
+    baseStyle: baseStyle,
+    language: language,
+  );
+  if (_syntaxLineCache.length >= _kSyntaxLineCacheMax) {
+    _syntaxLineCache.remove(_syntaxLineCache.keys.first);
+  }
+  _syntaxLineCache[key] = spans;
+  return spans;
+}
+
+/// Highlights a single line of source code into colored [TextSpan]s.
+List<TextSpan> highlightCodeLine(
+  String line, {
+  required Brightness brightness,
+  TextStyle? baseStyle,
+  String language = '',
+}) {
+  final pal = _SyntaxPalette.of(brightness);
+  final style = (baseStyle ?? const TextStyle(fontFamily: 'Consolas')).copyWith(
+    color: pal.plain,
+  );
+  if (line.isEmpty) return [TextSpan(text: '', style: style)];
+
+  final trimmed = line.trimLeft();
+  // Full-line comments for Python/Shell/YAML/CMake or C block comment continuations.
+  if (trimmed.startsWith('//') ||
+      trimmed.startsWith('/*') ||
+      trimmed.startsWith('* ') ||
+      trimmed == '*' ||
+      trimmed.startsWith('*/') ||
+      ((language == 'python' ||
+              language == 'py' ||
+              language == 'yaml' ||
+              language == 'yml' ||
+              language == 'sh' ||
+              language == 'bash' ||
+              language == 'powershell' ||
+              language == 'ps1') &&
+          trimmed.startsWith('#'))) {
+    return [TextSpan(text: line, style: style.copyWith(color: pal.comment))];
+  }
+
+  final spans = <TextSpan>[];
+  var cursor = 0;
+  for (final m in _kTokenRe.allMatches(line)) {
+    if (m.start > cursor) {
+      spans.add(TextSpan(text: line.substring(cursor, m.start), style: style));
+    }
+    final tok = m.group(0)!;
+    Color color = pal.plain;
+
+    if (tok.startsWith('//')) {
+      color = pal.comment;
+    } else if (tok.startsWith('#') || tok.startsWith('@')) {
+      color = pal.preprocessor;
+    } else if (tok.startsWith('"') || tok.startsWith("'")) {
+      color = pal.string;
+    } else if (_kNumberRe.hasMatch(tok)) {
+      color = pal.number;
+    } else if (_kKeywords.contains(tok)) {
+      color = pal.keyword;
+    } else if (m.end < line.length && line[m.end] == '(') {
+      color = pal.functionName;
+    } else if (tok.length > 1 &&
+        tok[0] == tok[0].toUpperCase() &&
+        tok[0] != tok[0].toLowerCase()) {
+      color = pal.typeName;
+    }
+
+    spans.add(TextSpan(text: tok, style: style.copyWith(color: color)));
+    cursor = m.end;
+  }
+
+  if (cursor < line.length) {
+    spans.add(TextSpan(text: line.substring(cursor), style: style));
+  }
+  return spans;
+}
+
+/// Highlights a multi-line code snippet into a single [TextSpan] tree.
+TextSpan highlightCodeBlock(
+  String code, {
+  required Brightness brightness,
+  required TextStyle baseStyle,
+  String language = '',
+}) {
+  final lines = code.split('\n');
+  final children = <TextSpan>[];
+  for (var i = 0; i < lines.length; i++) {
+    children.addAll(
+      highlightCodeLine(
+        lines[i],
+        brightness: brightness,
+        baseStyle: baseStyle,
+        language: language,
+      ),
+    );
+    if (i + 1 < lines.length) {
+      children.add(TextSpan(text: '\n', style: baseStyle));
+    }
+  }
+  return TextSpan(style: baseStyle, children: children);
+}
+
+String languageFromPath(String path) {
+  final lower = path.toLowerCase();
+  if (lower.endsWith('.dart')) return 'dart';
+  if (lower.endsWith('.rs')) return 'rust';
+  if (lower.endsWith('.cpp') ||
+      lower.endsWith('.cc') ||
+      lower.endsWith('.h') ||
+      lower.endsWith('.hpp') ||
+      lower.endsWith('.c')) {
+    return 'cpp';
+  }
+  if (lower.endsWith('.cs')) return 'csharp';
+  if (lower.endsWith('.py')) return 'python';
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) return 'ts';
+  if (lower.endsWith('.js') || lower.endsWith('.jsx')) return 'js';
+  if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) return 'yaml';
+  if (lower.endsWith('.ps1')) return 'ps1';
+  if (lower.endsWith('.sh') || lower.endsWith('.bash')) return 'sh';
+  return '';
+}
+
+/// Returns a consistent file-type icon and accent color for a file path.
+({IconData icon, Color color}) fileTypeBadge(String path, ColorScheme scheme) {
+  final lower = path.toLowerCase();
+  if (lower.endsWith('.dart')) {
+    return (icon: Icons.flutter_dash_rounded, color: const Color(0xFF40C4FF));
+  }
+  if (lower.endsWith('.rs')) {
+    return (icon: Icons.memory_rounded, color: const Color(0xFFDEA584));
+  }
+  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) {
+    return (icon: Icons.code_rounded, color: const Color(0xFF3178C6));
+  }
+  if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
+    return (icon: Icons.javascript_rounded, color: const Color(0xFFF7DF1E));
+  }
+  if (lower.endsWith('.py') || lower.endsWith('.ipynb')) {
+    return (icon: Icons.data_object_rounded, color: const Color(0xFF4B8BBE));
+  }
+  if (lower.endsWith('.json')) {
+    return (icon: Icons.data_object_rounded, color: const Color(0xFFF5B041));
+  }
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
+    return (icon: Icons.tune_rounded, color: const Color(0xFFCB86FF));
+  }
+  if (lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.mdx')) {
+    return (icon: Icons.article_outlined, color: scheme.primary);
+  }
+  if (lower.endsWith('.cpp') ||
+      lower.endsWith('.cc') ||
+      lower.endsWith('.c') ||
+      lower.endsWith('.h') ||
+      lower.endsWith('.hpp')) {
+    return (icon: Icons.developer_board_rounded, color: const Color(0xFF659AD2));
+  }
+  if (lower.endsWith('.sh') || lower.endsWith('.bash') || lower.endsWith('.ps1')) {
+    return (icon: Icons.terminal_rounded, color: const Color(0xFF4CAF50));
+  }
+  return (icon: Icons.description_outlined, color: scheme.onSurfaceVariant);
+}
+
+// =============================================================================
+// 2. Real Line-based LCS Diff Engine + Collapsible Unchanged Context Blocks
+// =============================================================================
+
+enum DiffRowKind { context, added, removed, collapsed }
+
+class DiffRow {
+  const DiffRow({
+    required this.kind,
+    this.oldLine,
+    this.newLine,
+    this.text = '',
+    this.collapsedCount = 0,
+    this.hunkId = -1,
+    this.hasUpperContext = true,
+    this.hasLowerContext = true,
+    this.changedStart,
+    this.changedEnd,
+  });
+
+  final DiffRowKind kind;
+  final int? oldLine;
+  final int? newLine;
+  final String text;
+  final int collapsedCount;
+  final int hunkId;
+  final bool hasUpperContext;
+  final bool hasLowerContext;
+  final int? changedStart;
+  final int? changedEnd;
+
+  DiffRow copyWithChangedRange(int start, int end) => DiffRow(
+        kind: kind,
+        oldLine: oldLine,
+        newLine: newLine,
+        text: text,
+        collapsedCount: collapsedCount,
+        hunkId: hunkId,
+        hasUpperContext: hasUpperContext,
+        hasLowerContext: hasLowerContext,
+        changedStart: start,
+        changedEnd: end,
+      );
+}
+
+class ComputedDiff {
+  const ComputedDiff({
+    required this.rawRows,
+    required this.addedCount,
+    required this.removedCount,
+  });
+
+  final List<DiffRow> rawRows;
+  final int addedCount;
+  final int removedCount;
+
+  /// Collapses long stretches of unchanged context lines (leaving [contextLines]
+  /// around every edit) unless their hunk index is in [expandedHunks].
+  /// [partialHunkExpansions] maps hunkId -> (top lines revealed, bottom lines revealed).
+  List<DiffRow> buildVisibleRows({
+    Set<int> expandedHunks = const {},
+    Map<int, ({int top, int bottom})> partialHunkExpansions = const {},
+    int contextLines = 3,
+  }) {
+    if (rawRows.isEmpty) return const [];
+    final n = rawRows.length;
+    final keep = List<bool>.filled(n, false);
+    var anyChange = false;
+    for (var i = 0; i < n; i++) {
+      if (rawRows[i].kind != DiffRowKind.context) {
+        anyChange = true;
+        final lo = math.max(0, i - contextLines);
+        final hi = math.min(n - 1, i + contextLines);
+        for (var j = lo; j <= hi; j++) {
+          keep[j] = true;
+        }
+      }
+    }
+    if (!anyChange) return rawRows;
+
+    final out = <DiffRow>[];
+    var i = 0;
+    var hunkCounter = 0;
+    while (i < n) {
+      if (keep[i]) {
+        out.add(rawRows[i]);
+        i++;
+      } else {
+        final start = i;
+        while (i < n && !keep[i]) {
+          i++;
+        }
+        final end = i;
+        final count = end - start;
+        final hid = hunkCounter++;
+        if (count <= 2 || expandedHunks.contains(hid)) {
+          for (var k = start; k < end; k++) {
+            out.add(rawRows[k]);
+          }
+        } else {
+          final partial = partialHunkExpansions[hid];
+          final topExtra = math.min(count, partial?.top ?? 0);
+          final bottomExtra = math.min(count - topExtra, partial?.bottom ?? 0);
+          final remaining = count - topExtra - bottomExtra;
+          if (remaining <= 2) {
+            for (var k = start; k < end; k++) {
+              out.add(rawRows[k]);
+            }
+          } else {
+            for (var k = start; k < start + topExtra; k++) {
+              out.add(rawRows[k]);
+            }
+            out.add(DiffRow(
+              kind: DiffRowKind.collapsed,
+              collapsedCount: remaining,
+              hunkId: hid,
+              hasUpperContext: start > 0,
+              hasLowerContext: end < n,
+            ));
+            for (var k = end - bottomExtra; k < end; k++) {
+              out.add(rawRows[k]);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/// Runs [computeUnifiedDiff] on a background Dart Isolate so opening Review on
+/// dozens of large files never freezes the UI thread.
+Future<ComputedDiff> computeUnifiedDiffAsync(
+  String original,
+  String modified,
+) {
+  // Tiny files (< 8 KB total) finish in < 0.2ms inline without Isolate overhead.
+  if (original.length + modified.length < 8192) {
+    return Future.value(computeUnifiedDiff(original, modified));
+  }
+  return Isolate.run(() => computeUnifiedDiff(original, modified));
+}
+
+/// Computes an ordered line-by-line unified diff between [original] and [modified]
+/// using unique-line Patience anchors (O(N log N)) + flat Int32List LCS DP per gap.
+ComputedDiff computeUnifiedDiff(String original, String modified) {
+  final a = original.isEmpty ? const <String>[] : original.split('\n');
+  final b = modified.isEmpty ? const <String>[] : modified.split('\n');
+
+  final rows = <DiffRow>[];
+  var added = 0;
+  var removed = 0;
+
+  void diffSlice(int aStart, int aEnd, int bStart, int bEnd) {
+    // 1. Trim common prefix & suffix in O(N).
+    var pre = 0;
+    final minLen = math.min(aEnd - aStart, bEnd - bStart);
+    while (pre < minLen && a[aStart + pre] == b[bStart + pre]) {
+      pre++;
+    }
+    var suf = 0;
+    while (suf < (minLen - pre) &&
+        a[aEnd - 1 - suf] == b[bEnd - 1 - suf]) {
+      suf++;
+    }
+
+    for (var i = 0; i < pre; i++) {
+      rows.add(DiffRow(
+        kind: DiffRowKind.context,
+        oldLine: aStart + i + 1,
+        newLine: bStart + i + 1,
+        text: a[aStart + i],
+      ));
+    }
+
+    final amStart = aStart + pre;
+    final amEnd = aEnd - suf;
+    final bmStart = bStart + pre;
+    final bmEnd = bEnd - suf;
+    final m = amEnd - amStart;
+    final n = bmEnd - bmStart;
+
+    if (m == 0) {
+      for (var j = bmStart; j < bmEnd; j++) {
+        rows.add(DiffRow(kind: DiffRowKind.added, newLine: j + 1, text: b[j]));
+        added++;
+      }
+    } else if (n == 0) {
+      for (var i = amStart; i < amEnd; i++) {
+        rows.add(DiffRow(kind: DiffRowKind.removed, oldLine: i + 1, text: a[i]));
+        removed++;
+      }
+    } else if (m * n <= 30000) {
+      // Fast flat Int32List LCS DP (zero nested List allocations).
+      final stride = n + 1;
+      final dp = Int32List((m + 1) * stride);
+      for (var i = m - 1; i >= 0; i--) {
+        final ai = a[amStart + i];
+        final rowOff = i * stride;
+        final nextOff = (i + 1) * stride;
+        for (var j = n - 1; j >= 0; j--) {
+          if (ai == b[bmStart + j]) {
+            dp[rowOff + j] = dp[nextOff + j + 1] + 1;
+          } else {
+            final down = dp[nextOff + j];
+            final right = dp[rowOff + j + 1];
+            dp[rowOff + j] = down >= right ? down : right;
+          }
+        }
+      }
+      var i = 0;
+      var j = 0;
+      while (i < m && j < n) {
+        if (a[amStart + i] == b[bmStart + j]) {
+          rows.add(DiffRow(
+            kind: DiffRowKind.context,
+            oldLine: amStart + i + 1,
+            newLine: bmStart + j + 1,
+            text: a[amStart + i],
+          ));
+          i++;
+          j++;
+        } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+          rows.add(DiffRow(
+            kind: DiffRowKind.removed,
+            oldLine: amStart + i + 1,
+            text: a[amStart + i],
+          ));
+          removed++;
+          i++;
+        } else {
+          rows.add(DiffRow(
+            kind: DiffRowKind.added,
+            newLine: bmStart + j + 1,
+            text: b[bmStart + j],
+          ));
+          added++;
+          j++;
+        }
+      }
+      while (i < m) {
+        rows.add(DiffRow(
+          kind: DiffRowKind.removed,
+          oldLine: amStart + i + 1,
+          text: a[amStart + i],
+        ));
+        removed++;
+        i++;
+      }
+      while (j < n) {
+        rows.add(DiffRow(
+          kind: DiffRowKind.added,
+          newLine: bmStart + j + 1,
+          text: b[bmStart + j],
+        ));
+        added++;
+        j++;
+      }
+    } else {
+      // Patience unique-line anchors: split large files into tiny independent slices.
+      final aCounts = <String, int>{};
+      final aPos = <String, int>{};
+      for (var i = amStart; i < amEnd; i++) {
+        final s = a[i];
+        final c = (aCounts[s] ?? 0) + 1;
+        aCounts[s] = c;
+        if (c == 1) aPos[s] = i;
+      }
+      final bCounts = <String, int>{};
+      final bPos = <String, int>{};
+      for (var j = bmStart; j < bmEnd; j++) {
+        final s = b[j];
+        final c = (bCounts[s] ?? 0) + 1;
+        bCounts[s] = c;
+        if (c == 1) bPos[s] = j;
+      }
+      final pairs = <({int ai, int bi})>[];
+      for (var i = amStart; i < amEnd; i++) {
+        final s = a[i];
+        if (aCounts[s] == 1 && bCounts[s] == 1) {
+          pairs.add((ai: i, bi: bPos[s]!));
+        }
+      }
+      // Longest Increasing Subsequence on bi in O(K log K).
+      final anchors = _lisAnchors(pairs);
+      if (anchors.isNotEmpty) {
+        var curA = amStart;
+        var curB = bmStart;
+        for (final anc in anchors) {
+          diffSlice(curA, anc.ai, curB, anc.bi);
+          rows.add(DiffRow(
+            kind: DiffRowKind.context,
+            oldLine: anc.ai + 1,
+            newLine: anc.bi + 1,
+            text: a[anc.ai],
+          ));
+          curA = anc.ai + 1;
+          curB = anc.bi + 1;
+        }
+        diffSlice(curA, amEnd, curB, bmEnd);
+      } else {
+        // Pure fallback if zero unique anchors exist.
+        for (var i = amStart; i < amEnd; i++) {
+          rows.add(DiffRow(kind: DiffRowKind.removed, oldLine: i + 1, text: a[i]));
+          removed++;
+        }
+        for (var j = bmStart; j < bmEnd; j++) {
+          rows.add(DiffRow(kind: DiffRowKind.added, newLine: j + 1, text: b[j]));
+          added++;
+        }
+      }
+    }
+
+    for (var k = 0; k < suf; k++) {
+      final oldIdx = aEnd - suf + k;
+      final newIdx = bEnd - suf + k;
+      rows.add(DiffRow(
+        kind: DiffRowKind.context,
+        oldLine: oldIdx + 1,
+        newLine: newIdx + 1,
+        text: a[oldIdx],
+      ));
+    }
+  }
+
+  diffSlice(0, a.length, 0, b.length);
+
+  // Compute O(line.length) word-level changed ranges for paired removed/added blocks.
+  _annotateWordDiffRanges(rows);
+
+  return ComputedDiff(
+    rawRows: rows,
+    addedCount: added,
+    removedCount: removed,
+  );
+}
+
+List<({int ai, int bi})> _lisAnchors(List<({int ai, int bi})> pairs) {
+  if (pairs.isEmpty) return const [];
+  final n = pairs.length;
+  final tailsIdx = <int>[];
+  final prev = Int32List(n);
+  for (var i = 0; i < n; i++) {
+    prev[i] = -1;
+    final bi = pairs[i].bi;
+    var lo = 0;
+    var hi = tailsIdx.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (pairs[tailsIdx[mid]].bi < bi) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0) prev[i] = tailsIdx[lo - 1];
+    if (lo == tailsIdx.length) {
+      tailsIdx.add(i);
+    } else {
+      tailsIdx[lo] = i;
+    }
+  }
+  final res = <({int ai, int bi})>[];
+  var cur = tailsIdx.last;
+  while (cur >= 0) {
+    res.add(pairs[cur]);
+    cur = prev[cur];
+  }
+  return res.reversed.toList();
+}
+
+void _annotateWordDiffRanges(List<DiffRow> rows) {
+  var i = 0;
+  final n = rows.length;
+  while (i < n) {
+    if (rows[i].kind != DiffRowKind.removed) {
+      i++;
+      continue;
+    }
+    final remStart = i;
+    while (i < n && rows[i].kind == DiffRowKind.removed) {
+      i++;
+    }
+    final remEnd = i;
+    final addStart = i;
+    while (i < n && rows[i].kind == DiffRowKind.added) {
+      i++;
+    }
+    final addEnd = i;
+    final pairs = math.min(remEnd - remStart, addEnd - addStart);
+    for (var k = 0; k < pairs; k++) {
+      final r = rows[remStart + k];
+      final a = rows[addStart + k];
+      final s1 = r.text;
+      final s2 = a.text;
+      final minL = math.min(s1.length, s2.length);
+      var pre = 0;
+      while (pre < minL && s1.codeUnitAt(pre) == s2.codeUnitAt(pre)) {
+        pre++;
+      }
+      var suf = 0;
+      while (suf < (minL - pre) &&
+          s1.codeUnitAt(s1.length - 1 - suf) ==
+              s2.codeUnitAt(s2.length - 1 - suf)) {
+        suf++;
+      }
+      final rEnd = s1.length - suf;
+      final aEnd = s2.length - suf;
+      // Only annotate when lines share meaningful context (not a total rewrite).
+      if (pre + suf > 0) {
+        if (rEnd > pre) {
+          rows[remStart + k] = r.copyWithChangedRange(pre, rEnd);
+        }
+        if (aEnd > pre) {
+          rows[addStart + k] = a.copyWithChangedRange(pre, aEnd);
+        }
+      }
+    }
+  }
+}
+
+/// Applies an intraline background highlight over `[start, end)` on top of
+/// already syntax-highlighted [TextSpan]s without mutating cached spans.
+List<TextSpan> _applyWordHighlight(
+  List<TextSpan> spans,
+  int? start,
+  int? end,
+  Color? highlightBg,
+) {
+  if (start == null || end == null || highlightBg == null || start >= end) {
+    return spans;
+  }
+  final out = <TextSpan>[];
+  var offset = 0;
+  for (final sp in spans) {
+    final t = sp.text ?? '';
+    final spStart = offset;
+    final spEnd = offset + t.length;
+    offset = spEnd;
+    if (t.isEmpty || spEnd <= start || spStart >= end) {
+      out.add(sp);
+      continue;
+    }
+    final hiStart = math.max(spStart, start) - spStart;
+    final hiEnd = math.min(spEnd, end) - spStart;
+    if (hiStart > 0) {
+      out.add(TextSpan(text: t.substring(0, hiStart), style: sp.style));
+    }
+    out.add(TextSpan(
+      text: t.substring(hiStart, hiEnd),
+      style: (sp.style ?? const TextStyle()).copyWith(
+        backgroundColor: highlightBg,
+      ),
+    ));
+    if (hiEnd < t.length) {
+      out.add(TextSpan(text: t.substring(hiEnd), style: sp.style));
+    }
+  }
+  return out;
+}
+
+// =============================================================================
+// 3. 1:1 Antigravity Unified Diff Viewer & Syntax-Highlighted Code Viewer
+// =============================================================================
+
+class UnifiedDiffViewer extends StatefulWidget {
+  const UnifiedDiffViewer({
+    super.key,
+    required this.filePath,
+    required this.original,
+    required this.modified,
+    required this.fontSize,
+    this.displayDir,
+    this.embedded = false,
+    this.collapsed = false,
+    this.expandAllHunks = false,
+    this.precomputedDiff,
+    this.onToggleCollapse,
+    this.onOpenFile,
+    this.onCopyPath,
+    this.onAddLineComment,
+  });
+
+  final String filePath;
+  final String original;
+  final String modified;
+  final double fontSize;
+  final String? displayDir;
+  final bool embedded;
+  final bool collapsed;
+  final bool expandAllHunks;
+  final ComputedDiff? precomputedDiff;
+  final VoidCallback? onToggleCollapse;
+  final VoidCallback? onOpenFile;
+  final VoidCallback? onCopyPath;
+  final void Function(int lineNumber, String comment)? onAddLineComment;
+
+  @override
+  State<UnifiedDiffViewer> createState() => _UnifiedDiffViewerState();
+}
+
+class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
+  final Set<int> _expandedHunks = {};
+  final Map<int, ({int top, int bottom})> _partialHunks = {};
+  late ComputedDiff _diff;
+  int? _commentingLine;
+  final TextEditingController _commentCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _diff = widget.precomputedDiff ??
+        computeUnifiedDiff(widget.original, widget.modified);
+  }
+
+  @override
+  void dispose() {
+    _commentCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant UnifiedDiffViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.precomputedDiff != widget.precomputedDiff ||
+        oldWidget.original != widget.original ||
+        oldWidget.modified != widget.modified ||
+        oldWidget.filePath != widget.filePath) {
+      _expandedHunks.clear();
+      _partialHunks.clear();
+      _commentingLine = null;
+      _diff = widget.precomputedDiff ??
+          computeUnifiedDiff(widget.original, widget.modified);
+    }
+    if (oldWidget.expandAllHunks != widget.expandAllHunks &&
+        !widget.expandAllHunks) {
+      _expandedHunks.clear();
+      _partialHunks.clear();
+    }
+  }
+
+  void _expandPartial(int hunkId, {bool fromTop = false, int step = 10}) {
+    setState(() {
+      final cur = _partialHunks[hunkId] ?? (top: 0, bottom: 0);
+      _partialHunks[hunkId] = fromTop
+          ? (top: cur.top + step, bottom: cur.bottom)
+          : (top: cur.top, bottom: cur.bottom + step);
+    });
+  }
+
+  void _submitComment() {
+    final line = _commentingLine;
+    final text = _commentCtrl.text.trim();
+    if (line != null && text.isNotEmpty) {
+      widget.onAddLineComment?.call(line, text);
+    }
+    setState(() {
+      _commentingLine = null;
+      _commentCtrl.clear();
+    });
+  }
+
+  ({String fileName, String dirPath}) _splitPath() {
+    final normalized = widget.filePath.replaceAll('\\', '/');
+    final parts = normalized.split('/').where((s) => s.isNotEmpty).toList();
+    if (parts.isEmpty) return (fileName: widget.filePath, dirPath: '');
+    final fileName = parts.last;
+    if (widget.displayDir != null) {
+      return (fileName: fileName, dirPath: widget.displayDir!);
+    }
+    if (parts.length <= 1) return (fileName: fileName, dirPath: '');
+    final dirParts = parts.sublist(0, parts.length - 1);
+    final shortDir = dirParts.length > 3
+        ? dirParts.sublist(dirParts.length - 3).join('/')
+        : dirParts.join('/');
+    return (fileName: fileName, dirPath: shortDir);
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final badge = fileTypeBadge(widget.filePath, scheme);
+    final (:fileName, :dirPath) = _splitPath();
+
+    return Material(
+      color: scheme.surfaceContainer,
+      child: InkWell(
+        onTap: widget.onToggleCollapse,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Row(
+            children: [
+              if (widget.onToggleCollapse != null) ...[
+                Icon(
+                  widget.collapsed
+                      ? Icons.keyboard_arrow_right_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+              ],
+              Icon(badge.icon, size: 15, color: badge.color),
+              const SizedBox(width: 7),
+              Flexible(
+                flex: 0,
+                child: Text(
+                  fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              if (dirPath.isNotEmpty) ...[
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    dirPath,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                    ),
+                  ),
+                ),
+              ] else
+                const Spacer(),
+              const SizedBox(width: 8),
+              if (_diff.addedCount > 0)
+                Text(
+                  '+${_diff.addedCount}',
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                    color: const Color(0xFF4CAF50),
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              if (_diff.removedCount > 0) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '-${_diff.removedCount}',
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                    color: scheme.error,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+              if (widget.onCopyPath != null) ...[
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: 'Copy path',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: widget.onCopyPath,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.content_copy_rounded,
+                        size: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (widget.onOpenFile != null) ...[
+                const SizedBox(width: 2),
+                Tooltip(
+                  message: 'Open file',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: widget.onOpenFile,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.open_in_new_rounded,
+                        size: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCollapsedBar(BuildContext context, DiffRow row) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final showStepButtons = row.collapsedCount > 10;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
+      child: Row(
+        children: [
+          const Spacer(),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => setState(() => _expandedHunks.add(row.hunkId)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.unfold_more_rounded,
+                    size: 13,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (showStepButtons) ...[
+            const SizedBox(width: 10),
+            if (row.hasUpperContext)
+              _hunkStepButton(
+                context,
+                label: '+10',
+                tooltip: 'Show 10 lines down',
+                onTap: () => _expandPartial(row.hunkId, fromTop: true),
+              ),
+            if (row.hasUpperContext && row.hasLowerContext)
+              const SizedBox(width: 4),
+            if (row.hasLowerContext)
+              _hunkStepButton(
+                context,
+                label: '↑10',
+                tooltip: 'Show 10 lines up',
+                onTap: () => _expandPartial(row.hunkId, fromTop: false),
+              ),
+          ],
+          const Spacer(),
+        ],
+      ),
+    );
+  }
+
+  Widget _hunkStepButton(
+    BuildContext context, {
+    required String label,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(4),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: 10,
+                  fontFamily: 'Consolas',
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRow(
+    BuildContext context, {
+    required int index,
+    required DiffRow row,
+    required Brightness brightness,
+    required String lang,
+    required Color addedBg,
+    required Color removedBg,
+    required TextStyle gutterStyle,
+    required TextStyle codeStyle,
+  }) {
+    if (row.kind == DiffRowKind.collapsed) {
+      return _buildCollapsedBar(context, row);
+    }
+
+    final scheme = Theme.of(context).colorScheme;
+    final bg = switch (row.kind) {
+      DiffRowKind.added => addedBg,
+      DiffRowKind.removed => removedBg,
+      _ => null,
+    };
+    final sign = switch (row.kind) {
+      DiffRowKind.added => '+',
+      DiffRowKind.removed => '-',
+      _ => ' ',
+    };
+    final signColor = switch (row.kind) {
+      DiffRowKind.added => const Color(0xFF4CAF50),
+      DiffRowKind.removed => scheme.error,
+      _ => Colors.transparent,
+    };
+    final lineNo = row.newLine ?? row.oldLine;
+    final canComment = widget.onAddLineComment != null && lineNo != null;
+    final isCommenting = canComment && _commentingLine == lineNo;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _DiffLineRow(
+          row: row,
+          bg: bg,
+          sign: sign,
+          signColor: signColor,
+          lineNo: lineNo,
+          canComment: canComment,
+          isCommenting: isCommenting,
+          brightness: brightness,
+          lang: lang,
+          gutterStyle: gutterStyle,
+          codeStyle: codeStyle,
+          onToggleComment: canComment
+              ? () => setState(() {
+                    if (_commentingLine == lineNo) {
+                      _commentingLine = null;
+                    } else {
+                      _commentingLine = lineNo;
+                      _commentCtrl.clear();
+                    }
+                  })
+              : null,
+        ),
+        if (isCommenting)
+          Container(
+            margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: scheme.primary.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _commentCtrl,
+                    autofocus: true,
+                    onSubmitted: (_) => _submitComment(),
+                    style: Theme.of(context).textTheme.bodySmall,
+                    decoration: InputDecoration(
+                      hintText: 'Comment on line $lineNo for agent…',
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                FilledButton.tonal(
+                  onPressed: _submitComment,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                  ),
+                  child: const Text('Add'),
+                ),
+                const SizedBox(width: 2),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 15,
+                  onPressed: () => setState(() => _commentingLine = null),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final lang = languageFromPath(widget.filePath);
+    final visible = widget.expandAllHunks
+        ? _diff.rawRows
+        : _diff.buildVisibleRows(
+            expandedHunks: _expandedHunks,
+            partialHunkExpansions: _partialHunks,
+          );
+
+    final addedBg = isDark
+        ? const Color(0xFF1D4D2E).withValues(alpha: 0.45)
+        : const Color(0xFFDCFCE7);
+    final removedBg = isDark
+        ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
+        : const Color(0xFFFEE2E2);
+    final gutterStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize - 1,
+      height: 1.45,
+      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final codeStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize,
+      height: 1.45,
+    );
+
+    if (widget.embedded) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildHeader(context),
+          if (!widget.collapsed)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < visible.length; i++)
+                    _buildRow(
+                      context,
+                      index: i,
+                      row: visible[i],
+                      brightness: brightness,
+                      lang: lang,
+                      addedBg: addedBg,
+                      removedBg: removedBg,
+                      gutterStyle: gutterStyle,
+                      codeStyle: codeStyle,
+                    ),
+                ],
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildHeader(context),
+        if (!widget.collapsed)
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              itemCount: visible.length,
+              itemBuilder: (context, i) => _buildRow(
+                context,
+                index: i,
+                row: visible[i],
+                brightness: brightness,
+                lang: lang,
+                addedBg: addedBg,
+                removedBg: removedBg,
+                gutterStyle: gutterStyle,
+                codeStyle: codeStyle,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Read-only syntax-highlighted code viewer with line numbers and inline
+/// line comments (click a line number to attach a comment for the agent).
+class HighlightedCodeViewer extends StatefulWidget {
+  const HighlightedCodeViewer({
+    super.key,
+    required this.content,
+    required this.filePath,
+    required this.fontSize,
+    this.highlightStartLine,
+    this.highlightEndLine,
+    this.addedLineNumbers = const {},
+    this.onAddLineComment,
+  });
+
+  final String content;
+  final String filePath;
+  final double fontSize;
+  final int? highlightStartLine;
+  final int? highlightEndLine;
+  final Set<int> addedLineNumbers;
+  final void Function(int lineNumber, String comment)? onAddLineComment;
+
+  @override
+  State<HighlightedCodeViewer> createState() => _HighlightedCodeViewerState();
+}
+
+class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
+  int? _commentingLine;
+  final TextEditingController _commentCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+
+  double get _lineHeight => (widget.fontSize * 1.45).ceilToDouble() + 1.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleScrollToHighlight();
+  }
+
+  @override
+  void didUpdateWidget(covariant HighlightedCodeViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filePath != widget.filePath ||
+        oldWidget.highlightStartLine != widget.highlightStartLine) {
+      _scheduleScrollToHighlight();
+    }
+  }
+
+  void _scheduleScrollToHighlight() {
+    final targetLine = widget.highlightStartLine;
+    if (targetLine == null || targetLine <= 1) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final desired = ((targetLine - 4).clamp(0, 1000000) * _lineHeight);
+      final clamped = desired.clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+      _scrollCtrl.animateTo(
+        clamped,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _commentCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submitComment() {
+    final line = _commentingLine;
+    final text = _commentCtrl.text.trim();
+    if (line != null && text.isNotEmpty) {
+      widget.onAddLineComment?.call(line, text);
+    }
+    setState(() {
+      _commentingLine = null;
+      _commentCtrl.clear();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
+    final lang = languageFromPath(widget.filePath);
+    final lines = widget.content.split('\n');
+    final gutterWidth = math.max(34.0, (lines.length.toString().length * 9.0) + 12);
+    final hiStart = widget.highlightStartLine;
+    final hiEnd = widget.highlightEndLine ?? hiStart;
+
+    final gutterStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize - 1,
+      height: 1.45,
+      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final codeStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize,
+      height: 1.45,
+    );
+
+    return SelectionArea(
+      child: ListView.builder(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        itemCount: lines.length,
+        itemBuilder: (context, i) {
+          final lineNo = i + 1;
+          final isCommenting = _commentingLine == lineNo;
+          final isHighlighted =
+              hiStart != null && hiEnd != null && lineNo >= hiStart && lineNo <= hiEnd;
+          final isAdded = widget.addedLineNumbers.contains(lineNo);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                color: isHighlighted
+                    ? scheme.primary.withValues(alpha: 0.16)
+                    : null,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectionContainer.disabled(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 3,
+                            height: _lineHeight - 1,
+                            margin: const EdgeInsets.only(right: 4),
+                            decoration: BoxDecoration(
+                              color: isAdded
+                                  ? const Color(0xFF4CAF50)
+                                  : (isHighlighted
+                                      ? scheme.primary
+                                      : Colors.transparent),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                          Tooltip(
+                            message: widget.onAddLineComment != null
+                                ? 'Comment on line $lineNo'
+                                : '',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(4),
+                              onTap: widget.onAddLineComment == null
+                                  ? null
+                                  : () => setState(() {
+                                        if (_commentingLine == lineNo) {
+                                          _commentingLine = null;
+                                        } else {
+                                          _commentingLine = lineNo;
+                                          _commentCtrl.clear();
+                                        }
+                                      }),
+                              child: SizedBox(
+                                width: gutterWidth,
+                                child: Text(
+                                  '$lineNo',
+                                  textAlign: TextAlign.right,
+                                  style: isCommenting || isHighlighted
+                                      ? gutterStyle.copyWith(
+                                          color: scheme.primary,
+                                          fontWeight: FontWeight.w700,
+                                        )
+                                      : gutterStyle,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: highlightCodeLineCached(
+                            lines[i],
+                            brightness: brightness,
+                            baseStyle: codeStyle,
+                            language: lang,
+                          ),
+                        ),
+                        softWrap: false,
+                        overflow: TextOverflow.clip,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isCommenting)
+                Container(
+                  margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: scheme.primary.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _commentCtrl,
+                          autofocus: true,
+                          onSubmitted: (_) => _submitComment(),
+                          style: Theme.of(context).textTheme.bodySmall,
+                          decoration: InputDecoration(
+                            hintText: 'Comment on line $lineNo for agent…',
+                            border: InputBorder.none,
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.tonal(
+                        onPressed: _submitComment,
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                        ),
+                        child: const Text('Add'),
+                      ),
+                      const SizedBox(width: 2),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 15,
+                        onPressed: () => setState(() => _commentingLine = null),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Single diff code row with isolated hover state and zero nested Scrollables.
+/// Hovering a row rebuilds ONLY this single row, keeping 60-120 FPS on huge diffs.
+class _DiffLineRow extends StatefulWidget {
+  const _DiffLineRow({
+    required this.row,
+    required this.bg,
+    required this.sign,
+    required this.signColor,
+    required this.lineNo,
+    required this.canComment,
+    required this.isCommenting,
+    required this.brightness,
+    required this.lang,
+    required this.gutterStyle,
+    required this.codeStyle,
+    this.wordHighlightBg,
+    this.hScrollOffset,
+    this.height,
+    this.onToggleComment,
+  });
+
+  final DiffRow row;
+  final Color? bg;
+  final String sign;
+  final Color signColor;
+  final int? lineNo;
+  final bool canComment;
+  final bool isCommenting;
+  final Brightness brightness;
+  final String lang;
+  final TextStyle gutterStyle;
+  final TextStyle codeStyle;
+  final Color? wordHighlightBg;
+  final ValueNotifier<double>? hScrollOffset;
+  final double? height;
+  final VoidCallback? onToggleComment;
+
+  @override
+  State<_DiffLineRow> createState() => _DiffLineRowState();
+}
+
+class _DiffLineRowState extends State<_DiffLineRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final showAddBtn = widget.canComment && (_hovered || widget.isCommenting);
+    final baseSpans = highlightCodeLineCached(
+      widget.row.text,
+      brightness: widget.brightness,
+      baseStyle: widget.codeStyle,
+      language: widget.lang,
+    );
+    final spans = _applyWordHighlight(
+      baseSpans,
+      widget.row.changedStart,
+      widget.row.changedEnd,
+      widget.wordHighlightBg,
+    );
+
+    final codeWidget = Text.rich(
+      TextSpan(children: spans),
+      maxLines: 1,
+      softWrap: false,
+      overflow: TextOverflow.clip,
+    );
+
+    return MouseRegion(
+      onEnter: widget.canComment ? (_) => setState(() => _hovered = true) : null,
+      onExit: widget.canComment ? (_) => setState(() => _hovered = false) : null,
+      child: Container(
+        height: widget.height,
+        color: widget.bg,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.centerLeft,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            SelectionContainer.disabled(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 38,
+                    child: Text(
+                      widget.lineNo?.toString() ?? '',
+                      textAlign: TextAlign.right,
+                      style: widget.gutterStyle,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 20,
+                    child: showAddBtn
+                        ? Tooltip(
+                            message: 'Comment on line ${widget.lineNo}',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(4),
+                              onTap: widget.onToggleComment,
+                              child: Center(
+                                child: Container(
+                                  width: 15,
+                                  height: 15,
+                                  decoration: BoxDecoration(
+                                    color: scheme.primary,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Icon(
+                                    Icons.add_rounded,
+                                    size: 12,
+                                    color: scheme.onPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : Text(
+                            widget.sign,
+                            textAlign: TextAlign.center,
+                            style: widget.gutterStyle.copyWith(
+                              color: widget.signColor,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: ClipRect(
+                child: widget.hScrollOffset == null
+                    ? codeWidget
+                    : ValueListenableBuilder<double>(
+                        valueListenable: widget.hScrollOffset!,
+                        child: codeWidget,
+                        builder: (_, dx, child) => dx == 0
+                            ? child!
+                            : Transform.translate(
+                                offset: Offset(-dx, 0),
+                                child: child,
+                              ),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Immutable descriptor for one file inside [VirtualizedReviewDiffList].
+class ReviewDiffFile {
+  const ReviewDiffFile({
+    required this.uri,
+    required this.filePath,
+    required this.fileName,
+    required this.displayDir,
+    required this.diff,
+    required this.collapsed,
+    this.accepted = false,
+    this.loading = false,
+    this.customCardBuilder,
+  });
+
+  final String uri;
+  final String filePath;
+  final String fileName;
+  final String displayDir;
+  final ComputedDiff diff;
+  final bool collapsed;
+  final bool accepted;
+  final bool loading;
+  final WidgetBuilder? customCardBuilder;
+}
+
+/// High-performance virtualized multi-file stacked diff viewer for Antigravity 2.0
+/// Review mode. Uses a single [CustomScrollView] with one [SliverList.builder]
+/// per file so Flutter only mounts the ~35-50 visible rows on screen regardless
+/// of how many files or thousands of lines changed.
+class VirtualizedReviewDiffList extends StatefulWidget {
+  const VirtualizedReviewDiffList({
+    super.key,
+    required this.files,
+    required this.fontSize,
+    required this.expandAllHunks,
+    required this.onToggleFileCollapse,
+    required this.onOpenFile,
+    required this.onCopyPath,
+    required this.onAddLineComment,
+    this.onAcceptFile,
+    this.onRevertFile,
+    this.onRevertHunk,
+    this.scrollController,
+    this.padding = EdgeInsets.zero,
+  });
+
+  final List<ReviewDiffFile> files;
+  final double fontSize;
+  final bool expandAllHunks;
+  final ValueChanged<String> onToggleFileCollapse;
+  final ValueChanged<String> onOpenFile;
+  final ValueChanged<String> onCopyPath;
+  final void Function(String uri, String filePath, int lineNumber, String comment)
+      onAddLineComment;
+  final ValueChanged<String>? onAcceptFile;
+  final ValueChanged<String>? onRevertFile;
+  final void Function(String uri, int hunkIndex)? onRevertHunk;
+  final ScrollController? scrollController;
+  final EdgeInsets padding;
+
+  @override
+  State<VirtualizedReviewDiffList> createState() =>
+      VirtualizedReviewDiffListState();
+}
+
+class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
+  static const double _kHeaderHeight = 36.0;
+  static const double _kCollapsedBarHeight = 28.0;
+  static const double _kFileGap = 10.0;
+
+  late final ScrollController _scrollCtrl;
+  bool _ownsScrollCtrl = false;
+  final Map<String, Set<int>> _expandedHunksByUri = {};
+  final Map<String, Map<int, ({int top, int bottom})>> _partialHunksByUri = {};
+  final Map<String, Set<int>> _acceptedHunksByUri = {};
+  String? _commentingUri;
+  int? _commentingLine;
+  final TextEditingController _commentCtrl = TextEditingController();
+  final ValueNotifier<double> _hScrollOffset = ValueNotifier<double>(0.0);
+
+  double get _rowHeight => (widget.fontSize * 1.45).ceilToDouble() + 2.0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.scrollController != null) {
+      _scrollCtrl = widget.scrollController!;
+    } else {
+      _scrollCtrl = ScrollController();
+      _ownsScrollCtrl = true;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant VirtualizedReviewDiffList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expandAllHunks != widget.expandAllHunks &&
+        !widget.expandAllHunks) {
+      _expandedHunksByUri.clear();
+      _partialHunksByUri.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _commentCtrl.dispose();
+    _hScrollOffset.dispose();
+    if (_ownsScrollCtrl) {
+      _scrollCtrl.dispose();
+    }
+    super.dispose();
+  }
+
+  List<DiffRow> _visibleRowsFor(ReviewDiffFile f) {
+    if (f.collapsed) return const [];
+    if (widget.expandAllHunks) return f.diff.rawRows;
+    return f.diff.buildVisibleRows(
+      expandedHunks: _expandedHunksByUri[f.uri] ?? const {},
+      partialHunkExpansions: _partialHunksByUri[f.uri] ?? const {},
+    );
+  }
+
+  /// Smoothly scrolls to [uri] in O(N_files) using exact row/header heights
+  /// even when the target file is offscreen and not yet mounted.
+  void scrollToFile(String uri) {
+    if (!_scrollCtrl.hasClients) return;
+    double offset = widget.padding.top;
+    final rowH = _rowHeight;
+    for (final f in widget.files) {
+      if (f.uri == uri) break;
+      offset += _kHeaderHeight;
+      if (!f.collapsed) {
+        final rows = _visibleRowsFor(f);
+        for (final r in rows) {
+          offset += r.kind == DiffRowKind.collapsed ? _kCollapsedBarHeight : rowH;
+        }
+        offset += 8.0; // bottom card padding
+      }
+      offset += _kFileGap;
+    }
+    final maxExtent = _scrollCtrl.position.maxScrollExtent;
+    _scrollCtrl.animateTo(
+      offset.clamp(0.0, maxExtent),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _expandPartial(String uri, int hunkId, {bool fromTop = false, int step = 10}) {
+    setState(() {
+      final map = _partialHunksByUri.putIfAbsent(uri, () => {});
+      final cur = map[hunkId] ?? (top: 0, bottom: 0);
+      map[hunkId] = fromTop
+          ? (top: cur.top + step, bottom: cur.bottom)
+          : (top: cur.top, bottom: cur.bottom + step);
+    });
+  }
+
+  void _submitComment(ReviewDiffFile file) {
+    final line = _commentingLine;
+    final text = _commentCtrl.text.trim();
+    if (line != null && text.isNotEmpty) {
+      widget.onAddLineComment(file.uri, file.filePath, line, text);
+    }
+    setState(() {
+      _commentingUri = null;
+      _commentingLine = null;
+      _commentCtrl.clear();
+    });
+  }
+
+  Widget _buildFileHeader(BuildContext context, ReviewDiffFile f) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final badge = fileTypeBadge(f.filePath, scheme);
+    final radius = f.collapsed
+        ? BorderRadius.circular(12)
+        : const BorderRadius.vertical(top: Radius.circular(12));
+
+    return Material(
+      color: scheme.surfaceContainer,
+      borderRadius: radius,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => widget.onToggleFileCollapse(f.uri),
+        child: SizedBox(
+          height: _kHeaderHeight,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                Icon(
+                  f.collapsed
+                      ? Icons.keyboard_arrow_right_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Icon(badge.icon, size: 15, color: badge.color),
+                const SizedBox(width: 7),
+                Flexible(
+                  flex: 0,
+                  child: Text(
+                    f.fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+                if (f.displayDir.isNotEmpty) ...[
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      f.displayDir,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+                const SizedBox(width: 8),
+                if (f.diff.addedCount > 0)
+                  Text(
+                    '+${f.diff.addedCount}',
+                    style: textTheme.labelSmall?.copyWith(
+                      fontFamily: 'Consolas',
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFF4CAF50),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                if (f.diff.removedCount > 0) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '-${f.diff.removedCount}',
+                    style: textTheme.labelSmall?.copyWith(
+                      fontFamily: 'Consolas',
+                      fontWeight: FontWeight.w600,
+                      color: scheme.error,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                if (widget.onAcceptFile != null) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: f.accepted ? 'Accepted (click to unmark)' : 'Accept file',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => widget.onAcceptFile!(f.uri),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          f.accepted
+                              ? Icons.check_circle_rounded
+                              : Icons.check_rounded,
+                          size: 14,
+                          color: f.accepted
+                              ? const Color(0xFF4CAF50)
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.onRevertFile != null) ...[
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: 'Revert file changes',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: () => widget.onRevertFile!(f.uri),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.undo_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: 'Copy path',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => widget.onCopyPath(f.filePath),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.content_copy_rounded,
+                        size: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Tooltip(
+                  message: 'Open file',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => widget.onOpenFile(f.uri),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.open_in_new_rounded,
+                        size: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCollapsedBar(BuildContext context, String uri, DiffRow row) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final showStepButtons = row.collapsedCount > 10;
+
+    return Container(
+      height: _kCollapsedBarHeight,
+      color: scheme.surface,
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Container(
+        color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Row(
+          children: [
+            const Spacer(),
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => setState(() {
+                _expandedHunksByUri.putIfAbsent(uri, () => {}).add(row.hunkId);
+              }),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.unfold_more_rounded,
+                      size: 13,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (showStepButtons) ...[
+              const SizedBox(width: 10),
+              if (row.hasUpperContext)
+                _stepPill(
+                  context,
+                  label: '+10',
+                  tooltip: 'Show 10 lines down',
+                  onTap: () => _expandPartial(uri, row.hunkId, fromTop: true),
+                ),
+              if (row.hasUpperContext && row.hasLowerContext)
+                const SizedBox(width: 4),
+              if (row.hasLowerContext)
+                _stepPill(
+                  context,
+                  label: '↑10',
+                  tooltip: 'Show 10 lines up',
+                  onTap: () => _expandPartial(uri, row.hunkId, fromTop: false),
+                ),
+            ],
+            const Spacer(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _stepPill(
+    BuildContext context, {
+    required String label,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(4),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  fontSize: 10,
+                  fontFamily: 'Consolas',
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final addedBg = isDark
+        ? const Color(0xFF1D4D2E).withValues(alpha: 0.45)
+        : const Color(0xFFDCFCE7);
+    final removedBg = isDark
+        ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
+        : const Color(0xFFFEE2E2);
+    final gutterStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize - 1,
+      height: 1.45,
+      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final codeStyle = TextStyle(
+      fontFamily: 'Consolas',
+      fontSize: widget.fontSize,
+      height: 1.45,
+    );
+    final rowH = _rowHeight;
+    final hPad = EdgeInsets.only(
+      left: widget.padding.left,
+      right: widget.padding.right,
+    );
+
+    final slivers = <Widget>[
+      if (widget.padding.top > 0)
+        SliverToBoxAdapter(child: SizedBox(height: widget.padding.top)),
+    ];
+
+    for (final f in widget.files) {
+      if (f.customCardBuilder != null) {
+        slivers.add(
+          SliverPadding(
+            padding: hPad,
+            sliver: SliverToBoxAdapter(
+              child: f.customCardBuilder!(context),
+            ),
+          ),
+        );
+        slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
+        continue;
+      }
+      final lang = languageFromPath(f.filePath);
+      final visible = _visibleRowsFor(f);
+      // Map the first visible row index of each contiguous change block to its hunk index.
+      final hunkStartRowToIdx = <int, int>{};
+      if (widget.onRevertHunk != null && visible.isNotEmpty) {
+        var hIdx = 0;
+        var inChange = false;
+        for (var vi = 0; vi < visible.length; vi++) {
+          final k = visible[vi].kind;
+          if (k == DiffRowKind.added || k == DiffRowKind.removed) {
+            if (!inChange) {
+              hunkStartRowToIdx[vi] = hIdx++;
+              inChange = true;
+            }
+          } else {
+            inChange = false;
+          }
+        }
+      }
+      slivers.add(
+        SliverPadding(
+          padding: hPad,
+          sliver: SliverToBoxAdapter(
+            child: _buildFileHeader(context, f),
+          ),
+        ),
+      );
+      if (!f.collapsed && f.loading) {
+        slivers.add(
+          SliverPadding(
+            padding: hPad,
+            sliver: SliverToBoxAdapter(
+              child: Container(
+                height: 44,
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  borderRadius: const BorderRadius.vertical(
+                    bottom: Radius.circular(12),
+                  ),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Computing diff…',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      } else if (!f.collapsed && visible.isNotEmpty) {
+        slivers.add(
+          SliverPadding(
+            padding: hPad,
+            sliver: SliverList.builder(
+              itemCount: visible.length,
+              itemBuilder: (context, idx) {
+                final row = visible[idx];
+                if (row.kind == DiffRowKind.collapsed) {
+                  return _buildCollapsedBar(context, f.uri, row);
+                }
+                final hunkIdxForRow = hunkStartRowToIdx[idx];
+                final hunkAccepted = hunkIdxForRow != null &&
+                    (_acceptedHunksByUri[f.uri]?.contains(hunkIdxForRow) ?? false);
+                final bg = switch (row.kind) {
+                  DiffRowKind.added => addedBg,
+                  DiffRowKind.removed => removedBg,
+                  _ => scheme.surface,
+                };
+                final sign = switch (row.kind) {
+                  DiffRowKind.added => '+',
+                  DiffRowKind.removed => '-',
+                  _ => ' ',
+                };
+                final signColor = switch (row.kind) {
+                  DiffRowKind.added => const Color(0xFF4CAF50),
+                  DiffRowKind.removed => scheme.error,
+                  _ => Colors.transparent,
+                };
+                final wordHiBg = switch (row.kind) {
+                  DiffRowKind.added => isDark
+                      ? const Color(0xFF2EA043).withValues(alpha: 0.42)
+                      : const Color(0xFF86EFAC),
+                  DiffRowKind.removed => isDark
+                      ? const Color(0xFFF85149).withValues(alpha: 0.42)
+                      : const Color(0xFFFCA5A5),
+                  _ => null,
+                };
+                final lineNo = row.newLine ?? row.oldLine;
+                final isCommenting =
+                    lineNo != null && _commentingUri == f.uri && _commentingLine == lineNo;
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hunkIdxForRow != null && widget.onRevertHunk != null)
+                      SelectionContainer.disabled(
+                        child: Container(
+                          color: scheme.surfaceContainerLow,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            children: [
+                              Text(
+                                'Hunk ${hunkIdxForRow + 1}',
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      fontSize: 10.5,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                              ),
+                              const Spacer(),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(5),
+                                onTap: () => setState(() {
+                                  final set = _acceptedHunksByUri.putIfAbsent(
+                                    f.uri,
+                                    () => {},
+                                  );
+                                  if (!set.add(hunkIdxForRow)) {
+                                    set.remove(hunkIdxForRow);
+                                  }
+                                }),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        hunkAccepted
+                                            ? Icons.check_circle_rounded
+                                            : Icons.check_rounded,
+                                        size: 12,
+                                        color: const Color(0xFF4CAF50),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        hunkAccepted ? 'Accepted' : 'Accept',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              fontSize: 10.5,
+                                              color: const Color(0xFF4CAF50),
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(5),
+                                onTap: () => widget.onRevertHunk!(f.uri, hunkIdxForRow),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.undo_rounded,
+                                        size: 12,
+                                        color: scheme.error,
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        'Revert',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelSmall
+                                            ?.copyWith(
+                                              fontSize: 10.5,
+                                              color: scheme.error,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ColoredBox(
+                      color: scheme.surface,
+                      child: _DiffLineRow(
+                        row: row,
+                        bg: bg,
+                        wordHighlightBg: wordHiBg,
+                        hScrollOffset: _hScrollOffset,
+                        sign: sign,
+                        signColor: signColor,
+                        lineNo: lineNo,
+                        canComment: lineNo != null,
+                        isCommenting: isCommenting,
+                        brightness: brightness,
+                        lang: lang,
+                        gutterStyle: gutterStyle,
+                        codeStyle: codeStyle,
+                        height: rowH,
+                        onToggleComment: lineNo != null
+                            ? () => setState(() {
+                                  if (_commentingUri == f.uri &&
+                                      _commentingLine == lineNo) {
+                                    _commentingUri = null;
+                                    _commentingLine = null;
+                                  } else {
+                                    _commentingUri = f.uri;
+                                    _commentingLine = lineNo;
+                                    _commentCtrl.clear();
+                                  }
+                                })
+                            : null,
+                      ),
+                    ),
+                    if (isCommenting)
+                      ColoredBox(
+                        color: scheme.surface,
+                        child: Container(
+                          margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: scheme.primary.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _commentCtrl,
+                                  autofocus: true,
+                                  onSubmitted: (_) => _submitComment(f),
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                  decoration: InputDecoration(
+                                    hintText: 'Comment on line $lineNo for agent…',
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              FilledButton.tonal(
+                                onPressed: () => _submitComment(f),
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                ),
+                                child: const Text('Add'),
+                              ),
+                              const SizedBox(width: 2),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                iconSize: 15,
+                                onPressed: () => setState(() {
+                                  _commentingUri = null;
+                                  _commentingLine = null;
+                                }),
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+        slivers.add(
+          SliverPadding(
+            padding: hPad,
+            sliver: SliverToBoxAdapter(
+              child: Container(
+                height: 8,
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  borderRadius: const BorderRadius.vertical(
+                    bottom: Radius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
+    }
+
+    if (widget.padding.bottom > 0) {
+      slivers.add(
+        SliverToBoxAdapter(child: SizedBox(height: widget.padding.bottom)),
+      );
+    }
+
+    return Listener(
+      onPointerSignal: (signal) {
+        if (signal is PointerScrollEvent) {
+          final isShift = HardwareKeyboard.instance.isShiftPressed;
+          final dx = signal.scrollDelta.dx != 0
+              ? signal.scrollDelta.dx
+              : (isShift ? signal.scrollDelta.dy : 0.0);
+          if (dx != 0) {
+            _hScrollOffset.value = (_hScrollOffset.value + dx).clamp(0.0, 1600.0);
+          }
+        }
+      },
+      child: SelectionArea(
+        child: CustomScrollView(
+          controller: _scrollCtrl,
+          slivers: slivers,
+        ),
+      ),
+    );
+  }
+}

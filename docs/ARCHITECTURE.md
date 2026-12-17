@@ -1,0 +1,47 @@
+# Архитектура AgyClient
+
+## Общая схема
+
+AgyClient состоит из двух слоёв, соединённых через C-ABI FFI:
+
+```text
+Flutter UI (Dart, Material Design 3 Expressive / kequi)
+    │
+    │  dart:ffi (agy_core) + опрос очереди событий / async RPC
+    ▼
+Rust Core (rust/src/lib.rs, service.rs, connect.rs, server.rs)
+    │
+    │  HTTPS / HTTP2 ConnectRPC v1 + x-codeium-csrf-token
+    ▼
+language_server (standalone binary, управляется жизненным циклом ядра)
+```
+
+## 1. Rust-ядро (`rust/src/`)
+
+- **`server.rs`**: поиск установленного или управляемого `language_server`, запуск процесса с `--standalone --override_ide_name antigravity --subclient_type hub --https_server_port 0 --app_data_dir antigravity --enable_sidecars`. На Windows дочерний процесс привязывается к Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), чтобы гарантированно завершаться при закрытии или падении клиента.
+- **`connect.rs`**: локальный HTTPS/HTTP2 клиент ConnectRPC v1. Поддерживает unary JSON (`application/json`) и server-streaming (`application/connect+json` с 5-байтовым фреймингом `[flags:1][len:4 BE]`).
+- **`service.rs`**: Tokio runtime, диспетчер асинхронных RPC-вызовов и подписок (`StreamAgentStateUpdates`, `JetboxSubscribeToSummaries`, `StreamTerminalOutput`, `WatchVersionControlState`).
+- **`config.rs`**: хранение настроек клиента, изоляция профилей аккаунтов (отдельный `USERPROFILE`/`HOME` для OAuth-токенов при общем `--gemini_dir` для чатов, проектов, MCP и скиллов) и синхронизация `userSettings` с `~/.gemini/config/config.json`.
+- **`clipboard.rs`**: нативное чтение `CF_HDROP`, `PNG` и `CF_DIB` из буфера обмена Windows для вставки скриншотов и файлов по `Ctrl+V`.
+
+## 2. Состояние и модели (`lib/core/`)
+
+- **`models.dart`**:
+  - `ChatStep`: разбор шагов траектории (`userInput`, `plannerResponse`, `runCommand`, `viewFile`, `codeAction`, `search`, `mcpTool`, `notifyUser`, `taskBoundary`, `updateSteps`, `updateFocus`).
+  - `PendingAttachment`: медиа-вложения в формате `exa.codeium_common_pb.Media` (`mimeType`, `inlineData`, `description`) и кэш `decodeBase64Cached` для UI.
+  - `ProjectItem` и `ConversationSummary`: фильтрация внутренних/служебных траекторий (`isHiddenFromSidebar`, `isInternalProject`).
+- **`agy_controller.dart`**:
+  - Единый `ChangeNotifier` с `SplayTreeMap<int, ChatStep>` и покадровым кэшированием списков (`activeSteps`, `splitSteps`, `visibleProjects`).
+  - Оптимистичная отправка сообщений и вложений, агрегация токенов хода (`turnTokenUsageForStep`), прямое обновление квот `refreshQuota(forceRefresh: true)`.
+  - Полноценный Git-клиент поверх `git` CLI и RPC (`Fetch`, `Pull`, `Push`, ветки, `Discard`, `Stash`, `git log`, `git worktree`).
+
+## 3. Интерфейс (`lib/ui/`)
+
+- **`app_shell.dart`**: трёхколоночный каркас с плавным перетаскиваемым разделителем на `ValueNotifier` (без лишних перестроек дерева при ресайзе), поиском по проектам и диалогам, модальными настройками и `SplitChatPane` для `/btw`.
+- **`chat_page.dart`**: виртуализированная обратная лента, группировка шагов по фазам `update_focus` (`WorkStepsGroupCard` с 1-секундным таймером), живые карточки `update_steps`, раскрываемый список `N files changed` для каждого хода, поиск `Ctrl+F`, предпросмотр картинок по клику.
+- **`inspector_panel.dart` + `code_syntax.dart` + `editor_tools.dart`**:
+  - `Overview`: `Context Window`, быстрая навигация, `Side Questions`, `Background Tasks`, `Goals`, `Artifacts`.
+  - `Review`: `VirtualizedReviewDiffList` (один `CustomScrollView` со `SliverList.builder` на файл), фоновый расчёт диффов в `Isolate.run` (`computeUnifiedDiffAsync`) через Patience-якоря и плоский `Int32List` LCS, word-level подсветка, `SelectionArea`, горизонтальный скролл без вложенных `ScrollView`, гранулярный `Accept`/`Revert` по файлам и ханкам, `VisualImageDiffCard`.
+  - `Files`: `CodeEditingController` с подсветкой синтаксиса, автоотступами, скобками, `Find & Replace`, полнотекстовым `grep`, поиском символов и Split-просмотром.
+  - `Terminal`: `AnsiTerminalView` с разбором SGR-цветов и прямой передачей клавиш в PTY.
+  - `Sidecars`: `NativeSidecarsPanel` (Android Device Hub через `adb` / `emulator` и Compose `@Preview` через `android preview render`).
