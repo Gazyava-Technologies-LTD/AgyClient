@@ -233,13 +233,23 @@ pub(crate) struct ProcessGroup {
 #[cfg(unix)]
 impl ProcessGroup {
     fn new(id: u32) -> Option<Self> {
+        let pid: libc::pid_t = id.try_into().ok()?;
+        if pid <= 0 {
+            return None;
+        }
         Some(Self {
-            id: id.try_into().ok()?,
+            id: pid,
             kill_on_drop: true,
         })
     }
 
     fn signal(&self, signal: libc::c_int) -> std::io::Result<()> {
+        if self.id <= 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to signal non-positive process group",
+            ));
+        }
         // The child's PID is positive. Its negative value addresses the whole process group.
         if unsafe { libc::kill(-self.id, signal) } == 0 {
             return Ok(());
@@ -248,6 +258,9 @@ impl ProcessGroup {
     }
 
     fn exists(&self) -> bool {
+        if self.id <= 0 {
+            return false;
+        }
         match self.signal(0) {
             Ok(()) => true,
             Err(error) => error.raw_os_error() != Some(libc::ESRCH),
@@ -758,5 +771,22 @@ mod tests {
             extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_group_guards_against_zero_id() {
+        assert!(ProcessGroup::new(0).is_none());
+        let mut positive = ProcessGroup::new(12345).unwrap();
+        positive.kill_on_drop = false;
+
+        let zero_group = ProcessGroup {
+            id: 0,
+            kill_on_drop: true,
+        };
+        let err = zero_group.signal(libc::SIGTERM).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!zero_group.exists());
+        drop(zero_group);
     }
 }

@@ -773,6 +773,7 @@ impl AgyService {
                         last_error: Some(error.to_string()),
                         ..ServerStatus::default()
                     };
+                    current.abort_streams();
                     current.terminate_previous(&Handle::current());
                     current.set_status(&events, status);
                     return;
@@ -789,6 +790,7 @@ impl AgyService {
         method: String,
         body_json: String,
     ) -> CoreResult<()> {
+        crate::connect::check_rpc_body_size(body_json.len(), "stream")?;
         let mut current = self.server.lock().unwrap();
         let client = current
             .running
@@ -1450,5 +1452,103 @@ mod tests {
         let sv = serde_json::to_value(&sev).unwrap();
         assert_eq!(sv["type"], "streamMessage");
         assert_eq!(sv["streamId"], "agent_state");
+    }
+
+    #[test]
+    fn start_stream_rejects_oversized_body_before_server_check() {
+        let service = AgyService::new().unwrap();
+        let huge_body = format!(r#"{{"blob":"{}"}}"#, "a".repeat(16 * 1024 * 1024));
+        let error = service
+            .start_stream(
+                "s1".to_string(),
+                "svc".to_string(),
+                "StreamUpdates".to_string(),
+                huge_body,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error, CoreError::InvalidInput(msg) if msg.contains("RPC request body too large"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitor_server_aborts_active_streams_on_process_exit() {
+        let service = AgyService::new().unwrap();
+        service.rt.block_on(async {
+            let child = tokio::process::Command::new("sh")
+                .args(["-c", "exit 3"])
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let running = RunningServer {
+                pid: child.id(),
+                child,
+                port: 12345,
+                csrf_token: "test".to_string(),
+                binary_path: PathBuf::from("sh"),
+                client: ConnectClient::new(12345, "test".to_string()).unwrap(),
+                process_group: None,
+            };
+
+            assert!(service
+                .events
+                .lock()
+                .unwrap()
+                .push_sized(stream_message("agent_state", json!(0)), MAX_STREAM_BYTES_PER_ID)
+                .is_none());
+
+            let parked_events = Arc::clone(&service.events);
+            let parked_server = Arc::clone(&service.server);
+            let parked = tokio::spawn(async move {
+                AgyService::push_stream_event_into(
+                    &parked_server,
+                    1,
+                    &parked_events,
+                    "agent_state",
+                    json!(999),
+                    1,
+                )
+                .await
+            });
+
+            {
+                let mut server = service.server.lock().unwrap();
+                server.generation = 1;
+                server.running = Some(running);
+                server.subscriptions.insert(
+                    "agent_state".to_string(),
+                    Subscription {
+                        generation: 1,
+                        task: parked.abort_handle(),
+                    },
+                );
+            }
+            tokio::task::yield_now().await;
+
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                AgyService::monitor_server(
+                    Arc::clone(&service.server),
+                    Arc::clone(&service.events),
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+
+            assert!(service.server.lock().unwrap().subscriptions.is_empty());
+            assert!(parked.await.unwrap_err().is_cancelled());
+
+            let drained = service.poll_events();
+            assert!(matches!(
+                drained.as_slice(),
+                [
+                    CoreEvent::StreamMessage { stream_id, payload },
+                    CoreEvent::ServerStatus { status },
+                ] if stream_id == "agent_state" && *payload == json!(0) && status.state == "error"
+            ));
+            assert!(service.poll_events().is_empty());
+        });
     }
 }
