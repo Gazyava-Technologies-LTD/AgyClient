@@ -31,7 +31,8 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   List<({String serial, String state, String model})> _adbDevices = const [];
   List<String> _avds = const [];
   String? _selectedSerial;
-  Uint8List? _screenPng;
+  ({Uint8List png, Size size})? _screen;
+  int _screenRequest = 0;
   String? _deviceError;
 
   bool _loadingPreviews = false;
@@ -93,8 +94,10 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     setState(() {
       _adbDevices = devices;
       _avds = avds;
-      if (_selectedSerial == null && devices.isNotEmpty) {
-        _selectedSerial = devices.first.serial;
+      if (!devices.any((device) => device.serial == _selectedSerial)) {
+        _selectedSerial = devices.firstOrNull?.serial;
+        _screen = null;
+        _screenRequest++;
       }
       _loadingDevices = false;
     });
@@ -106,18 +109,24 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   Future<void> _captureAdbScreen() async {
     final serial = _selectedSerial;
     if (serial == null) return;
+    final request = ++_screenRequest;
     try {
       final res = await Process.run(
         'adb',
         ['-s', serial, 'exec-out', 'screencap', '-p'],
         stdoutEncoding: null,
       );
-      if (res.exitCode == 0 && res.stdout is List<int> && mounted) {
-        final bytes = Uint8List.fromList(res.stdout as List<int>);
-        if (bytes.length > 64) {
-          setState(() => _screenPng = bytes);
-        }
+      if (!mounted || request != _screenRequest ||
+          res.exitCode != 0 || res.stdout is! List<int>) {
+        return;
       }
+      final bytes = Uint8List.fromList(res.stdout as List<int>);
+      // The PNG IHDR chunk stores the frame dimensions in big-endian order.
+      if (bytes.length < 24 || String.fromCharCodes(bytes, 12, 16) != 'IHDR') return;
+      final header = ByteData.sublistView(bytes, 16, 24);
+      final size = Size(header.getUint32(0).toDouble(), header.getUint32(4).toDouble());
+      if (size.isEmpty) return;
+      setState(() => _screen = (png: bytes, size: size));
     } catch (_) {}
   }
 
@@ -127,23 +136,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     try {
       await Process.run('adb', ['-s', serial, 'shell', 'input', 'keyevent', '$keycode']);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      await _captureAdbScreen();
+      if (mounted && serial == _selectedSerial) await _captureAdbScreen();
     } catch (_) {}
   }
 
-  Future<void> _sendAdbTapFraction(double fx, double fy) async {
-    final serial = _selectedSerial;
-    if (serial == null) return;
+  Future<void> _sendAdbTap(String serial, int x, int y) async {
+    if (serial != _selectedSerial) return;
     try {
-      final sizeRes = await Process.run('adb', ['-s', serial, 'shell', 'wm', 'size']);
-      final m = RegExp(r'(\d+)x(\d+)').firstMatch(sizeRes.stdout.toString());
-      final w = m != null ? int.parse(m.group(1)!) : 1080;
-      final h = m != null ? int.parse(m.group(2)!) : 2400;
-      final x = (fx * w).round();
-      final y = (fy * h).round();
       await Process.run('adb', ['-s', serial, 'shell', 'input', 'tap', '$x', '$y']);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      await _captureAdbScreen();
+      if (mounted && serial == _selectedSerial) await _captureAdbScreen();
     } catch (_) {}
   }
 
@@ -295,6 +297,8 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
+    final screen = _screen;
+    final serial = _selectedSerial;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -333,7 +337,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                   label: Text('${d.model} (${d.state})'),
                   selected: _selectedSerial == d.serial,
                   onSelected: (_) {
-                    setState(() => _selectedSerial = d.serial);
+                    if (d.serial != _selectedSerial) {
+                      setState(() {
+                        _selectedSerial = d.serial;
+                        _screen = null;
+                      });
+                    }
                     _captureAdbScreen();
                   },
                 ),
@@ -360,7 +369,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
             color: scheme.surface,
             borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
             clipBehavior: Clip.antiAlias,
-            child: _screenPng == null
+            child: screen == null || serial == null
                 ? Center(
                     child: Text(
                       _adbDevices.isEmpty
@@ -374,24 +383,10 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 : Column(
                     children: [
                       Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, c) => GestureDetector(
-                            onTapUp: (d) {
-                              if (c.maxWidth > 0 && c.maxHeight > 0) {
-                                _sendAdbTapFraction(
-                                  d.localPosition.dx / c.maxWidth,
-                                  d.localPosition.dy / c.maxHeight,
-                                );
-                              }
-                            },
-                            child: Center(
-                              child: Image.memory(
-                                _screenPng!,
-                                fit: BoxFit.contain,
-                                gaplessPlayback: true,
-                              ),
-                            ),
-                          ),
+                        child: AndroidScreenPreview(
+                          png: screen.png,
+                          frameSize: screen.size,
+                          onTap: (x, y) => _sendAdbTap(serial, x, y),
                         ),
                       ),
                       Container(
@@ -513,4 +508,49 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       ],
     );
   }
+}
+
+/// Maps touches inside a painted Android screenshot to ADB pixel coordinates.
+class AndroidScreenPreview extends StatelessWidget {
+  const AndroidScreenPreview({
+    super.key,
+    required this.png,
+    required this.frameSize,
+    required this.onTap,
+  });
+
+  final Uint8List png;
+  final Size frameSize;
+  final void Function(int x, int y) onTap;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.constrainSizeAndAttemptToPreserveAspectRatio(
+          frameSize,
+        );
+        return Image.memory(
+          png,
+          width: size.width,
+          height: size.height,
+          fit: BoxFit.contain,
+          frameBuilder: (context, child, frame, _) {
+            if (frame == null) return child;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (details) {
+                final point = details.localPosition;
+                if (!(Offset.zero & size).contains(point)) return;
+                final x = (point.dx / size.width * frameSize.width).floor();
+                final y = (point.dy / size.height * frameSize.height).floor();
+                onTap(x, y);
+              },
+              child: child,
+            );
+          },
+        );
+      },
+    ),
+  );
 }
