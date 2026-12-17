@@ -1,0 +1,2 @@
+# Allow CRLF in the Windows-authored extensions page, retaining whitespace checks.
+lib/ui/pages/extensions_page.dart whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
