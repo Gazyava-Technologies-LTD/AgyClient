@@ -63,7 +63,10 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
 
     return OverlayPortal(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
+      overlayChildBuilder: (context) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context),
+      ),
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -40,6 +41,60 @@ class PopoverMotion extends StatelessWidget {
         );
       },
       child: child,
+    );
+  }
+}
+
+/// Portal children share the shell's shortcut ancestors. Keep focus and
+/// keyboard navigation inside the menu until it closes.
+class PopoverFocus extends StatefulWidget {
+  const PopoverFocus({super.key, required this.onDismiss, required this.child});
+
+  final VoidCallback onDismiss;
+  final Widget child;
+
+  @override
+  State<PopoverFocus> createState() => _PopoverFocusState();
+}
+
+class _PopoverFocusState extends State<PopoverFocus> {
+  final _scope = FocusScopeNode(debugLabel: 'Popover');
+  final _shortcuts = ShortcutManager(
+    shortcuts: WidgetsApp.defaultShortcuts,
+    modal: true,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    // Wait for the portal to attach its focus scope. Preserve child autofocus.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_scope.hasFocus) _scope.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    _scope.dispose();
+    _shortcuts.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Shortcuts.manager(
+      manager: _shortcuts,
+      child: FocusScope(
+        node: _scope,
+        onKeyEvent: (_, event) {
+          if (event.logicalKey != LogicalKeyboardKey.escape) {
+            return KeyEventResult.ignored;
+          }
+          if (event is KeyDownEvent) widget.onDismiss();
+          return KeyEventResult.handled;
+        },
+        child: widget.child,
+      ),
     );
   }
 }

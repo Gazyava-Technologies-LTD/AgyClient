@@ -12,6 +12,7 @@ const String kPresetTurbo = 'AGENT_PERMISSION_PRESET_TURBO';
 class PermissionPickerButton extends StatefulWidget {
   const PermissionPickerButton({
     super.key,
+    this.compact = false,
     required this.effectivePreset,
     required this.globalPreset,
     required this.onSelected,
@@ -20,6 +21,8 @@ class PermissionPickerButton extends StatefulWidget {
   final String effectivePreset;
   final String globalPreset;
   final ValueChanged<String> onSelected;
+
+  final bool compact;
 
   @override
   State<PermissionPickerButton> createState() => _PermissionPickerButtonState();
@@ -52,7 +55,10 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
 
     return OverlayPortal(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
+      overlayChildBuilder: (context) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context),
+      ),
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(
@@ -61,31 +67,41 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: _toggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(meta.icon, size: 15, color: scheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Text(
-                    meta.label,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w500,
+            child: widget.compact
+                ? Tooltip(
+                    message: meta.label,
+                    child: SizedBox.square(
+                      dimension: 32,
+                      child: Center(
+                        child: Icon(meta.icon, size: 16, color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(meta.icon, size: 15, color: scheme.onSurfaceVariant),
+                        const SizedBox(width: 6),
+                        Text(
+                          meta.label,
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          _portalCtrl.isShowing
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    _portalCtrl.isShowing
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
           ),
         ),
       ),

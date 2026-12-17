@@ -14,6 +14,7 @@ import 'popover_motion.dart';
 class ModelPickerButton extends StatefulWidget {
   const ModelPickerButton({
     super.key,
+    this.compact = false,
     required this.models,
     required this.selected,
     required this.quotaGroups,
@@ -30,6 +31,8 @@ class ModelPickerButton extends StatefulWidget {
   final ValueChanged<ModelOption> onSelected;
   final VoidCallback? onRefreshQuota;
   final bool refreshingQuota;
+
+  final bool compact;
 
   @override
   State<ModelPickerButton> createState() => _ModelPickerButtonState();
@@ -130,7 +133,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
     return OverlayPortal(
       controller: _portalCtrl,
-      overlayChildBuilder: (overlayCtx) => _buildOverlay(overlayCtx),
+      overlayChildBuilder: (context) => PopoverFocus(
+        onDismiss: _closePopover,
+        child: _buildOverlay(context),
+      ),
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(
@@ -141,49 +147,72 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: widget.models.isEmpty ? null : _togglePopover,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (sel != null) ...[
-                    ModelProviderGlyph(
-                      familyName: sel.familyName,
-                      provider: sel.provider,
-                      size: 16,
+            child: widget.compact
+                ? Tooltip(
+                    message: sel?.label ?? family,
+                    child: SizedBox.square(
+                      dimension: 32,
+                      child: Center(
+                        child: sel == null
+                            ? Icon(Icons.auto_awesome_rounded, size: 16, color: scheme.primary)
+                            : ModelProviderGlyph(
+                                familyName: sel.familyName,
+                                provider: sel.provider,
+                                size: 16,
+                              ),
+                      ),
                     ),
-                    const SizedBox(width: 7),
-                  ] else ...[
-                    Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
-                    const SizedBox(width: 6),
-                  ],
-                  Text(
-                    family,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
-                        ),
-                  ),
-                  if (variant.isNotEmpty) ...[
-                    const SizedBox(width: 5),
-                    Text(
-                      variant,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                  )
+                : Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (sel != null) ...[
+                          ModelProviderGlyph(
+                            familyName: sel.familyName,
+                            provider: sel.provider,
+                            size: 16,
                           ),
+                          const SizedBox(width: 7),
+                        ] else ...[
+                          Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
+                          const SizedBox(width: 6),
+                        ],
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          child: Text(
+                            family,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(fontWeight: FontWeight.w600, color: scheme.onSurface),
+                          ),
+                        ),
+                        if (variant.isNotEmpty) ...[
+                          const SizedBox(width: 5),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 76),
+                            child: Text(
+                              variant,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 2),
+                        Icon(
+                          _portalCtrl.isShowing
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
-                  ],
-                  const SizedBox(width: 2),
-                  Icon(
-                    _portalCtrl.isShowing
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
                   ),
-                ],
-              ),
-            ),
           ),
         ),
       ),

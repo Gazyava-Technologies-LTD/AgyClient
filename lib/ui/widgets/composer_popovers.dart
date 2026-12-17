@@ -56,7 +56,10 @@ class _AddContextButtonState extends State<AddContextButton> {
     final scheme = Theme.of(context).colorScheme;
     return OverlayPortal(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
+      overlayChildBuilder: (context) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context),
+      ),
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(
@@ -279,7 +282,10 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
 
     return OverlayPortal(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
+      overlayChildBuilder: (context) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context),
+      ),
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(
@@ -506,7 +512,10 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
 
     return OverlayPortal(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
+      overlayChildBuilder: (context) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context),
+      ),
       child: CompositedTransformTarget(
         link: _layerLink,
         child: Material(
