@@ -530,16 +530,28 @@ impl AgyService {
 
     fn queue_server_start(&self, opts: StartServerOptions) -> JoinHandle<CoreResult<ServerStatus>> {
         let settings = self.get_settings();
-        let explicit = opts.binary_path.or(settings.language_server_path);
-        let binary = discover_language_server_binary_in(
-            explicit.as_deref(),
-            settings.managed_backends_dir.as_deref(),
-        )
-        .ok_or_else(|| {
-            CoreError::BinaryNotFound(explicit.unwrap_or_else(|| {
-                "Antigravity language_server binary not found in default locations".to_string()
-            }))
-        });
+        let binary = if let Some(path) = opts
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            let binary = PathBuf::from(path);
+            binary
+                .is_file()
+                .then_some(binary)
+                .ok_or_else(|| CoreError::BinaryNotFound(path.to_string()))
+        } else {
+            discover_language_server_binary_in(
+                settings.language_server_path.as_deref(),
+                settings.managed_backends_dir.as_deref(),
+            )
+            .ok_or_else(|| {
+                CoreError::BinaryNotFound(settings.language_server_path.unwrap_or_else(|| {
+                    "Antigravity language_server binary not found in default locations".to_string()
+                }))
+            })
+        };
         let initial_status = match &binary {
             Ok(path) => ServerStatus {
                 state: "starting".to_string(),
@@ -1211,6 +1223,28 @@ mod tests {
             service.poll_events().as_slice(),
             [CoreEvent::RpcResult { ok: false, .. }]
         ));
+    }
+
+    #[test]
+    fn explicit_missing_backend_does_not_fall_back_to_discovered_binary() {
+        let directory = tempfile::tempdir().unwrap();
+        let available = directory.path().join("available");
+        let missing = directory.path().join("missing");
+        std::fs::write(&available, "").unwrap();
+        let service = AgyService::new().unwrap();
+        service.settings.lock().unwrap().language_server_path =
+            Some(available.to_string_lossy().into_owned());
+        assert_eq!(service.discover_binary().as_deref(), available.to_str());
+        let error = service
+            .start_server(StartServerOptions {
+                binary_path: Some(missing.to_string_lossy().into_owned()),
+                ..StartServerOptions::default()
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error, CoreError::BinaryNotFound(path) if path == missing.to_string_lossy())
+        );
+        assert_eq!(service.get_status().state, "error");
     }
 
     #[cfg(unix)]
