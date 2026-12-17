@@ -29,6 +29,7 @@
           pubspecLock = lib.importJSON ./nix/pubspec.lock.json;
           buildInputs = libraries;
           nativeBuildInputs = [ pkgs.clang ];
+          runtimeDependencies = [ pkgs.libglvnd ];
           preBuild = ''
             mkdir -p rust/target/release
             cp ${core}/lib/libagy_core.so rust/target/release/
@@ -50,6 +51,7 @@
           cargo rustc clippy rustfmt git
         ];
         buildInputs = libraries;
+        LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.libglvnd ];
       };
     };
 }

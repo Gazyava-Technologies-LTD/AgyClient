@@ -38,6 +38,8 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/AgyCli
 | Windows x64 | `AgyClient-windows-x64.zip` | `agy_client.exe` |
 | Linux x64 (Ubuntu 24.04 or compatible) | `AgyClient-linux-x64.tar.gz` | `./agy_client` |
 
+On Ubuntu 24.04, install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
+
 Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 
 ### Nix and NixOS
