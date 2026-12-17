@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../widgets/ansi_terminal_view.dart';
+import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/dialog_lifecycle.dart';
 import '../widgets/editor_tools.dart';
@@ -2047,7 +2048,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                           return KeyEventResult.ignored;
                                         }
                                         final keyboard = HardwareKeyboard.instance;
-                                        if (keyboard.isControlPressed || keyboard.isMetaPressed) {
+                                        if ((keyboard.isControlPressed &&
+                                                !keyboard.isAltPressed) ||
+                                            keyboard.isMetaPressed) {
                                           if (event.logicalKey == LogicalKeyboardKey.keyS) {
                                             ctrl.saveOpenedFile();
                                             return KeyEventResult.handled;
@@ -2058,14 +2061,29 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                           }
                                           return KeyEventResult.ignored;
                                         }
+                                        if (isImeComposing(_editorCtrl.value)) {
+                                          return KeyEventResult.ignored;
+                                        }
                                         if (event.logicalKey == LogicalKeyboardKey.tab) {
-                                          _editorCtrl.insertTab();
-                                          ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          final before = _editorCtrl.text;
+                                          if (keyboard.isShiftPressed) {
+                                            _editorCtrl.outdent();
+                                          } else {
+                                            _editorCtrl.insertTab();
+                                          }
+                                          if (_editorCtrl.text != before) {
+                                            ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          }
                                           return KeyEventResult.handled;
                                         }
-                                        if (event.logicalKey == LogicalKeyboardKey.enter) {
+                                        if (event.logicalKey == LogicalKeyboardKey.enter ||
+                                            event.logicalKey ==
+                                                LogicalKeyboardKey.numpadEnter) {
+                                          final before = _editorCtrl.text;
                                           _editorCtrl.insertNewlineWithAutoIndent();
-                                          ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          if (_editorCtrl.text != before) {
+                                            ctrl.updateOpenedFileContent(_editorCtrl.text);
+                                          }
                                           return KeyEventResult.handled;
                                         }
                                         final ch = event.character;

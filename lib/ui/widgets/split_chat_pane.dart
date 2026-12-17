@@ -96,7 +96,11 @@ class _SplitChatPaneState extends State<SplitChatPane> {
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (!isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
+    if (!isChatSendKey(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
       return KeyEventResult.ignored;
     }
     _send();

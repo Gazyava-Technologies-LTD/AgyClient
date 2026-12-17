@@ -36,29 +36,116 @@ class CodeEditingController extends TextEditingController {
     "'": "'",
   };
 
+  List<int> _selectedLineStarts(String t, TextSelection sel) {
+    final starts = <int>[];
+    var ls = _lineStart(t, sel.start);
+    while (true) {
+      starts.add(ls);
+      if (sel.isCollapsed) break;
+      final nl = t.indexOf('\n', ls);
+      if (nl == -1 || nl + 1 >= sel.end) break;
+      ls = nl + 1;
+    }
+    return starts;
+  }
+
   /// Inserts 2 spaces at the current caret or indents all selected lines.
   void insertTab() {
     final sel = selection;
-    if (!sel.isValid) return;
     final t = text;
+    if (!sel.isValid || sel.start < 0 || sel.end > t.length) return;
     if (sel.isCollapsed) {
       final next = t.replaceRange(sel.start, sel.end, '  ');
       value = value.copyWith(
         text: next,
         selection: TextSelection.collapsed(offset: sel.start + 2),
+        composing: TextRange.empty,
       );
       return;
     }
-    final lineStart = _lineStart(t, sel.start);
-    final block = t.substring(lineStart, sel.end);
-    final indented = block.split('\n').map((l) => '  $l').join('\n');
-    final next = t.replaceRange(lineStart, sel.end, indented);
+    final starts = _selectedLineStarts(t, sel);
+    final buf = StringBuffer();
+    var cursor = 0;
+    for (final ls in starts) {
+      buf.write(t.substring(cursor, ls));
+      buf.write('  ');
+      cursor = ls;
+    }
+    buf.write(t.substring(cursor));
+    final next = buf.toString();
+    final newStart = sel.start + 2;
+    final newEnd = sel.end + 2 * starts.length;
+    final reversed = sel.baseOffset > sel.extentOffset;
     value = value.copyWith(
       text: next,
       selection: TextSelection(
-        baseOffset: sel.start + 2,
-        extentOffset: lineStart + indented.length,
+        baseOffset: reversed ? newEnd : newStart,
+        extentOffset: reversed ? newStart : newEnd,
       ),
+      composing: TextRange.empty,
+    );
+  }
+
+  int _outdentCountAt(String t, int lineStart) {
+    if (t.startsWith('  ', lineStart)) return 2;
+    if (lineStart < t.length &&
+        (t.codeUnitAt(lineStart) == 0x20 || t.codeUnitAt(lineStart) == 0x09)) {
+      return 1;
+    }
+    return 0;
+  }
+
+  /// Removes up to 2 leading spaces (or 1 leading tab) from the current or
+  /// selected lines.
+  void outdent() {
+    final sel = selection;
+    final t = text;
+    if (!sel.isValid || sel.start < 0 || sel.end > t.length) return;
+    final starts = _selectedLineStarts(t, sel);
+    final removes = <int>[
+      for (final ls in starts) _outdentCountAt(t, ls),
+    ];
+    var totalRemoved = 0;
+    for (final r in removes) {
+      totalRemoved += r;
+    }
+    if (totalRemoved == 0) {
+      if (value.composing.isValid) {
+        value = value.copyWith(composing: TextRange.empty);
+      }
+      return;
+    }
+
+    final buf = StringBuffer();
+    var cursor = 0;
+    var removedBeforeStart = 0;
+    var removedBeforeEnd = 0;
+    for (var i = 0; i < starts.length; i++) {
+      final ls = starts[i];
+      final remove = removes[i];
+      if (i == 0 && sel.start > ls) {
+        removedBeforeStart = math.min(remove, sel.start - ls);
+      }
+      if (sel.end > ls) {
+        removedBeforeEnd += math.min(remove, sel.end - ls);
+      }
+      buf.write(t.substring(cursor, ls));
+      cursor = ls + remove;
+    }
+    buf.write(t.substring(cursor));
+    final next = buf.toString();
+    final newStart = sel.start - removedBeforeStart;
+    final newEnd = math.max(newStart, sel.end - removedBeforeEnd);
+    final reversed = sel.baseOffset > sel.extentOffset;
+    value = value.copyWith(
+      text: next,
+      selection: sel.isCollapsed
+          ? TextSelection.collapsed(offset: newStart)
+          : TextSelection(
+              baseOffset: reversed ? newEnd : newStart,
+              extentOffset: reversed ? newStart : newEnd,
+            ),
+      composing: TextRange.empty,
     );
   }
 
@@ -66,8 +153,8 @@ class CodeEditingController extends TextEditingController {
   /// (and adding +2 spaces after `{`, `:`, or `(`).
   void insertNewlineWithAutoIndent() {
     final sel = selection;
-    if (!sel.isValid) return;
     final t = text;
+    if (!sel.isValid || sel.start < 0 || sel.end > t.length) return;
     final lineStart = _lineStart(t, sel.start);
     final curLine = t.substring(lineStart, sel.start);
     final indentMatch = RegExp(r'^[\t ]*').firstMatch(curLine);
@@ -76,16 +163,18 @@ class CodeEditingController extends TextEditingController {
     if (trimmed.endsWith('{') || trimmed.endsWith(':') || trimmed.endsWith('(')) {
       indent = '$indent  ';
     }
-    final insertion = '\n$indent';
+    final newline = t.contains('\r\n') ? '\r\n' : '\n';
+    final insertion = '$newline$indent';
     final next = t.replaceRange(sel.start, sel.end, insertion);
     value = value.copyWith(
       text: next,
       selection: TextSelection.collapsed(offset: sel.start + insertion.length),
+      composing: TextRange.empty,
     );
   }
 
   int _lineStart(String text, int offset) =>
-      offset == 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1;
+      offset <= 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1;
 
   /// Auto-closes opening bracket/quote pairs (`(`, `[`, `{`, `"`, `'`).
   /// Returns true if handled.
@@ -93,24 +182,29 @@ class CodeEditingController extends TextEditingController {
     final close = _autoClosePairs[ch];
     if (close == null) return false;
     final sel = selection;
-    if (!sel.isValid) return false;
     final t = text;
+    if (!sel.isValid || sel.start < 0 || sel.end > t.length) return false;
     if (sel.isCollapsed) {
       final next = t.replaceRange(sel.start, sel.end, '$ch$close');
       value = value.copyWith(
         text: next,
         selection: TextSelection.collapsed(offset: sel.start + 1),
+        composing: TextRange.empty,
       );
       return true;
     }
     final wrapped = '$ch${t.substring(sel.start, sel.end)}$close';
     final next = t.replaceRange(sel.start, sel.end, wrapped);
+    final newStart = sel.start + 1;
+    final newEnd = sel.end + 1;
+    final reversed = sel.baseOffset > sel.extentOffset;
     value = value.copyWith(
       text: next,
       selection: TextSelection(
-        baseOffset: sel.start + 1,
-        extentOffset: sel.end + 1,
+        baseOffset: reversed ? newEnd : newStart,
+        extentOffset: reversed ? newStart : newEnd,
       ),
+      composing: TextRange.empty,
     );
     return true;
   }
@@ -127,9 +221,15 @@ class CodeEditingController extends TextEditingController {
     );
     final pattern = searchPattern;
     final matchBg = Theme.of(context).colorScheme.primary.withValues(alpha: 0.32);
+    final showComposing = withComposing &&
+        value.isComposingRangeValid &&
+        !value.composing.isCollapsed;
+    final composingStart = showComposing ? value.composing.start : -1;
+    final composingEnd = showComposing ? value.composing.end : -1;
 
     final lines = text.split('\n');
     final children = <InlineSpan>[];
+    var lineOffset = 0;
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i];
       var spans = highlightCodeLineCached(
@@ -141,12 +241,56 @@ class CodeEditingController extends TextEditingController {
       if (pattern != null) {
         spans = _highlightSearchMatches(spans, line, pattern, matchBg);
       }
+      if (showComposing &&
+          composingEnd > lineOffset &&
+          composingStart < lineOffset + line.length) {
+        final localStart = math.max(0, composingStart - lineOffset);
+        final localEnd = math.min(line.length, composingEnd - lineOffset);
+        spans = _underlineComposingRange(spans, localStart, localEnd);
+      }
       children.addAll(spans);
+      lineOffset += line.length;
       if (i + 1 < lines.length) {
         children.add(TextSpan(text: '\n', style: baseStyle));
+        lineOffset += 1;
       }
     }
     return TextSpan(style: baseStyle, children: children);
+  }
+
+  List<TextSpan> _underlineComposingRange(
+    List<TextSpan> spans,
+    int start,
+    int end,
+  ) {
+    if (start >= end) return spans;
+    final out = <TextSpan>[];
+    var cursor = 0;
+    for (final sp in spans) {
+      final t = sp.text ?? '';
+      final spStart = cursor;
+      final spEnd = cursor + t.length;
+      cursor = spEnd;
+      if (t.isEmpty || spEnd <= start || spStart >= end) {
+        out.add(sp);
+        continue;
+      }
+      final hiStart = math.max(start, spStart) - spStart;
+      final hiEnd = math.min(end, spEnd) - spStart;
+      if (hiStart > 0) {
+        out.add(TextSpan(text: t.substring(0, hiStart), style: sp.style));
+      }
+      out.add(TextSpan(
+        text: t.substring(hiStart, hiEnd),
+        style: (sp.style ?? const TextStyle()).copyWith(
+          decoration: TextDecoration.underline,
+        ),
+      ));
+      if (hiEnd < t.length) {
+        out.add(TextSpan(text: t.substring(hiEnd), style: sp.style));
+      }
+    }
+    return out;
   }
 
   List<TextSpan> _highlightSearchMatches(

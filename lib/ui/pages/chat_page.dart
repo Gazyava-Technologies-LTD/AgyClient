@@ -346,6 +346,10 @@ class _ChatPageState extends State<ChatPage> {
       return KeyEventResult.ignored;
     }
 
+    if (isImeComposing(_inputCtrl.value)) {
+      return KeyEventResult.ignored;
+    }
+
     // Keyboard navigation when the @ mention popover is open.
     final mentionMatches = _matchingMentions(widget.controller);
     if (mentionMatches.isNotEmpty) {
@@ -405,14 +409,22 @@ class _ChatPageState extends State<ChatPage> {
         final chosen =
             slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
         if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase() ||
-            !isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
+            !isChatSendKey(
+              event,
+              widget.controller.settings.sendKeyMode,
+              value: _inputCtrl.value,
+            )) {
           _applySlashCommand(chosen);
           return KeyEventResult.handled;
         }
       }
     }
 
-    if (isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
+    if (isChatSendKey(
+      event,
+      widget.controller.settings.sendKeyMode,
+      value: _inputCtrl.value,
+    )) {
       _submit();
       return KeyEventResult.handled;
     }
