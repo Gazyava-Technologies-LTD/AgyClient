@@ -79,8 +79,10 @@ class AgyController extends ChangeNotifier {
 
   // Server & settings
   ServerStatus _serverStatus = const ServerStatus();
-  int _serverContext = 0;
   ClientSettings _settings = const ClientSettings();
+  int _serverContext = 0;
+  String? _startingProfileId;
+  String? _serverProfileId;
   String? _discoveredBinaryPath;
   final List<String> _logs = [];
 
@@ -88,8 +90,9 @@ class AgyController extends ChangeNotifier {
   AuthStatus _authStatus = const AuthStatus();
   String? _loginUrl;
   bool _loginInProgress = false;
-  bool _loginCancelledByUser = false;
+  int _loginAttempt = 0;
   String? _autoLoginProfileId;
+  String? _loginReturnProfileId;
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
   String _plannerMode = 'planning'; // planning | fast
@@ -108,6 +111,8 @@ class AgyController extends ChangeNotifier {
   BackendUpdateStatus _backendUpdateStatus = const BackendUpdateStatus();
   bool _backendUpdateBannerDismissed = false;
   bool _checkingBackendUpdates = false;
+  int _backendUpdateRequest = 0;
+  String? _switchingBackendPath;
   bool _applyingBackendUpdate = false;
   String? _installingBackendVersion;
   String _backendInstallStage = '';
@@ -265,13 +270,12 @@ class AgyController extends ChangeNotifier {
     final isolatedProfiles = <AccountProfile>[];
     for (final a in rawIsolated) {
       final emailKey = a.email.trim().toLowerCase();
-      if (emailKey.isEmpty) {
-        if (a.id == _settings.activeAccountId) {
-          isolatedProfiles.add(a);
-        }
+      if (a.id == _settings.activeAccountId) {
+        isolatedProfiles.add(a);
+        if (emailKey.isNotEmpty) seenEmails.add(emailKey);
         continue;
       }
-      if (seenEmails.contains(emailKey)) {
+      if (emailKey.isEmpty || seenEmails.contains(emailKey)) {
         continue;
       }
       seenEmails.add(emailKey);
@@ -721,7 +725,7 @@ class AgyController extends ChangeNotifier {
       discoveredBinaryPath: _discoveredBinaryPath,
       managedRootOverride: managedBackendsOverrideDir,
     );
-    final currentVersion = detectInstalledAntigravityVersion(activePath);
+    final currentVersion = _serverStatus.isError ? '' : detectInstalledAntigravityVersion(activePath);
     final latest = _backendUpdateStatus.latestVersion;
     final updateAvailable = currentVersion.isNotEmpty &&
         latest.isNotEmpty &&
@@ -753,23 +757,24 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> checkBackendUpdates({bool silent = false}) async {
-    if (_checkingBackendUpdates) return;
+    if (_checkingBackendUpdates || _serverStatus.isStarting) return;
+    final request = ++_backendUpdateRequest;
     _checkingBackendUpdates = true;
     notifyListeners();
-    final binaryPath = activeBackendBinaryPath;
+    final binaryPath = _serverStatus.isError ? null : activeBackendBinaryPath;
     try {
       final status = await checkAntigravityBackendUpdates(
         binaryPath: binaryPath,
         discoveredBinaryPath: _discoveredBinaryPath,
         managedRootOverride: managedBackendsOverrideDir,
       );
-      if (_disposed) return;
+      if (_disposed || request != _backendUpdateRequest) return;
       _backendUpdateStatus = status;
       if (_backendUpdateStatus.updateAvailable) {
         _backendUpdateBannerDismissed = false;
       }
     } catch (e) {
-      if (_disposed) return;
+      if (_disposed || request != _backendUpdateRequest) return;
       if (!silent) {
         final installed = scanInstalledBackends(
           activeBinaryPath: binaryPath,
@@ -785,28 +790,28 @@ class AgyController extends ChangeNotifier {
         );
       }
     } finally {
-      _checkingBackendUpdates = false;
-      if (!_disposed) {
+      if (!_disposed && request == _backendUpdateRequest) {
+        _checkingBackendUpdates = false;
         notifyListeners();
       }
     }
+  }
+
+  void _invalidateBackendUpdateCheck() {
+    _backendUpdateRequest++;
+    _checkingBackendUpdates = false;
   }
 
   Future<void> switchBackendBinary(String binaryPath) async {
     final trimmed = binaryPath.trim();
     if (trimmed.isEmpty) return;
     final wasRunning = _serverStatus.isRunning || _serverStatus.isStarting;
-    updateClientSettings(_settings.copyWith(languageServerPath: trimmed));
-    _refreshLocalBackendsState();
-    _backendUpdateBannerDismissed = !_backendUpdateStatus.updateAvailable;
-    final ver = _backendUpdateStatus.currentVersion;
-    _setInAppNotice(
-      ver.isNotEmpty
-          ? 'Switched language_server to v$ver.'
-          : 'Updated language_server binary path.',
-    );
+    if (!_saveClientSettings(_settings.copyWith(languageServerPath: trimmed))) return;
     if (wasRunning && _backend.isNativeLoaded) {
+      _switchingBackendPath = trimmed;
       startServer(binaryPath: trimmed);
+    } else {
+      _setInAppNotice('Updated language_server binary path.');
     }
   }
 
@@ -1121,6 +1126,8 @@ class AgyController extends ChangeNotifier {
       _settings = _backend.init(dataDir: dataDir);
       _discoveredBinaryPath = _backend.discoverBinary();
       _serverStatus = _backend.getServerStatus();
+      if (_serverStatus.isRunning) _serverProfileId = activeAccount.id;
+      if (_serverStatus.isStarting) _startingProfileId = activeAccount.id;
       _logs.clear();
       _backend.getServerLogs().forEach(_appendLog);
       _refreshLocalBackendsState();
@@ -1167,9 +1174,18 @@ class AgyController extends ChangeNotifier {
         isolated: active.isolated,
       );
       _serverContext++;
+      _clearWatches();
+      _loginAttempt++;
+      _loginInProgress = false;
+      _loginUrl = null;
+      _invalidateBackendUpdateCheck();
+      _startingProfileId = active.id;
+      _serverProfileId = null;
+      _clearPendingRpcs('Server restarted');
       _resetTerminals();
-      _serverStatus = _backend.getServerStatus();
+      _applyServerStatus(_backend.getServerStatus());
     } catch (e) {
+      _switchingBackendPath = null;
       _lastError = e.toString();
     }
     notifyListeners();
@@ -1177,15 +1193,69 @@ class AgyController extends ChangeNotifier {
 
   void stopServer() {
     try {
-      _serverStatus = _backend.stopServer();
+      final status = _backend.stopServer();
       _serverContext++;
-      _resetTerminals();
       _clearWatches();
+      _loginAttempt++;
+      _loginInProgress = false;
+      _loginUrl = null;
+      _invalidateBackendUpdateCheck();
+      _startingProfileId = null;
+      _serverProfileId = null;
+      _applyServerStatus(status);
+      _resetTerminals();
       _clearPendingRpcs('Server stopped');
     } catch (e) {
       _lastError = e.toString();
     }
     notifyListeners();
+  }
+
+  void _applyServerStatus(ServerStatus status) {
+    final previous = _serverStatus;
+    final serverChanged = previous.isRunning &&
+        (!status.isRunning || previous.pid != status.pid || previous.port != status.port);
+    if (serverChanged) {
+      _serverContext++;
+      _loginAttempt++;
+      _loginInProgress = false;
+      _loginUrl = null;
+      _busy = false;
+      _refreshingQuota = false;
+      _clearWatches();
+      _resetTerminals();
+      _resetWorkspaceWatch();
+    }
+    final newlyRunning = status.isRunning &&
+        (!previous.isRunning || serverChanged || _serverProfileId == null ||
+            previous.binaryPath != status.binaryPath);
+    _serverStatus = status;
+    if (status.isRunning) {
+      _serverProfileId = _startingProfileId ?? _serverProfileId;
+      _startingProfileId = null;
+    } else {
+      _serverProfileId = null;
+      if (!status.isStarting) _startingProfileId = null;
+    }
+    if (status.lastError?.isNotEmpty == true) _lastError = status.lastError;
+    if (!status.isStarting && (_switchingBackendPath != null ||
+        previous.binaryPath != status.binaryPath || previous.state != status.state)) {
+      _invalidateBackendUpdateCheck();
+      _refreshLocalBackendsState();
+    }
+    if (!status.isStarting && _switchingBackendPath != null) {
+      final requested = _switchingBackendPath!;
+      _switchingBackendPath = null;
+      final path = activeBackendBinaryPath;
+      if (status.isRunning && path != null && p.equals(p.absolute(requested), p.absolute(path))) {
+        _backendUpdateBannerDismissed = !_backendUpdateStatus.updateAvailable;
+        final version = _backendUpdateStatus.currentVersion;
+        _setInAppNotice(version.isEmpty
+            ? 'Switched language_server binary.'
+            : 'Switched language_server to v$version.');
+      }
+    }
+    if (newlyRunning) unawaited(_bootstrapAfterConnect());
   }
 
   void updateClientSettings(ClientSettings next) {
@@ -1240,6 +1310,7 @@ class AgyController extends ChangeNotifier {
     _settings = merged;
     _discoveredBinaryPath = _backend.discoverBinary();
     if (backendPathsChanged) {
+      _invalidateBackendUpdateCheck();
       _refreshLocalBackendsState();
     } else {
       refreshAlphaGateState();
@@ -1351,15 +1422,7 @@ class AgyController extends ChangeNotifier {
       switch (ev.type) {
         case 'serverStatus':
           final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          final prevRunning = _serverStatus.isRunning;
-          _serverStatus = ServerStatus.fromJson(rawStatus);
-          if (prevRunning && !_serverStatus.isRunning) _resetTerminals();
-          if (_serverStatus.lastError != null && _serverStatus.lastError!.isNotEmpty) {
-            _lastError = _serverStatus.lastError;
-          }
-          if (!prevRunning && _serverStatus.isRunning) {
-            unawaited(_bootstrapAfterConnect());
-          }
+          _applyServerStatus(ServerStatus.fromJson(rawStatus));
           shouldNotify = true;
 
         case 'rpcResult':
@@ -1405,7 +1468,7 @@ class AgyController extends ChangeNotifier {
 
         case 'openExternalUrl':
           final url = ev.raw['url']?.toString() ?? '';
-          if (url.isNotEmpty) {
+          if (_loginInProgress && url.isNotEmpty && _loginUrl == null) {
             _loginUrl = url;
             unawaited(_launchExternalUrl(url));
             shouldNotify = true;
@@ -1445,6 +1508,8 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> _bootstrapAfterConnect() async {
+    final context = _serverContext;
+    final workspaceGeneration = _workspaceGeneration;
     _busy = true;
     notifyListeners();
     try {
@@ -1460,6 +1525,7 @@ class AgyController extends ChangeNotifier {
         refreshTriggersAndSidecars(),
         refreshServerSettings(),
       ]);
+      if (_disposed || context != _serverContext || !_serverStatus.isRunning) return;
 
       // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
       _watch(
@@ -1493,14 +1559,16 @@ class AgyController extends ChangeNotifier {
       // Open active workspace if available.
       final ws = _settings.activeWorkspaceUri ??
           (_trackedWorkspaces.isNotEmpty ? _trackedWorkspaces.first : null);
-      if (ws != null && ws.isNotEmpty) {
+      if (workspaceGeneration == _workspaceGeneration && ws != null && ws.isNotEmpty) {
         unawaited(openWorkspace(ws));
       }
     } catch (e) {
-      _lastError = e.toString();
+      if (context == _serverContext) _lastError = e.toString();
     } finally {
-      _busy = false;
-      notifyListeners();
+      if (context == _serverContext) {
+        _busy = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1512,12 +1580,15 @@ class AgyController extends ChangeNotifier {
   /// Passes `forceRefresh: true` so `language_server` bypasses its in-memory cache.
   Future<void> refreshQuota({bool forceRefresh = true}) async {
     if (!_serverStatus.isRunning || _refreshingQuota) return;
+    final context = _serverContext;
     _refreshingQuota = true;
     notifyListeners();
     try {
-      _quotaRaw = await rpc('RetrieveUserQuotaSummary', {
+      final quota = await rpc('RetrieveUserQuotaSummary', {
         if (forceRefresh) 'forceRefresh': true,
       });
+      if (_disposed || context != _serverContext) return;
+      _quotaRaw = quota;
       final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
       final rawGroups = inner['groups'] as List<dynamic>? ?? const [];
       _quotaGroups = rawGroups
@@ -1525,15 +1596,21 @@ class AgyController extends ChangeNotifier {
           .map(QuotaSummaryGroup.fromJson)
           .toList();
     } catch (_) {} finally {
-      _refreshingQuota = false;
-      notifyListeners();
+      if (context == _serverContext) {
+        _refreshingQuota = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> refreshAuthAndProfile() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
+    final profileId = _serverProfileId;
+    if (profileId == null) return;
     try {
       final authResp = await rpc('GetAuthStatus');
+      if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
       String email = '';
       String name = '';
       String plan = '';
@@ -1561,6 +1638,7 @@ class AgyController extends ChangeNotifier {
             planLower.contains('enterprise') ||
             planLower.contains('team');
       } catch (_) {}
+      if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
       _authStatus = AuthStatus.fromAuthResult(
         authResp,
         userEmail: email,
@@ -1570,7 +1648,9 @@ class AgyController extends ChangeNotifier {
       );
       _syncActiveAccountProfile();
       try {
-        _quotaRaw = await rpc('RetrieveUserQuotaSummary');
+        final quota = await rpc('RetrieveUserQuotaSummary');
+        if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
+        _quotaRaw = quota;
         final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
         final rawGroups = inner['groups'] as List<dynamic>? ?? const [];
         _quotaGroups = rawGroups
@@ -1578,6 +1658,7 @@ class AgyController extends ChangeNotifier {
             .map(QuotaSummaryGroup.fromJson)
             .toList();
       } catch (_) {}
+      if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
       notifyListeners();
 
       if (_autoLoginProfileId == activeAccount.id) {
@@ -1591,12 +1672,11 @@ class AgyController extends ChangeNotifier {
 
   void _syncActiveAccountProfile() {
     if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
-    final list = List<AccountProfile>.from(accounts);
-    var activeId = activeAccount.id;
+    final activeId = _serverProfileId;
+    if (activeId == null || activeId != activeAccount.id) return;
+    final list = List<AccountProfile>.from(_settings.accounts);
     final idx = list.indexWhere((a) => a.id == activeId);
-    if (idx < 0) return;
-
-    final existing = list[idx];
+    final existing = idx < 0 ? activeAccount : list[idx];
     final resolvedEmail =
         _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email;
     final updated = existing.copyWith(
@@ -1605,46 +1685,20 @@ class AgyController extends ChangeNotifier {
       planName: _authStatus.planName.isNotEmpty ? _authStatus.planName : existing.planName,
       isPro: _authStatus.isPro,
     );
-    list[idx] = updated;
-
-    // Deduplicate if the user signed into an email that already belongs to another profile.
-    final emailKey = resolvedEmail.trim().toLowerCase();
-    if (emailKey.isNotEmpty) {
-      final dupIdx = list.indexWhere(
-        (a) => a.id != activeId && a.email.trim().toLowerCase() == emailKey,
-      );
-      if (dupIdx >= 0) {
-        final dup = list[dupIdx];
-        if (dup.id == 'default') {
-          list[dupIdx] = dup.copyWith(
-            userName: updated.userName,
-            planName: updated.planName,
-            isPro: updated.isPro,
-          );
-          list.removeAt(idx);
-          activeId = 'default';
-        } else {
-          list.removeAt(dupIdx);
-        }
-      }
+    if (idx < 0) {
+      list.add(updated);
+    } else {
+      list[idx] = updated;
     }
 
-    final changed = list.length != _settings.accounts.length ||
-        _settings.activeAccountId != activeId ||
+    final changed = idx < 0 ||
         updated.email != existing.email ||
         updated.userName != existing.userName ||
         updated.planName != existing.planName ||
         updated.isPro != existing.isPro;
 
     if (changed) {
-      try {
-        _settings = _backend.saveClientSettings(
-          _settings.copyWith(
-            activeAccountId: activeId,
-            accounts: list,
-          ),
-        );
-      } catch (_) {}
+      _saveClientSettings(_settings.copyWith(accounts: list));
     }
   }
 
@@ -1652,15 +1706,21 @@ class AgyController extends ChangeNotifier {
   /// (each non-default profile stores its own isolated OAuth token file via
   /// `--gemini_dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`).
   Future<void> switchAccount(String accountId) async {
-    final list = List<AccountProfile>.from(accounts);
-    final target = list.where((a) => a.id == accountId).firstOrNull;
+    final target = accounts.where((a) => a.id == accountId).firstOrNull;
     if (target == null) return;
-    if (target.id == activeAccount.id &&
-        _serverStatus.isRunning &&
-        _autoLoginProfileId != target.id) {
+    if ((_serverStatus.isRunning && target.id == _serverProfileId) ||
+        (_serverStatus.isStarting && target.id == _startingProfileId)) {
       return;
     }
+    _switchProfile(_settings.copyWith(activeAccountId: target.id));
+  }
 
+  void _switchProfile(ClientSettings next, {String? loginFrom}) {
+    if (!_saveClientSettings(next, notify: false)) return;
+    _loginReturnProfileId = loginFrom;
+    _autoLoginProfileId = loginFrom == null ? null : next.activeAccountId;
+
+    _followupTimer?.cancel();
     _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
     _stopWatch('summaries_local');
@@ -1676,6 +1736,7 @@ class AgyController extends ChangeNotifier {
     _models = const [];
     _quotaGroups = const [];
     _quotaRaw = const {};
+    _refreshingQuota = false;
     _projects = const [];
     _conversations = const [];
     _streamedSummaries.clear();
@@ -1683,7 +1744,12 @@ class AgyController extends ChangeNotifier {
     _messageQueues.clear();
     _draftTexts.clear();
     _draftAttachments.clear();
+    _draftProject = null;
+    _newDraftRevision++;
     _activeCascadeId = null;
+    _loadingConversation = false;
+    _sideQuestions.clear();
+    closeSplitConversation();
     _activeOpenElsewhere = false;
     _openElsewhereDismissed = false;
     _activeSteps.clear();
@@ -1695,35 +1761,25 @@ class AgyController extends ChangeNotifier {
     _activeExecutionStatus = '';
     _localPermissionPreset = null;
 
-    updateClientSettings(
-      _settings.copyWith(
-        activeAccountId: target.id,
-        accounts: list,
-      ),
-    );
     startServer();
   }
 
   /// Creates a new isolated local account profile and opens Google OAuth once
   /// so future switches to/from this account happen locally in 1 click.
   Future<void> addAccount({String label = ''}) async {
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    final id = 'profile_$ts';
+    final id = 'profile_${DateTime.now().microsecondsSinceEpoch}_$pid';
     final profile = AccountProfile(
       id: id,
       appDataDir: 'antigravity',
       label: label.isNotEmpty ? label : 'Account ${accounts.length + 1}',
       isolated: true,
     );
-    final nextList = [...accounts, profile];
-    _autoLoginProfileId = id;
-    updateClientSettings(
-      _settings.copyWith(
-        activeAccountId: id,
-        accounts: nextList,
-      ),
+    final previous = activeAccount.id;
+    final nextList = [..._settings.accounts, profile];
+    _switchProfile(
+      _settings.copyWith(activeAccountId: id, accounts: nextList),
+      loginFrom: previous,
     );
-    await switchAccount(id);
   }
 
   Future<void> switchToProAccount() async {
@@ -1738,20 +1794,20 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> removeAccount(String accountId) async {
+    await _removeAccount(accountId);
+  }
+
+  Future<void> _removeAccount(String accountId, {String? returnTo}) async {
     if (accountId == 'default') return;
     final wasActive = activeAccount.id == accountId;
-    final nextList = accounts.where((a) => a.id != accountId).toList();
-    final nextActive = wasActive
-        ? (nextList.isNotEmpty ? nextList.first.id : 'default')
-        : activeAccount.id;
-    updateClientSettings(
-      _settings.copyWith(
-        activeAccountId: nextActive,
-        accounts: nextList,
-      ),
-    );
+    final nextList = _settings.accounts.where((a) => a.id != accountId).toList();
+    final canReturn = accounts.any((a) => a.id != accountId && a.id == returnTo);
+    final nextActive = wasActive ? (canReturn ? returnTo! : 'default') : activeAccount.id;
+    final next = _settings.copyWith(activeAccountId: nextActive, accounts: nextList);
     if (wasActive) {
-      await switchAccount(nextActive);
+      _switchProfile(next);
+    } else {
+      _saveClientSettings(next);
     }
   }
 
@@ -1761,13 +1817,15 @@ class AgyController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final attempt = ++_loginAttempt;
+    final context = _serverContext;
+    bool isCurrent() => !_disposed && attempt == _loginAttempt && context == _serverContext;
     if (_loginInProgress) {
-      _loginCancelledByUser = true;
       try {
         await rpc('CancelLogin');
       } catch (_) {}
+      if (!isCurrent()) return;
     }
-    _loginCancelledByUser = false;
     _loginInProgress = true;
     _loginUrl = null;
     _lastError = null;
@@ -1781,6 +1839,7 @@ class AgyController extends ChangeNotifier {
           kLanguageServerService,
           const Duration(minutes: 10),
         ).then((resp) async {
+          if (!isCurrent()) return;
           _authStatus = AuthStatus.fromAuthResult(resp);
           _loginInProgress = false;
           _loginUrl = null;
@@ -1791,11 +1850,11 @@ class AgyController extends ChangeNotifier {
             refreshConversations(),
           ]);
         }).catchError((Object e) {
-          final wasCancelled = _loginCancelledByUser;
+          if (!isCurrent()) return;
           _loginInProgress = false;
           _loginUrl = null;
           final msg = e.toString();
-          if (!wasCancelled && !msg.toLowerCase().contains('cancel')) {
+          if (!msg.toLowerCase().contains('cancel')) {
             _lastError = msg;
           }
           unawaited(refreshAuthAndProfile());
@@ -1806,9 +1865,10 @@ class AgyController extends ChangeNotifier {
       // Poll GetLoginSession to obtain the loopback OAuth URL and open the browser.
       for (var i = 0; i < 25; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 150));
-        if (!_loginInProgress || _disposed) break;
+        if (!_loginInProgress || !isCurrent()) break;
         try {
           final sess = await rpc('GetLoginSession');
+          if (!_loginInProgress || !isCurrent()) break;
           final rawUrl = sess['authUrl']?.toString() ?? '';
           if (rawUrl.isNotEmpty) {
             var finalUrl = rawUrl;
@@ -1830,6 +1890,7 @@ class AgyController extends ChangeNotifier {
         } catch (_) {}
       }
     } catch (e) {
+      if (!isCurrent()) return;
       _loginInProgress = false;
       _lastError = e.toString();
       notifyListeners();
@@ -1844,7 +1905,11 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> cancelLogin() async {
-    _loginCancelledByUser = true;
+    final attempt = ++_loginAttempt;
+    final context = _serverContext;
+    final active = activeAccount;
+    final returnTo = _loginReturnProfileId;
+    _loginReturnProfileId = null;
     _autoLoginProfileId = null;
     _loginInProgress = false;
     _loginUrl = null;
@@ -1854,19 +1919,26 @@ class AgyController extends ChangeNotifier {
         await rpc('CancelLogin');
       } catch (_) {}
     }
-    final active = activeAccount;
-    if (active.isolated && active.email.isEmpty && !_authStatus.hasValidAuth) {
-      await removeAccount(active.id);
+    if (_disposed || context != _serverContext || attempt != _loginAttempt ||
+        active.id != activeAccount.id) {
+      return;
+    }
+    if (active.isolated && activeAccount.email.isEmpty && !_authStatus.hasValidAuth) {
+      await _removeAccount(active.id, returnTo: returnTo);
     }
   }
 
   Future<void> submitAuthCode(String code) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('SubmitLoginAuthCode', {'authCode': code.trim()});
+      if (_disposed || context != _serverContext) return;
       await refreshAuthAndProfile();
+      if (_disposed || context != _serverContext) return;
       await refreshModels();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -1874,11 +1946,14 @@ class AgyController extends ChangeNotifier {
 
   Future<void> logout() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('AuthLogout');
+      if (_disposed || context != _serverContext) return;
       _authStatus = const AuthStatus();
       notifyListeners();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -1890,8 +1965,10 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshModels() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final resp = await rpc('GetCascadeModelConfigData');
+      if (_disposed || context != _serverContext) return;
       final list = resp['clientModelConfigs'] as List<dynamic>? ?? const [];
       _models = list
           .whereType<Map<String, dynamic>>()
@@ -1904,8 +1981,10 @@ class AgyController extends ChangeNotifier {
           .toList();
       notifyListeners();
     } catch (_) {
+      if (_disposed || context != _serverContext) return;
       try {
         final fallback = await rpc('GetCascadeModelConfigs');
+        if (_disposed || context != _serverContext) return;
         final list = fallback['clientModelConfigs'] as List<dynamic>? ?? const [];
         _models = list
             .whereType<Map<String, dynamic>>()

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -29,11 +30,19 @@ String antigravityDownloadUrlForPlatform() {
 /// Builds the official GCS download URL for a specific Antigravity 2.0 (`hub`)
 /// release package on the current OS/architecture.
 String hubPackageDownloadUrl(String version, String executionId) {
+  if (!_releaseVersion.hasMatch(version) ||
+      !_executionId.hasMatch(executionId)) {
+    throw const FormatException(
+      'Invalid Antigravity package version or execution ID',
+    );
+  }
   final base = '$kAntigravityStorageOrigin/$version-$executionId';
   final arch = _normalizedCpuArch();
   if (Platform.isWindows) {
     if (arch == 'arm64') {
-      final file = version == '2.0.0' ? 'Antigravity.exe' : 'Antigravity-arm64.exe';
+      final file = version == '2.0.0'
+          ? 'Antigravity.exe'
+          : 'Antigravity-arm64.exe';
       return '$base/windows-arm/$file';
     }
     final file = version == '2.0.0' ? 'Antigravity.exe' : 'Antigravity-x64.exe';
@@ -47,16 +56,18 @@ String hubPackageDownloadUrl(String version, String executionId) {
   return '$base/$plat/Antigravity.tar.gz';
 }
 
-String _normalizedCpuArch() {
-  final envArch = (Platform.environment['PROCESSOR_ARCHITECTURE'] ??
-          Platform.environment['HOSTTYPE'] ??
-          '')
-      .toLowerCase();
-  if (envArch.contains('arm64') || envArch.contains('aarch64')) {
-    return 'arm64';
-  }
-  return 'x64';
-}
+final _releaseVersion = RegExp(
+  r'^v?\d+(?:\.\d+)+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$',
+);
+final _executionId = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+String _normalizedCpuArch() => switch (Abi.current()) {
+  Abi.windowsArm64 || Abi.macosArm64 || Abi.linuxArm64 => 'arm64',
+  Abi.windowsX64 || Abi.macosX64 || Abi.linuxX64 => 'x64',
+  _ => throw UnsupportedError(
+    'Standalone Antigravity packages are unavailable for ${Abi.current()}',
+  ),
+};
 
 String languageServerBinaryName() =>
     Platform.isWindows ? 'language_server.exe' : 'language_server';
@@ -231,17 +242,25 @@ List<InstalledBackendVersion> scanInstalledBackends({
   Directory? managedRootOverride,
 }) {
   final byPath = <String, InstalledBackendVersion>{};
+  final managedRoot = managedRootOverride ?? managedBackendsRootDir();
 
-  void addCandidate(String? pathStr, String source, {String? fallbackVersion}) {
+  void addCandidate(String? pathStr, String source) {
     final trimmed = pathStr?.trim() ?? '';
     if (trimmed.isEmpty) return;
     final file = File(trimmed);
-    if (!file.existsSync()) return;
+    try {
+      if (!file.existsSync() || file.lengthSync() == 0) return;
+    } on FileSystemException {
+      return;
+    }
     final norm = p.normalize(file.path);
+    if (p.isWithin(p.absolute(managedRoot.path), p.absolute(norm)) &&
+        !_isManagedBackendReady(Directory(p.dirname(norm)))) {
+      return;
+    }
     final key = Platform.isWindows ? norm.toLowerCase() : norm;
     if (byPath.containsKey(key)) return;
-    final detected = detectInstalledAntigravityVersion(norm);
-    final version = detected.isNotEmpty ? detected : (fallbackVersion ?? '');
+    final version = detectInstalledAntigravityVersion(norm);
     byPath[key] = InstalledBackendVersion(
       version: version,
       binaryPath: norm,
@@ -249,17 +268,12 @@ List<InstalledBackendVersion> scanInstalledBackends({
     );
   }
 
-  final managedRoot = managedRootOverride ?? managedBackendsRootDir();
   if (managedRoot.existsSync()) {
     try {
       final binName = languageServerBinaryName();
       for (final entity in managedRoot.listSync()) {
-        if (entity is Directory) {
-          final folderName = p.basename(entity.path);
-          final candidate = File(p.join(entity.path, binName));
-          if (candidate.existsSync()) {
-            addCandidate(candidate.path, 'managed', fallbackVersion: folderName);
-          }
+        if (entity is Directory && _isManagedBackendReady(entity)) {
+          addCandidate(p.join(entity.path, binName), 'managed');
         }
       }
     } catch (_) {}
@@ -281,6 +295,26 @@ List<InstalledBackendVersion> scanInstalledBackends({
     return a.source.compareTo(b.source);
   });
   return list;
+}
+
+bool _isManagedBackendReady(Directory dir) {
+  try {
+    final version = p.basename(dir.path);
+    if (!_releaseVersion.hasMatch(version)) return false;
+    final marker = File(p.join(dir.path, 'version.txt'));
+    if (marker.readAsStringSync().trim() != version) return false;
+    final stat = File(p.join(dir.path, languageServerBinaryName())).statSync();
+    if (stat.type != FileSystemEntityType.file || stat.size == 0) return false;
+    final sizeMarker = File(p.join(dir.path, '.install-size'));
+    if (!sizeMarker.existsSync()) {
+      return true; // Installations from older clients.
+    }
+    return int.tryParse(sizeMarker.readAsStringSync().trim()) == stat.size;
+  } on IOException {
+    return false;
+  } on FormatException {
+    return false;
+  }
 }
 
 class ParsedReleaseNotes {
@@ -678,35 +712,46 @@ Future<String> installLanguageServerVersion(
     );
   }
 
+  final packageUrl = hubPackageDownloadUrl(
+    release.version,
+    release.executionId,
+  );
   final root = managedRootOverride ?? managedBackendsRootDir();
   final destDir = Directory(p.join(root.path, release.version));
   final binName = languageServerBinaryName();
   final finalBin = File(p.join(destDir.path, binName));
 
   // Already extracted locally.
-  if (finalBin.existsSync() && finalBin.lengthSync() > 0) {
-    File(p.join(destDir.path, 'version.txt')).writeAsStringSync(release.version);
+  if (_isManagedBackendReady(destDir)) {
     return finalBin.path;
   }
 
-  if (Platform.isWindows && _findSevenZipWindows() == null) {
+  final sevenZip = Platform.isWindows ? _findSevenZipWindows() : null;
+  if (Platform.isWindows && sevenZip == null) {
     throw StateError(
       '7-Zip (7z.exe) is required on Windows to extract language_server.exe without running the Electron installer. '
       'Install it via "winget install 7zip.7zip" and retry.',
     );
   }
 
-  final packageUrl = hubPackageDownloadUrl(release.version, release.executionId);
   final tmpDir = Directory.systemTemp.createTempSync('agy_ls_install_');
   final archiveName = p.basename(Uri.parse(packageUrl).path);
   final archiveFile = File(p.join(tmpDir.path, archiveName));
 
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+  final client = HttpClient()
+    ..autoUncompress = false
+    ..connectionTimeout = const Duration(seconds: 20);
+  Directory? staging;
   try {
-    onProgress?.call('Downloading Antigravity v${release.version} package…', 0.0);
-    final req = await client.getUrl(Uri.parse(packageUrl));
+    onProgress?.call(
+      'Downloading Antigravity v${release.version} package…',
+      0.0,
+    );
+    final req = await client
+        .getUrl(Uri.parse(packageUrl))
+        .timeout(const Duration(seconds: 30));
     req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
-    final resp = await req.close();
+    final resp = await req.close().timeout(const Duration(seconds: 30));
     if (resp.statusCode != HttpStatus.ok) {
       throw HttpException(
         'Failed to download package (HTTP ${resp.statusCode})',
@@ -718,7 +763,7 @@ Future<String> installLanguageServerVersion(
     var receivedBytes = 0;
     final sink = archiveFile.openWrite();
     try {
-      await for (final chunk in resp) {
+      await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
         sink.add(chunk);
         receivedBytes += chunk.length;
         if (totalBytes > 0) {
@@ -730,32 +775,72 @@ Future<String> installLanguageServerVersion(
           );
         } else {
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
-          onProgress?.call('Downloading v${release.version} ($mbDone MB)…', null);
+          onProgress?.call(
+            'Downloading v${release.version} ($mbDone MB)…',
+            null,
+          );
         }
       }
       await sink.flush();
     } finally {
       await sink.close();
     }
+    if (receivedBytes == 0 ||
+        (totalBytes >= 0 && receivedBytes != totalBytes)) {
+      throw const FormatException('Incomplete Antigravity package download');
+    }
 
     onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
-    destDir.createSync(recursive: true);
+    root.createSync(recursive: true);
+    staging = root.createTempSync('.agy-backend-');
+    final prepared = Directory(p.join(staging.path, release.version))
+      ..createSync();
 
-    if (Platform.isWindows) {
-      await _extractWindowsLanguageServer(archiveFile, tmpDir, destDir);
+    if (sevenZip != null) {
+      await _extractWindowsLanguageServer(
+        sevenZip,
+        archiveFile,
+        tmpDir,
+        prepared,
+      );
     } else if (Platform.isLinux) {
-      await _extractLinuxLanguageServer(archiveFile, tmpDir, destDir);
+      await _extractLinuxLanguageServer(archiveFile, tmpDir, prepared);
     } else if (Platform.isMacOS) {
-      await _extractMacOsLanguageServer(archiveFile, tmpDir, destDir);
+      await _extractMacOsLanguageServer(archiveFile, tmpDir, prepared);
     } else {
       throw UnsupportedError('Unsupported platform for standalone extraction');
     }
 
-    if (!finalBin.existsSync() || finalBin.lengthSync() == 0) {
-      throw StateError('Extracted archive did not contain $binName');
-    }
+    final binary = File(p.join(prepared.path, binName));
+    _validateExtractedBinary(binary);
+    File(p.join(prepared.path, '.install-size'))
+        .writeAsStringSync('${binary.lengthSync()}', flush: true);
+    File(p.join(prepared.path, 'version.txt'))
+        .writeAsStringSync(release.version, flush: true);
 
-    File(p.join(destDir.path, 'version.txt')).writeAsStringSync(release.version);
+    final lock = File(p.join(root.path, '.agy-install.lock'))
+        .openSync(mode: FileMode.append);
+    try {
+      lock.lockSync(FileLock.blockingExclusive);
+      if (_isManagedBackendReady(destDir)) return finalBin.path;
+      if (FileSystemEntity.isLinkSync(destDir.path)) {
+        throw FileSystemException(
+          'Cannot replace a linked backend directory',
+          destDir.path,
+        );
+      }
+      if (!destDir.existsSync()) {
+        prepared.renameSync(destDir.path);
+      } else {
+        // Repair old partial installs while keeping unrelated files in place.
+        for (final name in [binName, '.install-size', 'version.txt']) {
+          File(p.join(prepared.path, name))
+              .renameSync(p.join(destDir.path, name));
+        }
+      }
+    } finally {
+      lock.closeSync();
+    }
     return finalBin.path;
   } finally {
     client.close(force: true);
@@ -764,19 +849,78 @@ Future<String> installLanguageServerVersion(
         tmpDir.deleteSync(recursive: true);
       }
     } catch (_) {}
+    try {
+      staging?.deleteSync(recursive: true);
+    } catch (_) {}
+  }
+}
+
+void _validateExtractedBinary(File file) {
+  final binary = file.openSync();
+  try {
+    final bytes = binary.readSync(64);
+    final header = ByteData.sublistView(bytes);
+    final arm = _normalizedCpuArch() == 'arm64';
+    var valid = false;
+    if (bytes.length == 64 &&
+        Platform.isWindows &&
+        header.getUint16(0) == 0x4d5a) {
+      final offset = header.getUint32(60, Endian.little);
+      if (offset >= 64 && offset + 24 <= binary.lengthSync()) {
+        binary.setPositionSync(offset);
+        final pe = ByteData.sublistView(binary.readSync(24));
+        valid =
+            pe.lengthInBytes == 24 &&
+            pe.getUint32(0) == 0x50450000 &&
+            pe.getUint16(4, Endian.little) == (arm ? 0xaa64 : 0x8664);
+      }
+    } else if (bytes.length == 64 && Platform.isLinux) {
+      final type = header.getUint16(16, Endian.little);
+      valid =
+          header.getUint32(0) == 0x7f454c46 &&
+          bytes[4] == 2 &&
+          bytes[5] == 1 &&
+          (type == 2 || type == 3) &&
+          header.getUint16(18, Endian.little) == (arm ? 183 : 62);
+    } else if (bytes.length == 64 && Platform.isMacOS) {
+      final cpu = arm ? 0x0100000c : 0x01000007;
+      final magic = header.getUint32(0);
+      if (magic == 0xcffaedfe) {
+        valid =
+            header.getUint32(4, Endian.little) == cpu &&
+            header.getUint32(12, Endian.little) == 2; // MH_EXECUTE
+      } else if (magic == 0xcafebabe || magic == 0xcafebabf) {
+        final count = header.getUint32(4);
+        final entrySize = magic == 0xcafebabf ? 32 : 20;
+        if (count > 0 &&
+            count <= 32 &&
+            8 + count * entrySize < binary.lengthSync()) {
+          binary.setPositionSync(8);
+          final entries = ByteData.sublistView(
+            binary.readSync(count * entrySize),
+          );
+          for (var index = 0; index < count; index++) {
+            if (entries.getUint32(index * entrySize) == cpu) valid = true;
+          }
+        }
+      }
+    }
+    if (!valid) {
+      throw const FormatException(
+        'Invalid language_server executable for this platform',
+      );
+    }
+  } finally {
+    binary.closeSync();
   }
 }
 
 Future<void> _extractWindowsLanguageServer(
+  String sevenZip,
   File installerExe,
   Directory tmpDir,
   Directory destDir,
 ) async {
-  final sevenZip = _findSevenZipWindows();
-  if (sevenZip == null) {
-    throw StateError('7-Zip (7z.exe) not found');
-  }
-
   final stage1 = Directory(p.join(tmpDir.path, 'stage1'))..createSync();
   // Step 1: Extract embedded .7z payload (e.g. $PLUGINSDIR/app-64.7z) or direct language_server.exe.
   final res1 = await Process.run(sevenZip, [
@@ -798,26 +942,34 @@ Future<void> _extractWindowsLanguageServer(
     return;
   }
 
-  // Find the largest embedded .7z archive (app-64.7z / app-arm64.7z).
+  final payloadName = _normalizedCpuArch() == 'arm64'
+      ? 'app-arm64.7z'
+      : 'app-64.7z';
   final payloads = stage1
       .listSync()
       .whereType<File>()
       .where((f) => f.path.toLowerCase().endsWith('.7z'))
-      .toList()
-    ..sort((a, b) => b.lengthSync().compareTo(a.lengthSync()));
-  if (payloads.isEmpty) {
-    throw StateError('Installer did not contain an embedded app .7z payload');
+      .toList();
+  final payload =
+      payloads
+          .where((f) => p.basename(f.path).toLowerCase() == payloadName)
+          .firstOrNull ??
+      (payloads.length == 1 ? payloads.single : null);
+  if (payload == null) {
+    throw StateError('Installer did not contain a matching app .7z payload');
   }
 
   final res2 = await Process.run(sevenZip, [
     'e',
-    payloads.first.path,
+    payload.path,
     '-o${destDir.path}',
     'resources/bin/language_server.exe',
     '-y',
   ]);
   if (res2.exitCode != 0) {
-    throw StateError('7z failed to extract language_server.exe: ${res2.stderr}');
+    throw StateError(
+      '7z failed to extract language_server.exe: ${res2.stderr}',
+    );
   }
 }
 
@@ -850,7 +1002,7 @@ Future<void> _extractLinuxLanguageServer(
   }
   final outPath = p.join(destDir.path, 'language_server');
   found.copySync(outPath);
-  await Process.run('chmod', ['+x', outPath]);
+  await _makeExecutable(outPath);
 }
 
 Future<void> _extractMacOsLanguageServer(
@@ -885,8 +1037,18 @@ Future<void> _extractMacOsLanguageServer(
     }
     final outPath = p.join(destDir.path, 'language_server');
     found.copySync(outPath);
-    await Process.run('chmod', ['+x', outPath]);
+    await _makeExecutable(outPath);
   } finally {
     await Process.run('hdiutil', ['detach', mountPoint.path, '-quiet']);
+  }
+}
+
+Future<void> _makeExecutable(String path) async {
+  final result = await Process.run('chmod', ['+x', path]);
+  if (result.exitCode != 0) {
+    throw FileSystemException(
+      'Could not mark language_server executable',
+      path,
+    );
   }
 }
