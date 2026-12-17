@@ -83,4 +83,106 @@ void main() {
       expect(submitted, 0);
     });
   }
+
+  testWidgets(
+    'ProjectPickerButton keeps text-editing keys working and blocks ancestor shortcuts',
+    (tester) async {
+      final editor = FocusNode();
+      addTearDown(editor.dispose);
+      var ctrlK = 0;
+      const projects = [
+        ProjectItem(id: 'proj-1', name: 'Alpha'),
+        ProjectItem(id: 'proj-2', name: 'Beta'),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                  () => ctrlK++,
+            },
+            child: Scaffold(
+              body: Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextField(focusNode: editor, autofocus: true),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ProjectPickerButton(
+                        projects: projects,
+                        selected: projects.first,
+                        onSelected: (_) {},
+                        onCreateNewProject: () {},
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(editor.hasPrimaryFocus, isTrue);
+
+      await tester.tap(find.byType(ProjectPickerButton));
+      await tester.pumpAndSettle();
+      expect(find.byType(PopoverFocus), findsOneWidget);
+      expect(editor.hasFocus, isFalse);
+
+      final searchField = find.widgetWithText(TextField, 'Search Projects');
+      expect(searchField, findsOneWidget);
+      final searchEditable = tester.widget<EditableText>(
+        find.descendant(of: searchField, matching: find.byType(EditableText)),
+      );
+      expect(searchEditable.focusNode.hasPrimaryFocus, isTrue);
+
+      await tester.enterText(searchField, 'alpha');
+      await tester.pump();
+      final searchCtrl = tester.widget<TextField>(searchField).controller!;
+      expect(searchCtrl.text, 'alpha');
+      expect(searchCtrl.selection, const TextSelection.collapsed(offset: 5));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(searchCtrl.selection, const TextSelection.collapsed(offset: 4));
+      expect(searchEditable.focusNode.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(searchCtrl.selection, const TextSelection.collapsed(offset: 5));
+      expect(searchEditable.focusNode.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.home);
+      await tester.pump();
+      expect(searchCtrl.selection, const TextSelection.collapsed(offset: 0));
+      expect(searchEditable.focusNode.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.end);
+      await tester.pump();
+      expect(searchCtrl.selection.isCollapsed, isTrue);
+      expect(searchCtrl.selection.baseOffset, 5);
+      expect(searchEditable.focusNode.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(ctrlK, 0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(PopoverFocus), findsNothing);
+      expect(searchField, findsNothing);
+      expect(editor.hasPrimaryFocus, isTrue);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(ctrlK, 1);
+    },
+  );
 }

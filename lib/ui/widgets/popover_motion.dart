@@ -151,16 +151,18 @@ class _PopoverFocusState extends State<PopoverFocus> {
   Widget build(BuildContext context) {
     return Shortcuts.manager(
       manager: _shortcuts,
-      child: FocusScope(
-        node: _scope,
-        onKeyEvent: (_, event) {
-          if (event.logicalKey != LogicalKeyboardKey.escape) {
-            return KeyEventResult.ignored;
-          }
-          if (event is KeyDownEvent) widget.onDismiss();
-          return KeyEventResult.handled;
-        },
-        child: widget.child,
+      child: DefaultTextEditingShortcuts(
+        child: FocusScope(
+          node: _scope,
+          onKeyEvent: (_, event) {
+            if (event.logicalKey != LogicalKeyboardKey.escape) {
+              return KeyEventResult.ignored;
+            }
+            if (event is KeyDownEvent) widget.onDismiss();
+            return KeyEventResult.handled;
+          },
+          child: widget.child,
+        ),
       ),
     );
   }
