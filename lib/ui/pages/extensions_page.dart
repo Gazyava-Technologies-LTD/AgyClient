@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../widgets/dialog_lifecycle.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) hub for MCP servers, plugins,
 /// skills, rules, workflows, triggers, and sidecars.
@@ -478,7 +479,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Future<void> _createAutomationDialog(BuildContext context, AgyController ctrl) async {
     final cronCtrl = TextEditingController(text: '0 9 * * 1-5');
     final promptCtrl = TextEditingController();
-    final created = await showDialog<bool>(
+    final created = await showManagedDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('New Scheduled Automation'),
@@ -522,7 +523,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     final prompt = promptCtrl.text.trim();
     cronCtrl.dispose();
     promptCtrl.dispose();
-    if (created == true && prompt.isNotEmpty) {
+    if (mounted && created == true && prompt.isNotEmpty) {
       widget.onBackToChat();
       await ctrl.sendMessage('/schedule $cron $prompt');
     }

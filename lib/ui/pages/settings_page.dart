@@ -10,6 +10,7 @@ import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../../core/update_checker.dart';
 import '../theme.dart';
+import '../widgets/dialog_lifecycle.dart';
 import '../widgets/permission_picker_popover.dart';
 
 enum _SettingsPageId {
@@ -3452,7 +3453,7 @@ class _SettingsPageState extends State<SettingsPage> {
               FilledButton.tonalIcon(
                 onPressed: () async {
                   final hostCtrl = TextEditingController();
-                  final target = await showDialog<String>(
+                  final target = await showManagedDialog<String>(
                     context: context,
                     builder: (ctx) => AlertDialog(
                       title: const Text('Connect over SSH'),
@@ -3528,7 +3529,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     Future<void> promptAdd() async {
       final ctrl = TextEditingController();
-      final added = await showDialog<String>(
+      final added = await showManagedDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text('Add to $title'),
@@ -3551,7 +3552,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       );
       ctrl.dispose();
-      if (added != null && added.isNotEmpty && !items.contains(added)) {
+      if (mounted && added != null && added.isNotEmpty && !items.contains(added)) {
         onChanged([...items, added]);
       }
     }
