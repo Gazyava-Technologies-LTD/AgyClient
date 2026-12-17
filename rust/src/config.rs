@@ -57,7 +57,7 @@ pub struct ClientSettings {
     pub show_thinking: bool,
     #[serde(default = "default_true")]
     pub show_tool_steps: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub auto_start_server: bool,
     #[serde(default = "default_account_id")]
     pub active_account_id: String,
@@ -230,8 +230,66 @@ fn settings_document(path: &Path) -> io::Result<(Map<String, Value>, ClientSetti
     Ok((document, settings))
 }
 
+fn acquire_settings_shared_lock(path: &Path) -> io::Result<Option<fs::File>> {
+    let lock_path = path.with_extension("lock");
+    match OpenOptions::new().read(true).open(&lock_path) {
+        Ok(file) => {
+            file.lock_shared()?;
+            Ok(Some(file))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let Some(parent) = path.parent() else {
+                return Ok(None);
+            };
+            if !parent.is_dir() {
+                return Ok(None);
+            }
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+            {
+                Ok(file) => {
+                    file.lock_shared()?;
+                    Ok(Some(file))
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn load_settings(override_dir: Option<&Path>) -> io::Result<ClientSettings> {
-    settings_document(&settings_file_path(override_dir)).map(|(_, settings)| settings)
+    let path = settings_file_path(override_dir);
+    let _lock = acquire_settings_shared_lock(&path)?;
+    settings_document(&path).map(|(_, settings)| settings)
+}
+
+fn persist_settings_file(mut temporary: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    for delay_ms in [5, 10, 20, 40, 80] {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(persist_error)
+                if persist_error.error.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                temporary = persist_error.file;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(persist_error) => return Err(persist_error.error),
+        }
+    }
+    temporary.persist(path).map(|_| ()).map_err(|error| error.error)
 }
 
 /// Merges edits based on the settings seen by the caller, preserving unrelated
@@ -297,7 +355,7 @@ pub fn save_settings(
     serde_json::to_writer_pretty(&mut temporary, &document).map_err(invalid_settings)?;
     temporary.write_all(b"\n")?;
     temporary.as_file().sync_all()?;
-    temporary.persist(&path).map_err(|error| error.error)?;
+    persist_settings_file(temporary, &path)?;
     Ok(settings)
 }
 
@@ -376,6 +434,28 @@ fn merge_accounts(current: Option<&Value>, before: &[Value], after: &[Value]) ->
             accounts.push(next.clone());
         }
     }
+
+    let before_common_ids: Vec<&Value> = before
+        .iter()
+        .map(|entry| &entry["id"])
+        .filter(|id| after.iter().any(|next| &next["id"] == *id))
+        .collect();
+    let after_common_ids: Vec<&Value> = after
+        .iter()
+        .map(|entry| &entry["id"])
+        .filter(|id| before.iter().any(|old| &old["id"] == *id))
+        .collect();
+    if before_common_ids != after_common_ids {
+        let mut reordered = Vec::with_capacity(accounts.len());
+        for next in after {
+            if let Some(pos) = accounts.iter().position(|entry| entry["id"] == next["id"]) {
+                reordered.push(accounts.remove(pos));
+            }
+        }
+        reordered.extend(accounts);
+        accounts = reordered;
+    }
+
     Value::Array(accounts)
 }
 
@@ -420,15 +500,109 @@ pub fn managed_backends_root_dir() -> PathBuf {
     client_data_dir().join("backends")
 }
 
-fn parse_semver_key(raw: &str) -> Vec<u64> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleaseId {
+    Numeric(u64),
+    Alpha(String),
+}
+
+impl Ord for PrereleaseId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alpha(_)) => std::cmp::Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemverKey {
+    core: Vec<u64>,
+    is_stable: bool,
+    prerelease: Vec<PrereleaseId>,
+}
+
+impl Ord for SemverKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let max_len = self.core.len().max(other.core.len());
+        for idx in 0..max_len {
+            let a = self.core.get(idx).copied().unwrap_or(0);
+            let b = other.core.get(idx).copied().unwrap_or(0);
+            match a.cmp(&b) {
+                std::cmp::Ordering::Equal => {}
+                ord => return ord,
+            }
+        }
+        self.is_stable
+            .cmp(&other.is_stable)
+            .then_with(|| self.prerelease.cmp(&other.prerelease))
+    }
+}
+
+impl PartialOrd for SemverKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver_key(raw: &str) -> SemverKey {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(trimmed);
-    core.split('.')
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (without_build, None),
+    };
+    let core = core_str
+        .split('.')
         .map(|p| p.trim().parse::<u64>().unwrap_or(0))
-        .collect()
+        .collect();
+    let prerelease = pre_str
+        .map(|pre| {
+            pre.split('.')
+                .map(|part| {
+                    if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
+                        if let Ok(num) = part.parse::<u64>() {
+                            return PrereleaseId::Numeric(num);
+                        }
+                    }
+                    PrereleaseId::Alpha(part.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SemverKey {
+        core,
+        is_stable: pre_str.is_none(),
+        prerelease,
+    }
+}
+
+fn has_executable_permissions(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+fn is_executable_binary(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    metadata.is_file() && has_executable_permissions(&metadata)
 }
 
 /// Scans `<root>/<version>/language_server(.exe)` and returns the highest SemVer binary.
@@ -443,10 +617,13 @@ pub fn discover_managed_language_server(root: &Path) -> Option<PathBuf> {
     #[cfg(not(target_os = "windows"))]
     let bin_name = "language_server";
 
-    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    let mut best: Option<(SemverKey, PathBuf)> = None;
     for entry in entries.flatten() {
         let dir = entry.path();
-        if !dir.is_dir() {
+        let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
             continue;
         }
         let candidate = dir.join(bin_name);
@@ -455,8 +632,14 @@ pub fn discover_managed_language_server(root: &Path) -> Option<PathBuf> {
         if !VERSION.is_match(&version) {
             continue;
         }
-        let Ok(metadata) = candidate.metadata() else { continue };
-        if !metadata.is_file() || metadata.len() == 0 {
+        let Ok(metadata) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() == 0
+            || !has_executable_permissions(&metadata)
+        {
             continue;
         }
         let Ok(marker) = fs::read_to_string(dir.join("version.txt")) else { continue };
@@ -497,7 +680,7 @@ pub fn discover_language_server_binary_in(
 ) -> Option<PathBuf> {
     if let Some(p) = explicit.filter(|s| !s.trim().is_empty()) {
         let pb = PathBuf::from(p.trim());
-        if pb.is_file() {
+        if is_executable_binary(&pb) {
             return Some(pb);
         }
     }
@@ -505,7 +688,7 @@ pub fn discover_language_server_binary_in(
     for env_key in ["AGY_LANGUAGE_SERVER_BIN", "CODEIUM_LANGUAGE_SERVER_BIN"] {
         if let Ok(val) = std::env::var(env_key) {
             let pb = PathBuf::from(val.trim());
-            if pb.is_file() {
+            if is_executable_binary(&pb) {
                 return Some(pb);
             }
         }
@@ -518,7 +701,7 @@ pub fn discover_language_server_binary_in(
 
     platform_default_candidates()
         .into_iter()
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable_binary(candidate))
 }
 
 fn platform_default_candidates() -> Vec<PathBuf> {
@@ -683,7 +866,14 @@ mod tests {
         for ver in ["2.9.0", "2.41.1", "2.39.0"] {
             let sub = dir.path().join(ver);
             std::fs::create_dir_all(&sub).unwrap();
-            std::fs::write(sub.join(bin), b"stub").unwrap();
+            let bin_path = sub.join(bin);
+            std::fs::write(&bin_path, b"stub").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
             std::fs::write(sub.join("version.txt"), ver).unwrap();
         }
         let picked = discover_managed_language_server(dir.path()).unwrap();

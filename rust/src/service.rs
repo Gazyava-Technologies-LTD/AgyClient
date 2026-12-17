@@ -1350,6 +1350,11 @@ mod tests {
         let available = directory.path().join("available");
         let missing = directory.path().join("missing");
         std::fs::write(&available, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&available, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let service = AgyService::new().unwrap();
         service.settings.lock().unwrap().language_server_path =
             Some(available.to_string_lossy().into_owned());

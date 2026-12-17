@@ -4,7 +4,7 @@ use std::process::Command;
 
 use agy_core::config::{
     client_data_dir, load_settings, profile_gemini_dir, resolve_data_dir, save_settings,
-    settings_file_path, ClientSettings,
+    settings_file_path, AccountProfile, ClientSettings,
 };
 use agy_core::service::{AgyService, InitOptions};
 
@@ -338,4 +338,159 @@ fn failed_init_preserves_prior_valid_data_dir_and_settings() {
     service.save_settings(Some(reloaded), updated).unwrap();
     assert!(load_settings(Some(valid_dir.path())).unwrap().notify_sound);
     assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), "{corrupt");
+}
+
+#[test]
+fn omitted_auto_start_server_defaults_to_true() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = settings_file_path(Some(directory.path()));
+    fs::write(&path, r#"{"themeMode":"dark"}"#).unwrap();
+
+    let loaded = load_settings(Some(directory.path())).unwrap();
+    assert!(loaded.auto_start_server);
+    assert_eq!(loaded.theme_mode, "dark");
+
+    let saved = save_settings(
+        Some(directory.path()),
+        &loaded,
+        &ClientSettings {
+            notify_sound: true,
+            ..loaded.clone()
+        },
+    )
+    .unwrap();
+    assert!(saved.auto_start_server);
+
+    fs::write(&path, r#"{"autoStartServer":false}"#).unwrap();
+    assert!(!load_settings(Some(directory.path())).unwrap().auto_start_server);
+}
+
+#[test]
+fn merge_accounts_preserves_reorder_and_concurrent_additions() {
+    let account = |id: &str, label: &str| AccountProfile {
+        id: id.to_string(),
+        app_data_dir: format!("dir_{id}"),
+        email: format!("{id}@example.com"),
+        user_name: format!("User {id}"),
+        plan_name: "Pro".to_string(),
+        is_pro: true,
+        label: label.to_string(),
+        isolated: true,
+    };
+
+    let a = account("a", "Alpha");
+    let b = account("b", "Beta");
+    let c = account("c", "Gamma");
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = settings_file_path(Some(directory.path()));
+
+    // Pure reorder [a, b] -> [b, a] is preserved.
+    let before = ClientSettings {
+        accounts: vec![a.clone(), b.clone()],
+        ..ClientSettings::default()
+    };
+    fs::write(
+        &path,
+        serde_json::json!({ "accounts": [&a, &b] }).to_string(),
+    )
+    .unwrap();
+    let after_reorder = ClientSettings {
+        accounts: vec![b.clone(), a.clone()],
+        ..before.clone()
+    };
+    let saved = save_settings(Some(directory.path()), &before, &after_reorder).unwrap();
+    let ids: Vec<&str> = saved.accounts.iter().map(|acc| acc.id.as_str()).collect();
+    assert_eq!(ids, vec!["b", "a"]);
+    let reloaded_ids: Vec<String> = load_settings(Some(directory.path()))
+        .unwrap()
+        .accounts
+        .into_iter()
+        .map(|acc| acc.id)
+        .collect();
+    assert_eq!(reloaded_ids, vec!["b", "a"]);
+
+    // Reorder [a, b] -> [b, a] while disk concurrently added [c] preserves [b, a, c].
+    fs::write(
+        &path,
+        serde_json::json!({ "accounts": [&a, &b, &c] }).to_string(),
+    )
+    .unwrap();
+    let saved = save_settings(Some(directory.path()), &before, &after_reorder).unwrap();
+    let ids: Vec<&str> = saved.accounts.iter().map(|acc| acc.id.as_str()).collect();
+    assert_eq!(ids, vec!["b", "a", "c"]);
+
+    // When disk concurrently reordered [b, a] and local only edited a.label without reordering,
+    // keep disk's [b, a] order while applying the field edit to a.
+    let a_edited = account("a", "Alpha Edited");
+    fs::write(
+        &path,
+        serde_json::json!({ "accounts": [&b, &a] }).to_string(),
+    )
+    .unwrap();
+    let after_edit_only = ClientSettings {
+        accounts: vec![a_edited.clone(), b.clone()],
+        ..before.clone()
+    };
+    let saved = save_settings(Some(directory.path()), &before, &after_edit_only).unwrap();
+    let ids: Vec<&str> = saved.accounts.iter().map(|acc| acc.id.as_str()).collect();
+    assert_eq!(ids, vec!["b", "a"]);
+    assert_eq!(saved.accounts[1].label, "Alpha Edited");
+
+    // Reorder [a, b, c] -> [c, a, b] while disk concurrently deleted b respects deletion: [c, a].
+    let before_three = ClientSettings {
+        accounts: vec![a.clone(), b.clone(), c.clone()],
+        ..ClientSettings::default()
+    };
+    fs::write(
+        &path,
+        serde_json::json!({ "accounts": [&a, &c] }).to_string(),
+    )
+    .unwrap();
+    let after_three_reordered = ClientSettings {
+        accounts: vec![c.clone(), a.clone(), b],
+        ..before_three.clone()
+    };
+    let saved = save_settings(
+        Some(directory.path()),
+        &before_three,
+        &after_three_reordered,
+    )
+    .unwrap();
+    let ids: Vec<&str> = saved.accounts.iter().map(|acc| acc.id.as_str()).collect();
+    assert_eq!(ids, vec!["c", "a"]);
+}
+
+#[test]
+fn concurrent_load_and_save_settings_stay_consistent_under_locks() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir_path = directory.path().to_path_buf();
+    let initial = ClientSettings {
+        theme_mode: "light".to_string(),
+        ..ClientSettings::default()
+    };
+    save_settings(Some(&dir_path), &ClientSettings::default(), &initial).unwrap();
+
+    std::thread::scope(|scope| {
+        let writer_dir = dir_path.clone();
+        scope.spawn(move || {
+            let mut prev = initial;
+            for i in 0..25 {
+                let next = ClientSettings {
+                    recent_workspaces: vec![format!("file:///ws/{i}")],
+                    ..prev.clone()
+                };
+                prev = save_settings(Some(&writer_dir), &prev, &next).unwrap();
+            }
+        });
+        for _ in 0..2 {
+            let reader_dir = dir_path.clone();
+            scope.spawn(move || {
+                for _ in 0..40 {
+                    let loaded = load_settings(Some(&reader_dir)).unwrap();
+                    assert_eq!(loaded.theme_mode, "light");
+                }
+            });
+        }
+    });
 }
