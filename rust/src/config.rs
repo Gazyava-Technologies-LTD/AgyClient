@@ -1,7 +1,10 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 pub const DEFAULT_IDE_VERSION: &str = "2.39.0";
 pub const DEFAULT_APP_DATA_DIR_NAME: &str = "antigravity";
@@ -199,22 +202,130 @@ pub fn settings_file_path(override_dir: Option<&Path>) -> PathBuf {
     dir.join("client_settings.json")
 }
 
-pub fn load_settings(override_dir: Option<&Path>) -> ClientSettings {
-    let path = settings_file_path(override_dir);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return ClientSettings::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+fn invalid_settings(error: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
-pub fn save_settings(override_dir: Option<&Path>, settings: &ClientSettings) -> std::io::Result<()> {
+fn settings_document(path: &Path) -> io::Result<(Map<String, Value>, ClientSettings)> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A dangling symlink is an existing entry and should survive a failed read.
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(error);
+            }
+            let settings = ClientSettings::default();
+            let document = serde_json::to_value(&settings).map_err(invalid_settings)?;
+            return Ok((document.as_object().expect("settings object").clone(), settings));
+        }
+        Err(error) => return Err(error),
+    };
+    let document: Map<String, Value> = serde_json::from_str(&raw).map_err(invalid_settings)?;
+    let settings = serde_json::from_value(Value::Object(document.clone())).map_err(invalid_settings)?;
+    Ok((document, settings))
+}
+
+pub fn load_settings(override_dir: Option<&Path>) -> io::Result<ClientSettings> {
+    settings_document(&settings_file_path(override_dir)).map(|(_, settings)| settings)
+}
+
+/// Merges edits based on the settings seen by the caller, preserving unrelated
+/// changes made by another window and keys from newer versions of the client.
+pub fn save_settings(
+    override_dir: Option<&Path>,
+    before: &ClientSettings,
+    after: &ClientSettings,
+) -> io::Result<ClientSettings> {
     let path = settings_file_path(override_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = path.parent().expect("settings path has a parent");
+    fs::create_dir_all(parent)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    if path.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()) {
+        return Err(invalid_settings("cannot replace a client settings symlink"));
     }
-    let body = serde_json::to_string_pretty(settings)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&path, body)
+
+    let (mut document, mut settings) = settings_document(&path)?;
+    let before = serde_json::to_value(before).map_err(invalid_settings)?;
+    let after = serde_json::to_value(after).map_err(invalid_settings)?;
+    let changes = after
+        .as_object()
+        .expect("settings serialize as an object")
+        .iter()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(settings);
+    }
+
+    for (key, value) in changes {
+        let merged = match key.as_str() {
+            "accounts" => merge_accounts(
+                document.get(key),
+                before[key].as_array().expect("accounts serialize as an array"),
+                value.as_array().expect("accounts serialize as an array"),
+            ),
+            "recentWorkspaces" => {
+                let mut recent = after[key].as_array().cloned().unwrap_or_default();
+                for uri in &settings.recent_workspaces {
+                    let uri = Value::String(uri.clone());
+                    if !recent.contains(&uri) {
+                        recent.push(uri);
+                    }
+                }
+                recent.truncate(12);
+                Value::Array(recent)
+            }
+            _ => value.clone(),
+        };
+        document.insert(key.clone(), merged);
+    }
+
+    settings = serde_json::from_value(Value::Object(document.clone())).map_err(invalid_settings)?;
+    if settings.active_account_id != "default"
+        && !settings.accounts.iter().any(|a| a.id == settings.active_account_id)
+    {
+        settings.active_account_id = default_account_id();
+        document.insert("activeAccountId".into(), Value::String(default_account_id()));
+    }
+
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut temporary, &document).map_err(invalid_settings)?;
+    temporary.write_all(b"\n")?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(&path).map_err(|error| error.error)?;
+    Ok(settings)
+}
+
+fn merge_accounts(current: Option<&Value>, before: &[Value], after: &[Value]) -> Value {
+    let mut accounts = current.and_then(Value::as_array).cloned().unwrap_or_default();
+    accounts.retain(|entry| {
+        !before.iter().any(|old| old["id"] == entry["id"])
+            || after.iter().any(|next| next["id"] == entry["id"])
+    });
+    for next in after {
+        let old = before.iter().find(|old| old["id"] == next["id"]);
+        if old == Some(next) {
+            continue;
+        }
+        if let Some(saved) = accounts.iter_mut().find(|saved| saved["id"] == next["id"]) {
+            let saved = saved.as_object_mut().expect("validated account");
+            let next = next.as_object().expect("serialized account");
+            for (key, value) in next {
+                if old.and_then(|entry| entry.get(key)) != Some(value) {
+                    saved.insert(key.clone(), value.clone());
+                }
+            }
+        } else if old.is_none() {
+            accounts.push(next.clone());
+        }
+    }
+    Value::Array(accounts)
 }
 
 /// Returns the directory where AgyClient stores standalone extracted
@@ -491,8 +602,8 @@ mod tests {
             recent_workspaces: vec!["file:///d:/code".to_string()],
             ..ClientSettings::default()
         };
-        save_settings(Some(dir.path()), &s).unwrap();
-        let loaded = load_settings(Some(dir.path()));
+        save_settings(Some(dir.path()), &ClientSettings::default(), &s).unwrap();
+        let loaded = load_settings(Some(dir.path())).unwrap();
         assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(loaded.seed_color_argb, 0xFF6750A4);
         assert_eq!(loaded.recent_workspaces, vec!["file:///d:/code"]);

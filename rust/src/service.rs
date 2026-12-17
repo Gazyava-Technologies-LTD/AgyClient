@@ -254,7 +254,7 @@ impl AgyService {
             .build()
             .map_err(|e| CoreError::Transport(format!("tokio runtime: {e}")))?;
 
-        let settings = load_settings(None);
+        let settings = load_settings(None).unwrap_or_default();
         Ok(Self {
             rt,
             data_dir: Mutex::new(None),
@@ -315,7 +315,7 @@ impl AgyService {
         if let Ok(mut guard) = self.data_dir.lock() {
             *guard = dir.clone();
         }
-        let loaded = load_settings(dir.as_deref());
+        let loaded = load_settings(dir.as_deref())?;
         apply_prevent_sleep(loaded.prevent_sleep);
         if let Ok(mut guard) = self.settings.lock() {
             *guard = loaded.clone();
@@ -324,20 +324,36 @@ impl AgyService {
     }
 
     pub fn get_settings(&self) -> ClientSettings {
-        self.settings
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.settings.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
-    pub fn save_settings(&self, next: ClientSettings) -> CoreResult<ClientSettings> {
+    pub fn read_settings(&self) -> CoreResult<ClientSettings> {
         let dir = self.data_dir.lock().ok().and_then(|g| g.clone());
-        save_settings(dir.as_deref(), &next)?;
-        apply_prevent_sleep(next.prevent_sleep);
-        if let Ok(mut guard) = self.settings.lock() {
-            *guard = next.clone();
+        let mut current = self.settings.lock().map_err(|_| {
+            CoreError::Transport("client settings are unavailable".to_string())
+        })?;
+        let loaded = load_settings(dir.as_deref())?;
+        if current.prevent_sleep != loaded.prevent_sleep {
+            apply_prevent_sleep(loaded.prevent_sleep);
         }
-        Ok(next)
+        *current = loaded.clone();
+        Ok(loaded)
+    }
+
+    pub fn save_settings(
+        &self,
+        before: Option<ClientSettings>,
+        next: ClientSettings,
+    ) -> CoreResult<ClientSettings> {
+        let dir = self.data_dir.lock().ok().and_then(|g| g.clone());
+        let mut current = self
+            .settings
+            .lock()
+            .map_err(|_| CoreError::Transport("client settings are unavailable".to_string()))?;
+        let merged = save_settings(dir.as_deref(), before.as_ref().unwrap_or(&current), &next)?;
+        apply_prevent_sleep(merged.prevent_sleep);
+        *current = merged.clone();
+        Ok(merged)
     }
 
     pub fn get_status(&self) -> ServerStatus {
