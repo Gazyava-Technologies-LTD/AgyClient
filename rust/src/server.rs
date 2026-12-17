@@ -8,13 +8,11 @@ use directories::BaseDirs;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
-use crate::config::{
-    build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE,
-};
+use crate::config::{build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE};
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
 
@@ -248,6 +246,33 @@ pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
     }
 }
 
+/// Keeps only a bounded prefix, consuming the remainder through the next newline.
+async fn read_log_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    prefix: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
+    prefix.clear();
+    let mut truncated = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok((!prefix.is_empty()).then_some(truncated));
+        }
+        let newline = buf.iter().position(|byte| *byte == b'\n');
+        let line_end = newline.unwrap_or(buf.len());
+        let retain = line_end.min(MAX_LOG_BYTES - prefix.len());
+        prefix.extend_from_slice(&buf[..retain]);
+        truncated |= retain < line_end;
+        reader.consume(line_end + usize::from(newline.is_some()));
+        if newline.is_some() {
+            if !truncated && prefix.last() == Some(&b'\r') {
+                prefix.pop();
+            }
+            return Ok(Some(truncated));
+        }
+    }
+}
+
 async fn wait_for_port(child: &mut Child, port_rx: oneshot::Receiver<u16>) -> CoreResult<u16> {
     let port = async {
         match port_rx.await {
@@ -443,19 +468,24 @@ where
                         port_tx: Arc<Mutex<Option<oneshot::Sender<u16>>>>,
                         on_event: Arc<F>| {
         tokio::spawn(async move {
-            let mut lines = BufReader::new(reader).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(p) = parse_listening_port(&line) {
+            let mut reader = BufReader::new(reader);
+            let mut bytes = Vec::with_capacity(MAX_LOG_BYTES);
+            while let Ok(Some(truncated)) = read_log_line(&mut reader, &mut bytes).await {
+                let decoded = String::from_utf8_lossy(&bytes);
+                let line = bounded_log_line(&decoded);
+                if let Some(p) = parse_listening_port(line) {
                     if let Ok(mut guard) = port_tx.lock() {
                         if let Some(tx) = guard.take() {
                             let _ = tx.send(p);
                         }
                     }
                 }
-                if let Some(url) = extract_open_url(&line) {
-                    on_event(ServerEvent::OpenExternalUrl(url));
+                if !truncated && line.len() == decoded.len() {
+                    if let Some(url) = extract_open_url(line) {
+                        on_event(ServerEvent::OpenExternalUrl(url));
+                    }
                 }
-                on_event(ServerEvent::LogLine(line));
+                on_event(ServerEvent::LogLine(line.to_owned()));
             }
         });
     };
@@ -505,7 +535,37 @@ where
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[tokio::test]
+    async fn log_reader_discards_long_line_suffix_and_preserves_next_port_line() {
+        let mut input = vec![0xFF; MAX_LOG_BYTES * 8];
+        input.extend_from_slice(b"\nlistening on tcp port at 54321 for HTTPS\r\nlast line");
+        let mut reader = BufReader::with_capacity(257, input.as_slice());
+        let mut bytes = Vec::with_capacity(MAX_LOG_BYTES);
+        assert_eq!(
+            read_log_line(&mut reader, &mut bytes).await.unwrap(),
+            Some(true)
+        );
+        assert_eq!(bytes.len(), MAX_LOG_BYTES);
+        assert_eq!(bytes.capacity(), MAX_LOG_BYTES);
+        assert!(String::from_utf8_lossy(&bytes).starts_with('\u{FFFD}'));
+
+        assert_eq!(
+            read_log_line(&mut reader, &mut bytes).await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            parse_listening_port(&String::from_utf8_lossy(&bytes)),
+            Some(54321)
+        );
+        assert_eq!(bytes.last(), Some(&b'S'));
+        assert_eq!(
+            read_log_line(&mut reader, &mut bytes).await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(bytes, b"last line");
+        assert_eq!(read_log_line(&mut reader, &mut bytes).await.unwrap(), None);
+    }
+
     #[tokio::test]
     async fn early_process_exit_does_not_wait_for_port() {
         let mut child = Command::new("sh")
@@ -565,6 +625,9 @@ mod tests {
             extract_open_url("Visit https://accounts.google.com/o/oauth2/auth?client_id=abc"),
             Some("https://accounts.google.com/o/oauth2/auth?client_id=abc".to_string())
         );
-        assert_eq!(extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"), None);
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"),
+            None
+        );
     }
 }
