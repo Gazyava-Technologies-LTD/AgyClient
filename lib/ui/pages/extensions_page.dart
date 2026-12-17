@@ -34,6 +34,15 @@ class ExtensionsPage extends StatefulWidget {
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
   late int _tab;
+  final _selectedTabKey = GlobalKey();
+
+  void _revealTab() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final current = _selectedTabKey.currentContext;
+      if (!mounted || current == null) return;
+      Scrollable.ensureVisible(current, alignment: 0.5);
+    });
+  }
   final TextEditingController _marketSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _marketplacePlugins = const [];
   bool _loadingMarketplace = false;
@@ -43,6 +52,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+    _revealTab();
     _marketSearchCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -97,6 +107,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
       _tab = widget.initialTab;
+      _revealTab();
     }
   }
 
@@ -129,14 +140,18 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 label: const Text('Chat'),
               ),
               const SizedBox(width: 12),
-              Text(
-                _tab == 3 ? 'Automations' : 'Plugins & Tools',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
-                    ),
+              Expanded(
+                child: Text(
+                  _tab == 3 ? 'Automations' : 'Plugins & Tools',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                      ),
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               FilledButton.tonalIcon(
                 onPressed: ctrl.serverStatus.isRunning
                     ? () {
@@ -222,12 +237,14 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     final scheme = Theme.of(context).colorScheme;
     final selected = _tab == idx;
     return Material(
+      key: selected ? _selectedTabKey : null,
       color: selected ? scheme.secondaryContainer : Colors.transparent,
       borderRadius: BorderRadius.circular(999),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () {
           setState(() => _tab = idx);
+          _revealTab();
           if (idx == 4) {
             _loadMarketplace();
           }
