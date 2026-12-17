@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import 'chat_composer_shortcuts.dart';
 
 class _PaletteAction {
   const _PaletteAction({
@@ -227,7 +228,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   }
 
   void _execute(_PaletteAction item) {
-    if (_executing) return;
+    if (_executing || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
     _executing = true;
     Navigator.of(context).pop();
     item.onSelect();
@@ -257,6 +258,12 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
               if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
                 return KeyEventResult.ignored;
               }
+              if (event.logicalKey == LogicalKeyboardKey.tab) {
+                return KeyEventResult.handled;
+              }
+              if (isImeComposing(_queryCtrl.value)) {
+                return KeyEventResult.ignored;
+              }
               if (items.isNotEmpty) {
                 if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
                   final next = (safeIdx + 1) % items.length;
@@ -268,8 +275,9 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                   _select(next, forward: next > safeIdx);
                   return KeyEventResult.handled;
                 }
-                if (event.logicalKey == LogicalKeyboardKey.enter ||
-                    event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+                if (event is KeyDownEvent &&
+                    (event.logicalKey == LogicalKeyboardKey.enter ||
+                        event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
                   _execute(items[safeIdx]);
                   return KeyEventResult.handled;
                 }
@@ -378,6 +386,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         if (_selected != index) setState(() => _selected = index);
       },
       child: InkWell(
+        canRequestFocus: false,
         onTap: () => _execute(item),
         child: Container(
           color: active

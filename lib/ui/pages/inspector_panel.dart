@@ -34,6 +34,8 @@ class InspectorPanel extends StatefulWidget {
     this.isExpandedWidth = false,
     this.onToggleExpandWidth,
     this.onOpenPlugins,
+    this.onOpenSideQuestion,
+    this.onNewSideQuestion,
     this.isTerminalVisible,
   });
 
@@ -45,6 +47,8 @@ class InspectorPanel extends StatefulWidget {
   final bool isExpandedWidth;
   final VoidCallback? onToggleExpandWidth;
   final VoidCallback? onOpenPlugins;
+  final ValueChanged<String>? onOpenSideQuestion;
+  final VoidCallback? onNewSideQuestion;
   final bool Function()? isTerminalVisible;
 
   @override
@@ -857,7 +861,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     message: 'New side question (/btw)',
                     child: InkWell(
                       borderRadius: BorderRadius.circular(6),
-                      onTap: () => ctrl.askSideQuestion(''),
+                      onTap: widget.onNewSideQuestion ??
+                          () => ctrl.askSideQuestion(''),
                       child: Padding(
                         padding: const EdgeInsets.all(3),
                         child: Icon(
@@ -875,10 +880,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 for (final sq in sideQuestions)
                   InkWell(
                     borderRadius: BorderRadius.circular(8),
-                    onTap: () => ctrl.openSplitConversation(
-                      sq.cascadeId,
-                      isSideQuestion: true,
-                    ),
+                    onTap: () {
+                      if (widget.onOpenSideQuestion != null) {
+                        widget.onOpenSideQuestion!(sq.cascadeId);
+                      } else {
+                        ctrl.openSplitConversation(
+                          sq.cascadeId,
+                          isSideQuestion: true,
+                        );
+                      }
+                    },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 4,

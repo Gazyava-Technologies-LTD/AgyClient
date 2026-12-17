@@ -247,12 +247,16 @@ class _AgyAppShellState extends State<AgyAppShell> {
     widget.controller.refreshActiveDiffs();
   }
 
-  void _openSplitConversation(AgyController ctrl, String id) {
+  void _openSplitConversation(
+    AgyController ctrl,
+    String id, {
+    bool isSideQuestion = false,
+  }) {
     setState(() {
       _section = _ShellSection.chat;
       _inspectorPreferredSplitId = null;
     });
-    ctrl.openSplitConversation(id);
+    ctrl.openSplitConversation(id, isSideQuestion: isSideQuestion);
   }
 
   @override
@@ -626,6 +630,18 @@ class _AgyAppShellState extends State<AgyAppShell> {
                         _section = _ShellSection.tools;
                         _extensionsTab = 1;
                       }),
+                      onOpenSideQuestion: (cascadeId) => _openSplitConversation(
+                        ctrl,
+                        cascadeId,
+                        isSideQuestion: true,
+                      ),
+                      onNewSideQuestion: () {
+                        setState(() {
+                          _section = _ShellSection.chat;
+                          _inspectorPreferredSplitId = null;
+                        });
+                        ctrl.askSideQuestion('');
+                      },
                       onClose: () => setState(() => _inspectorOpen = false),
                     ),
                   ),
@@ -1457,6 +1473,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 setState(() {
                   _section = _ShellSection.chat;
                   _inspectorOpen = true;
+                  _inspectorPreferredSplitId = ctrl.splitCascadeId;
                   _inspectorTab = InspectorTab.files;
                 });
               }
@@ -1720,7 +1737,13 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
             children: [
               Icon(Icons.add_rounded, size: 16),
               SizedBox(width: 8),
-              Text('New Conversation in Project'),
+              Flexible(
+                child: Text(
+                  'New Conversation in Project',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),
@@ -1731,7 +1754,13 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
               children: [
                 Icon(Icons.folder_copy_outlined, size: 16),
                 SizedBox(width: 8),
-                Text('Open in Files'),
+                Flexible(
+                  child: Text(
+                    'Open in Files',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1742,7 +1771,13 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
               children: [
                 Icon(Icons.open_in_new_rounded, size: 16),
                 SizedBox(width: 8),
-                Text('Open Folder in Explorer'),
+                Flexible(
+                  child: Text(
+                    'Open Folder in Explorer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1752,7 +1787,13 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
             children: [
               Icon(Icons.refresh_rounded, size: 16),
               SizedBox(width: 8),
-              Text('Refresh'),
+              Flexible(
+                child: Text(
+                  'Refresh',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),

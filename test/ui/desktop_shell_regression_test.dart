@@ -27,6 +27,8 @@ class _DesktopController extends AgyController {
   _DesktopController({
     this.existingChat = true,
     this.sendKeyMode = 'enter',
+    this.projectsList = const [],
+    this.sideQuestionsList = const [],
   }) : super(
          backend: FakeNativeBackend(
            nativeLoaded: false,
@@ -36,6 +38,8 @@ class _DesktopController extends AgyController {
 
   final bool existingChat;
   final String sendKeyMode;
+  final List<ProjectItem> projectsList;
+  final List<({String cascadeId, String title})> sideQuestionsList;
   final sent = <(String?, String, List<PendingAttachment>)>[];
   final deleted = <String>[];
   final renamed = <(String, String?)>[];
@@ -49,6 +53,12 @@ class _DesktopController extends AgyController {
   ClientSettings get settings => ClientSettings(sendKeyMode: sendKeyMode);
   @override
   String? get activeCascadeId => existingChat ? 'main' : null;
+  @override
+  List<ProjectItem> get projects => projectsList;
+  @override
+  List<ProjectItem> get visibleProjects => projectsList;
+  @override
+  List<({String cascadeId, String title})> get sideQuestions => sideQuestionsList;
   @override
   bool get activeGenerating => generating;
   @override
@@ -158,6 +168,8 @@ Future<_DesktopController> _open(
   double textScale = 1,
   bool existingChat = true,
   String sendKeyMode = 'enter',
+  List<ProjectItem> projectsList = const [],
+  List<({String cascadeId, String title})> sideQuestionsList = const [],
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -166,6 +178,8 @@ Future<_DesktopController> _open(
   final ctrl = _DesktopController(
     existingChat: existingChat,
     sendKeyMode: sendKeyMode,
+    projectsList: projectsList,
+    sideQuestionsList: sideQuestionsList,
   )..startServer();
   addTearDown(ctrl.dispose);
   await tester.pumpWidget(
@@ -566,6 +580,136 @@ void main() {
       await _pump(tester);
       expect(composerText(), '@git ');
       expect(ctrl.sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'shared slot keeps Inspector on project onOpenFiles and switches to Split on Overview Side Question tap',
+    (tester) async {
+      final ctrl = await _open(
+        tester,
+        size: const Size(1100, 700),
+        projectsList: const [
+          ProjectItem(
+            id: 'proj-1',
+            name: 'Sample Project',
+            workspaceUris: ['file:///sample'],
+            conversationIds: ['main'],
+          ),
+        ],
+        sideQuestionsList: const [
+          (cascadeId: 'sq-1', title: 'Side question one'),
+        ],
+      );
+
+      await ctrl.openSplitConversation('sq-1', isSideQuestion: true);
+      await _pump(tester);
+      expect(find.byType(SplitChatPane), findsOneWidget);
+      expect(find.byType(InspectorPanel), findsNothing);
+
+      await tester.tap(find.text('Sample Project'), buttons: 2);
+      await _pump(tester);
+      await tester.tap(find.text('Open in Files'));
+      await _pump(tester);
+
+      expect(find.byType(InspectorPanel), findsOneWidget);
+      expect(find.byType(SplitChatPane), findsNothing);
+      expect(
+        tester.widget<InspectorPanel>(find.byType(InspectorPanel)).activeTab,
+        InspectorTab.files,
+      );
+
+      tester
+          .widget<InspectorPanel>(find.byType(InspectorPanel))
+          .onTabChanged(InspectorTab.overview);
+      await _pump(tester);
+      expect(find.text('Side question one'), findsOneWidget);
+
+      await tester.tap(find.text('Side question one'));
+      await _pump(tester);
+
+      expect(find.byType(SplitChatPane), findsOneWidget);
+      expect(find.byType(InspectorPanel), findsNothing);
+      expect(ctrl.splitCascadeId, 'sq-1');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'CommandPaletteDialog guards Enter/NumpadEnter during IME composing and keeps Tab focus on search',
+    (tester) async {
+      final ctrl = await _open(tester);
+      await _hotkey(tester, LogicalKeyboardKey.keyK);
+
+      final search = _field('Search chats, projects, files, or commands…');
+      expect(search, findsOneWidget);
+      expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+
+      await tester.showKeyboard(search);
+      await tester.pump();
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'Setti',
+          selection: TextSelection.collapsed(offset: 5),
+          composing: TextRange(start: 0, end: 5),
+        ),
+      );
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.numpadEnter,
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await _pump(tester);
+
+      expect(search, findsOneWidget);
+      expect(find.byType(SettingsPage), findsNothing);
+      expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+      expect(
+        tester.widget<TextField>(search).controller!.value.composing,
+        const TextRange(start: 0, end: 5),
+      );
+
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'Palette result 01',
+          selection: TextSelection.collapsed(offset: 17),
+          composing: TextRange.empty,
+        ),
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _pump(tester);
+
+      expect(search, findsNothing);
+      expect(ctrl.paletteResult, 'result-1');
+
+      await _hotkey(tester, LogicalKeyboardKey.keyK);
+      await tester.showKeyboard(search);
+      await tester.pump();
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: 'Palette result 02',
+          selection: TextSelection.collapsed(offset: 17),
+          composing: TextRange.empty,
+        ),
+      );
+      await tester.pump();
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.numpadEnter,
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+      );
+      await _pump(tester);
+
+      expect(search, findsNothing);
+      expect(ctrl.paletteResult, 'result-2');
+      expect(tester.takeException(), isNull);
     },
   );
 }
