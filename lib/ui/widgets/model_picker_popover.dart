@@ -8,8 +8,7 @@ import '../../core/models.dart';
 import 'popover_motion.dart';
 
 /// Antigravity 2.0 grouped model picker bound to its trigger button via
-/// [OverlayPortal] + [CompositedTransformTarget]/[CompositedTransformFollower]
-/// so resizing or maximizing the window keeps the popover anchored to the button.
+/// [OverlayPortal] so it stays in the window when the trigger moves.
 /// Hovering or tapping `View Usage >` opens the Usage flyout side-by-side.
 class ModelPickerButton extends StatefulWidget {
   const ModelPickerButton({
@@ -39,7 +38,6 @@ class ModelPickerButton extends StatefulWidget {
 }
 
 class _ModelPickerButtonState extends State<ModelPickerButton> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
 
   String? _expandedFamily;
@@ -131,95 +129,109 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final family = sel?.familyName ?? 'Loading models…';
     final variant = sel?.variantLabel ?? '';
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: (context) => PopoverFocus(
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
         onDismiss: _closePopover,
-        child: _buildOverlay(context),
+        child: _buildOverlay(context, layoutInfo),
       ),
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: _portalCtrl.isShowing
-              ? scheme.surfaceContainerHigh
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: widget.models.isEmpty ? null : _togglePopover,
-            child: widget.compact
-                ? Tooltip(
-                    message: sel?.label ?? family,
-                    child: SizedBox.square(
-                      dimension: 32,
-                      child: Center(
-                        child: sel == null
-                            ? Icon(Icons.auto_awesome_rounded, size: 16, color: scheme.primary)
-                            : ModelProviderGlyph(
-                                familyName: sel.familyName,
-                                provider: sel.provider,
-                                size: 16,
-                              ),
-                      ),
+      child: Material(
+        color: _portalCtrl.isShowing
+            ? scheme.surfaceContainerHigh
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: widget.models.isEmpty ? null : _togglePopover,
+          child: widget.compact
+              ? Tooltip(
+                  message: sel?.label ?? family,
+                  child: SizedBox.square(
+                    dimension: 32,
+                    child: Center(
+                      child: sel == null
+                          ? Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 16,
+                              color: scheme.primary,
+                            )
+                          : ModelProviderGlyph(
+                              familyName: sel.familyName,
+                              provider: sel.provider,
+                              size: 16,
+                            ),
                     ),
-                  )
-                : Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (sel != null) ...[
-                          ModelProviderGlyph(
-                            familyName: sel.familyName,
-                            provider: sel.provider,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 7),
-                        ] else ...[
-                          Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
-                          const SizedBox(width: 6),
-                        ],
+                  ),
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (sel != null) ...[
+                        ModelProviderGlyph(
+                          familyName: sel.familyName,
+                          provider: sel.provider,
+                          size: 16,
+                        ),
+                        const SizedBox(width: 7),
+                      ] else ...[
+                        Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 15,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 160),
+                        child: Text(
+                          family,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurface,
+                              ),
+                        ),
+                      ),
+                      if (variant.isNotEmpty) ...[
+                        const SizedBox(width: 5),
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160),
+                          constraints: const BoxConstraints(maxWidth: 76),
                           child: Text(
-                            family,
+                            variant,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(fontWeight: FontWeight.w600, color: scheme.onSurface),
+                                ?.copyWith(color: scheme.onSurfaceVariant),
                           ),
-                        ),
-                        if (variant.isNotEmpty) ...[
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 76),
-                            child: Text(
-                              variant,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(width: 2),
-                        Icon(
-                          _portalCtrl.isShowing
-                              ? Icons.keyboard_arrow_up_rounded
-                              : Icons.keyboard_arrow_down_rounded,
-                          size: 16,
-                          color: scheme.onSurfaceVariant,
                         ),
                       ],
-                    ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        _portalCtrl.isShowing
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
                   ),
-          ),
+                ),
         ),
       ),
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final groups = ModelFamilyGroup.fromModels(widget.models);
 
     return Stack(
@@ -231,13 +243,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             onTap: _closePopover,
           ),
         ),
-        // Popover + side Usage flyout locked to the trigger button via LayerLink
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -10),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.end,
