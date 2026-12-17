@@ -136,6 +136,8 @@ class AgyController extends ChangeNotifier {
 
   // Conversations, projects & active trajectory
   List<ProjectItem> _projects = const [];
+  int _conversationRefreshRequest = 0;
+  int _projectSelectionRequest = 0;
   List<ConversationSummary> _conversations = const [];
   final Map<String, ConversationSummary> _streamedSummaries = {};
   final Map<String, ConversationSummary> _sessionCloudConversations = {};
@@ -2107,6 +2109,13 @@ class AgyController extends ChangeNotifier {
 
   Future<void> createProjectFromFolder(String folderPathOrUri, {String? name}) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
+    final request = ++_projectSelectionRequest;
+    final selection = _activeSelectionRevision;
+    var workspace = _workspaceGeneration;
+    bool current() => !_disposed && context == _serverContext &&
+        request == _projectSelectionRequest && selection == _activeSelectionRevision &&
+        workspace == _workspaceGeneration;
     final uri = folderPathOrUri.startsWith('file://')
         ? folderPathOrUri
         : pathToFileUri(folderPathOrUri);
@@ -2120,8 +2129,9 @@ class AgyController extends ChangeNotifier {
         ? name.trim()
         : derivedName;
 
+    String? createdId;
     try {
-      await rpc('CreateProject', {
+      final response = await rpc('CreateProject', {
         'project': {
           'name': projectName,
           'projectResources': {
@@ -2131,30 +2141,66 @@ class AgyController extends ChangeNotifier {
           },
         },
       });
+      final project = response['project'];
+      createdId = (response['id'] ?? response['projectId'] ??
+          (project is Map<String, dynamic> ? project['id'] : null))?.toString();
     } catch (_) {
       // Fallback: at least register workspace so it is tracked.
     }
+    if (!current()) return;
+    workspace++;
     await openWorkspace(uri);
+    if (!current()) return;
     await refreshConversations();
-    final created = visibleProjects
-        .where((p) =>
-            p.name.toLowerCase() == projectName.toLowerCase() ||
-            p.workspaceUris.any((u) => u.toLowerCase() == uri.toLowerCase()))
-        .firstOrNull;
+    if (!current()) return;
+    final exact = visibleProjects.where((project) =>
+        !project.isCloud && project.workspaceUris.any((u) => _sameWorkspace(u, uri)));
+    ProjectItem? created;
+    if (createdId != null && createdId.isNotEmpty) {
+      created = exact.where((project) => project.id == createdId).firstOrNull;
+      if (created == null) {
+        try {
+          final response = await rpc('ReadProjects', {'ids': [createdId]});
+          if (!current()) return;
+          final raw = response['projects'] as List<dynamic>? ?? const [];
+          created = raw.whereType<Map<String, dynamic>>().map(ProjectItem.fromJson)
+              .where((project) => project.id == createdId && !project.archived &&
+                  !project.isCloud && !project.isInternalProject &&
+                  project.workspaceUris.any((u) => _sameWorkspace(u, uri)))
+              .firstOrNull;
+          if (created != null) {
+            _projects = [created, ..._projects.where((project) => project.id != createdId)];
+          }
+        } catch (_) {}
+      }
+    } else if (exact.length == 1) {
+      created = exact.single;
+    }
+    if (!current()) return;
     if (created != null) {
-      startNewConversationInProject(created);
+      setExecutionMode('local');
+      startNewDraft(project: created, preserveDraft: true);
     }
   }
 
+  bool _sameWorkspace(String first, String second) =>
+      p.equals(fileUriToPath(first), fileUriToPath(second));
+
   Future<void> deleteProject(String projectId) async {
     if (!_serverStatus.isRunning || projectId.isEmpty) return;
+    final context = _serverContext;
     try {
       await rpc('DeleteProject', {'id': projectId});
+      if (_disposed || context != _serverContext) return;
+      _conversationRefreshRequest++;
+      _projects = _projects.where((project) => project.id != projectId).toList();
       if (_draftProject?.id == projectId) {
         _draftProject = null;
       }
+      notifyListeners();
       await refreshConversations();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -2185,7 +2231,7 @@ class AgyController extends ChangeNotifier {
     if (!proj.isCloud && proj.workspaceUris.isNotEmpty) {
       unawaited(openWorkspace(proj.workspaceUris.first));
     }
-    startNewDraft(project: proj);
+    startNewDraft(project: proj, preserveDraft: true);
   }
 
   void selectModel(ModelOption option) {
@@ -2198,11 +2244,15 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshConversations() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
+    final request = ++_conversationRefreshRequest;
+    bool current() => !_disposed && context == _serverContext && request == _conversationRefreshRequest;
     try {
       final resp = await rpc(
         'GetAllCascadeTrajectories',
         {'excludeSubtrajectories': true},
       );
+      if (!current()) return;
       final summaries = resp['trajectorySummaries'];
       final byId = <String, ConversationSummary>{
         for (final entry in _streamedSummaries.entries)
@@ -2252,6 +2302,7 @@ class AgyController extends ChangeNotifier {
           'query': '',
           'limit': 200,
         });
+        if (!current()) return;
         final results = searchResp['results'] as List<dynamic>? ?? const [];
         for (final r in results.whereType<Map<String, dynamic>>()) {
           final item = ConversationSummary.fromSearchResult(r);
@@ -2285,16 +2336,21 @@ class AgyController extends ChangeNotifier {
       } catch (_) {}
 
       // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
-      // and link conversations by workspaceName / cloud conversationIds.
+      // and link conversations by project ID or exact workspace.
+      if (!current()) return;
       try {
         final localIds = <String>{};
         final cloudIds = <String>{};
+        var localListed = false;
+        var cloudListed = false;
         try {
           final listResp = await rpc('ListProjects');
+          if (!current()) return;
           for (final e in (listResp['projectIds'] as List<dynamic>? ?? const [])) {
             final s = e.toString();
             if (s.isNotEmpty) localIds.add(s);
           }
+          localListed = true;
         } catch (_) {}
         try {
           final cloudListResp = await rpc(
@@ -2303,21 +2359,46 @@ class AgyController extends ChangeNotifier {
             kLanguageServerService,
             const Duration(seconds: 8),
           );
+          if (!current()) return;
           for (final e in (cloudListResp['projectIds'] as List<dynamic>? ?? const [])) {
             final s = e.toString();
             if (s.isNotEmpty) cloudIds.add(s);
           }
+          cloudListed = true;
         } catch (_) {}
 
         final ids = {...localIds, ...cloudIds}.toList();
-        if (ids.isNotEmpty) {
-          final readResp = await rpc('ReadProjects', {'ids': ids});
+        if (!current()) return;
+        if (localListed || cloudListed) {
+          final readResp = ids.isEmpty ? const <String, dynamic>{} : await rpc('ReadProjects', {'ids': ids});
+          if (!current()) return;
           final rawProjects = readResp['projects'] as List<dynamic>? ?? const [];
-          final parsedProjects = <ProjectItem>[];
-          for (final raw in rawProjects.whereType<Map<String, dynamic>>()) {
-            final proj = ProjectItem.fromJson(raw);
-            final isCloudProj =
-                proj.isCloud || (cloudIds.contains(proj.id) && !localIds.contains(proj.id));
+          final fetched = rawProjects
+              .whereType<Map<String, dynamic>>()
+              .map(ProjectItem.fromJson)
+              .where((project) => ids.contains(project.id))
+              .toList();
+          final parsedProjects = [
+            for (final project in _projects)
+              if (!ids.contains(project.id) && (project.isCloud ? !cloudListed : !localListed))
+                project,
+          ];
+          bool isCloud(ProjectItem project) =>
+              project.isCloud || (cloudIds.contains(project.id) && !localIds.contains(project.id));
+          final projectNames = <String, Set<String>>{};
+          for (final project in [...fetched, ...parsedProjects]) {
+            if (isCloud(project) || project.archived) continue;
+            final keys = {
+              project.name.toLowerCase(),
+              for (final uri in project.workspaceUris)
+                p.basename(p.normalize(fileUriToPath(uri))).toLowerCase(),
+            };
+            for (final key in keys) {
+              if (key.isNotEmpty) (projectNames[key] ??= {}).add(project.id);
+            }
+          }
+          for (final proj in fetched) {
+            final isCloudProj = isCloud(proj);
             if (isCloudProj) {
               for (final cid in proj.conversationIds) {
                 if (cid.isEmpty) continue;
@@ -2358,22 +2439,15 @@ class AgyController extends ChangeNotifier {
             }
             if (proj.archived) continue;
             final matchedIds = <String>[...proj.conversationIds];
-            final projKeys = <String>{
-              proj.name.toLowerCase(),
-              for (final u in proj.workspaceUris)
-                Uri.decodeFull(u)
-                    .replaceAll('\\', '/')
-                    .split('/')
-                    .where((s) => s.isNotEmpty)
-                    .last
-                    .toLowerCase(),
-            };
             for (final conv in byId.values) {
-              final wn = conv.workspaceName.toLowerCase();
               final matchesByProject =
                   conv.projectId.isNotEmpty && conv.projectId == proj.id;
               final matchesByWorkspace =
-                  !isCloudProj && wn.isNotEmpty && projKeys.contains(wn);
+                  conv.projectId.isEmpty && !isCloudProj &&
+                  (conv.workspaceUris.any((uri) =>
+                      proj.workspaceUris.any((workspace) => _sameWorkspace(uri, workspace))) ||
+                    (conv.workspaceUris.isEmpty &&
+                      projectNames[conv.workspaceName.toLowerCase()]?.singleOrNull == proj.id));
               if ((matchesByProject || matchesByWorkspace) &&
                   !matchedIds.contains(conv.cascadeId)) {
                 matchedIds.add(conv.cascadeId);
@@ -2405,6 +2479,7 @@ class AgyController extends ChangeNotifier {
           _projects = parsedProjects;
         }
       } catch (_) {}
+      if (!current()) return;
 
       // Keep cloud conversations created in this session visible with the cloud badge
       // even if the remote backend has not indexed them yet or ended in an error.
@@ -2447,6 +2522,7 @@ class AgyController extends ChangeNotifier {
       _conversations = parsed;
       notifyListeners();
     } catch (e) {
+      if (!current()) return;
       _lastError = e.toString();
       notifyListeners();
     }
