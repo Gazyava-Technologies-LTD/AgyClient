@@ -1385,8 +1385,8 @@ class _SettingsPageState extends State<SettingsPage> {
               context,
               title: 'Region fix (experimental)',
               subtitle: _alphaGateSubtitle(ctrl, settings),
-              value: ctrl.effectiveAlphaOverride,
-              onChanged: ctrl.setAlphaChannelOverride,
+              value: ctrl.alphaGateState != 'read_only' && ctrl.effectiveAlphaOverride,
+              onChanged: ctrl.alphaGateState == 'read_only' ? null : ctrl.setAlphaChannelOverride,
             ),
           ],
         ),
@@ -2926,6 +2926,8 @@ class _SettingsPageState extends State<SettingsPage> {
   String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
     final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
     return switch (ctrl.alphaGateState) {
+      'read_only' =>
+        'Unavailable in this build. AgyClient leaves the server executable unchanged.',
       'patched' when !ctrl.alphaGateCanRestore =>
         'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
       'patched' when settings.alphaChannelOverride =>
@@ -2946,7 +2948,7 @@ class _SettingsPageState extends State<SettingsPage> {
     required String title,
     required String subtitle,
     required bool value,
-    required ValueChanged<bool> onChanged,
+    required ValueChanged<bool>? onChanged,
   }) {
     final scheme = Theme.of(context).colorScheme;
     return ExpressiveGroupTile(

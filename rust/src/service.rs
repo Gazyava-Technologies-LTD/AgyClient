@@ -380,13 +380,11 @@ impl AgyService {
     }
 
     pub fn get_alpha_gate_status(&self) -> crate::alpha_patch::AlphaGateStatus {
-        let settings = self.get_settings();
-        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
-        let binary = discover_language_server_binary_in(
-            settings.language_server_path.as_deref(),
-            settings.managed_backends_dir.as_deref(),
-        );
-        crate::alpha_patch::inspect_alpha_gate_status(binary.as_deref(), data_dir.as_deref())
+        crate::alpha_patch::AlphaGateStatus {
+            state: "read_only".to_string(),
+            can_restore: false,
+            binary_path: self.discover_binary(),
+        }
     }
 
     fn resolve_profile_isolation(
@@ -559,7 +557,6 @@ impl AgyService {
         let server = Arc::clone(&self.server);
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
-        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
 
@@ -604,7 +601,6 @@ impl AgyService {
                 force_file_storage,
                 settings.kill_on_exit_job,
                 settings.alpha_channel_override,
-                data_dir,
                 on_event,
                 async {
                     let _ = cancelled.wait_for(|cancelled| *cancelled).await;

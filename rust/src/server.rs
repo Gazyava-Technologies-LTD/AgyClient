@@ -303,7 +303,7 @@ pub async fn spawn_language_server<F>(
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
     alpha_channel_override: bool,
-    data_dir: Option<PathBuf>,
+    _data_dir: Option<PathBuf>,
     logs: Arc<Mutex<VecDeque<String>>>,
     on_event: Arc<F>,
 ) -> CoreResult<RunningServer>
@@ -317,7 +317,6 @@ where
         force_file_token_storage,
         kill_on_exit_job,
         alpha_channel_override,
-        data_dir,
         Arc::new(move |event| {
             if let ServerEvent::LogLine(line) = &event {
                 append_log(&logs, line);
@@ -337,7 +336,6 @@ pub(crate) async fn spawn_language_server_cancellable<F>(
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
     alpha_channel_override: bool,
-    data_dir: Option<PathBuf>,
     on_event: Arc<F>,
     cancelled: impl std::future::Future<Output = ()>,
 ) -> CoreResult<RunningServer>
@@ -374,27 +372,11 @@ where
         native_gemini_str.as_deref(),
     );
 
-    if alpha_channel_override || data_dir.as_deref().is_some_and(|d| d.join("alpha_gate_backup.json").is_file()) {
-        let log_line = match crate::alpha_patch::sync_alpha_override_on_disk(
-            &binary_path,
-            data_dir.as_deref(),
-            alpha_channel_override,
-        ) {
-            Ok(crate::alpha_patch::AlphaDiskOutcome::Updated { enabled, file_offset }) => {
-                Some(format!(
-                    "[alpha-override] Disk binary set to {} at file+0x{file_offset:X}",
-                    if enabled { 1 } else { 0 }
-                ))
-            }
-            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(true)) => {
-                Some("[alpha-override] Disk binary already set to 1".to_string())
-            }
-            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(false)) => None,
-            Err(err) => Some(format!("[alpha-override] Skipped: {err}")),
-        };
-        if let Some(msg) = log_line {
-            on_event(ServerEvent::LogLine(msg));
-        }
+    // The existing backup is not tied to a specific binary and cannot safely restore it.
+    if alpha_channel_override {
+        on_event(ServerEvent::LogLine(
+            "[alpha-override] Disabled: no verified recovery for this installation".to_string(),
+        ));
     }
 
     let mut cmd = Command::new(&binary_path);
