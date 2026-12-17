@@ -1188,6 +1188,7 @@ mod tests {
                 csrf_token: "test".to_string(),
                 binary_path: PathBuf::from("sh"),
                 client: ConnectClient::new(12345, "test".to_string()).unwrap(),
+                process_group: None,
             };
             {
                 let mut server = service.server.lock().unwrap();

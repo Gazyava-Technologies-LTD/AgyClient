@@ -87,6 +87,8 @@ pub struct RunningServer {
     pub csrf_token: String,
     pub binary_path: PathBuf,
     pub client: ConnectClient,
+    #[cfg(unix)]
+    pub(crate) process_group: Option<ProcessGroup>,
     #[cfg(target_os = "windows")]
     _job_guard: Option<WinJobGuard>,
 }
@@ -170,7 +172,11 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
             lp_job_object_information: *const c_void,
             cb_job_object_information_length: u32,
         ) -> i32;
-        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
         fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
     }
@@ -209,11 +215,87 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
 
 impl RunningServer {
     pub async fn terminate(&mut self) {
-        terminate_child(&mut self.child).await;
+        terminate_child(
+            &mut self.child,
+            #[cfg(unix)]
+            &mut self.process_group,
+        )
+        .await;
     }
 }
 
-async fn terminate_child(child: &mut Child) {
+#[cfg(unix)]
+pub(crate) struct ProcessGroup {
+    id: libc::pid_t,
+    kill_on_drop: bool,
+}
+
+#[cfg(unix)]
+impl ProcessGroup {
+    fn new(id: u32) -> Option<Self> {
+        Some(Self {
+            id: id.try_into().ok()?,
+            kill_on_drop: true,
+        })
+    }
+
+    fn signal(&self, signal: libc::c_int) -> std::io::Result<()> {
+        // The child's PID is positive. Its negative value addresses the whole process group.
+        if unsafe { libc::kill(-self.id, signal) } == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+
+    fn exists(&self) -> bool {
+        match self.signal(0) {
+            Ok(()) => true,
+            Err(error) => error.raw_os_error() != Some(libc::ESRCH),
+        }
+    }
+
+    async fn wait_until_gone(&self, child: &mut Child, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, async {
+            loop {
+                // Reap the direct child so it stops counting as a member of the group.
+                let _ = child.try_wait();
+                if !self.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if self.kill_on_drop {
+            let _ = self.signal(libc::SIGKILL);
+        }
+    }
+}
+
+async fn terminate_child(child: &mut Child, #[cfg(unix)] process_group: &mut Option<ProcessGroup>) {
+    #[cfg(unix)]
+    if let Some(mut group) = process_group.take() {
+        let _ = group.signal(libc::SIGTERM);
+        if !group
+            .wait_until_gone(child, Duration::from_millis(250))
+            .await
+        {
+            let _ = group.signal(libc::SIGKILL);
+            // Orphaned zombies can remain visible until the OS reaps them.
+            group
+                .wait_until_gone(child, Duration::from_millis(500))
+                .await;
+        }
+        // The group has already been signalled, and its ID can be reused after it exits.
+        group.kill_on_drop = false;
+    }
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
         let mut cmd = Command::new("taskkill");
@@ -426,6 +508,9 @@ where
         }
     }
 
+    #[cfg(unix)]
+    cmd.process_group(0);
+
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -439,6 +524,8 @@ where
     })?;
 
     let pid = child.id();
+    #[cfg(unix)]
+    let mut process_group = pid.and_then(ProcessGroup::new);
 
     #[cfg(target_os = "windows")]
     let job_guard = if kill_on_exit_job {
@@ -515,7 +602,12 @@ where
         } => result,
     };
     if startup.is_err() {
-        terminate_child(&mut child).await;
+        terminate_child(
+            &mut child,
+            #[cfg(unix)]
+            &mut process_group,
+        )
+        .await;
     }
     let (port, client) = startup?;
 
@@ -526,6 +618,8 @@ where
         csrf_token,
         binary_path,
         client,
+        #[cfg(unix)]
+        process_group,
         #[cfg(target_os = "windows")]
         _job_guard: job_guard,
     })
@@ -566,6 +660,41 @@ mod tests {
         assert_eq!(read_log_line(&mut reader, &mut bytes).await.unwrap(), None);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn termination_closes_pipe_held_by_sidecar_that_ignores_term() {
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "sh -c 'trap \"\" TERM; echo ready; exec sleep 30' & wait",
+            ])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut group = child.id().and_then(ProcessGroup::new);
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .as_deref(),
+            Some("ready")
+        );
+        terminate_child(&mut child, &mut group).await;
+        assert!(child.try_wait().unwrap().is_some());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap(),
+            None
+        );
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn early_process_exit_does_not_wait_for_port() {
         let mut child = Command::new("sh")
