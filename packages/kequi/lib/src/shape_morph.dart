@@ -165,15 +165,12 @@ class ShapeMorphCycle extends ChangeNotifier {
 
 class MorphPainter extends CustomPainter {
   const MorphPainter({
-    required Morph morph,
-    required double progress,
-    required double degrees,
+    required Morph this._morph,
+    required this._progress,
+    required this._degrees,
     required this.scale,
     required this.color,
-  }) : _cycle = null,
-       _morph = morph,
-       _progress = progress,
-       _degrees = degrees;
+  }) : _cycle = null;
 
   const MorphPainter.cycle({
     required ShapeMorphCycle cycle,

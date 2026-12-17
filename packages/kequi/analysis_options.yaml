@@ -11,5 +11,4 @@ analyzer:
 linter:
   rules:
     unawaited_futures: true
-    unnecessary_await_in_return: true
     avoid_empty_else: true
