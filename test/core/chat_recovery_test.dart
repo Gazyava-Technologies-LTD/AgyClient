@@ -882,6 +882,252 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'sendSplitMessage queues behind active queued messages and uses active planner/permission config',
+    (tester) async {
+      final backend = _AuditBackend();
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        await openSplit(tester, controller, 'a');
+        controller.setPlannerMode('fast');
+        await controller.setPermissionPreset('AGENT_PERMISSION_PRESET_REVIEW');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('M1');
+        await controller.sendMessage('M2');
+        await controller.sendSplitMessage('M3');
+        expect(backend.sent, isEmpty);
+        expect(controller.queuedMessages.map((m) => m.text), ['M1', 'M2', 'M3']);
+        expect(
+          controller.splitQueuedMessages.map((m) => m.text),
+          ['M1', 'M2', 'M3'],
+        );
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(
+          backend.sent.map((b) => ((b['items'] as List).single as Map)['text']),
+          ['M1'],
+        );
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [1],
+              'steps': [userStep('M1')],
+            },
+          },
+        });
+        await pump(tester);
+        expect(
+          backend.sent.map((b) => ((b['items'] as List).single as Map)['text']),
+          ['M1', 'M2'],
+        );
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [2],
+              'steps': [userStep('M2')],
+            },
+          },
+        });
+        await pump(tester);
+        expect(
+          backend.sent.map((b) => ((b['items'] as List).single as Map)['text']),
+          ['M1', 'M2', 'M3'],
+        );
+        expect(controller.queuedMessages, isEmpty);
+        expect(controller.splitQueuedMessages, isEmpty);
+
+        final m3Planner =
+            (backend.sent.last['cascadeConfig']
+                    as Map<String, dynamic>)['plannerConfig']
+                as Map<String, dynamic>;
+        expect(
+          (m3Planner['conversational'] as Map<String, dynamic>)['agenticMode'],
+          isFalse,
+        );
+        expect(
+          ((m3Planner['toolConfig'] as Map<String, dynamic>)['permissionConfig']
+              as Map<String, dynamic>)['effectivePermissionPreset'],
+          'AGENT_PERMISSION_PRESET_REVIEW',
+        );
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'revertToStep refreshes splitSteps when split view shows the same conversation',
+    (tester) async {
+      final backend = _AuditBackend();
+      backend.stepsById['a'] = [
+        userStep('u0'),
+        response('r0'),
+        userStep('u1'),
+        response('r1'),
+      ];
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        await openSplit(tester, controller, 'a');
+        expect(
+          controller.activeSteps.map((s) => s.text),
+          ['u0', 'r0', 'u1', 'r1'],
+        );
+        expect(
+          controller.splitSteps.map((s) => s.text),
+          ['u0', 'r0', 'u1', 'r1'],
+        );
+
+        backend.stepsById['a'] = [userStep('u0'), response('r0')];
+        final reverting = controller.revertToStep(1);
+        await pump(tester);
+        expect(await reverting, isTrue);
+        expect(controller.activeSteps.map((s) => s.text), ['u0', 'r0']);
+        expect(controller.splitSteps.map((s) => s.text), ['u0', 'r0']);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'SplitChatPane._send isolates and clears only the split draft when sharing the active conversation',
+    (tester) async {
+      final backend = _AuditBackend();
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        await openSplit(tester, controller, 'a');
+        controller.setDraftText('a', 'primary draft');
+        controller.setDraftAttachments('a', [attachment]);
+        await mount(tester, controller);
+
+        final primaryEditor = find
+            .descendant(
+              of: find.byType(ChatPage),
+              matching: find.byType(EditableText),
+            )
+            .last;
+        final splitEditor = find.descendant(
+          of: find.byType(SplitChatPane),
+          matching: find.byType(EditableText),
+        );
+        expect(
+          tester.widget<EditableText>(primaryEditor).controller.text,
+          'primary draft',
+        );
+        expect(tester.widget<EditableText>(splitEditor).controller.text, isEmpty);
+
+        await tester.enterText(splitEditor, 'split message');
+        await tester.pump();
+        expect(
+          tester.widget<EditableText>(primaryEditor).controller.text,
+          'primary draft',
+        );
+        expect(controller.getDraftText('a'), 'primary draft');
+        expect(controller.getDraftAttachments('a'), [attachment]);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SplitChatPane),
+            matching: find.byIcon(Icons.arrow_forward_rounded),
+          ),
+        );
+        await pump(tester);
+
+        expect(backend.sent, hasLength(1));
+        expect(backend.sent.single['cascadeId'], 'a');
+        expect(backend.sent.single['items'], [
+          {'text': 'split message'},
+        ]);
+        expect(backend.sent.single['media'], isNull);
+        expect(tester.widget<EditableText>(splitEditor).controller.text, isEmpty);
+        expect(controller.getDraftText('a', split: true), isEmpty);
+        expect(
+          tester.widget<EditableText>(primaryEditor).controller.text,
+          'primary draft',
+        );
+        expect(controller.getDraftText('a'), 'primary draft');
+        expect(controller.getDraftAttachments('a'), [attachment]);
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [1, 2],
+              'steps': [userStep('split message'), response('split reply')],
+            },
+          },
+        });
+        await pump(tester);
+
+        await tester.tap(find.byKey(const ValueKey('btn_send')));
+        await pump(tester);
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['items'], [
+          {'text': 'primary draft'},
+        ]);
+        expect(backend.sent.last['media'], [attachment.toMediaJson()]);
+        expect(controller.getDraftText('a'), isEmpty);
+        expect(controller.getDraftAttachments('a'), isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'dismissQueuedMessage does not remove a queued message while it is being edited',
+    (tester) async {
+      final backend = _AuditBackend();
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        await openSplit(tester, controller, 'a');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('draft 1');
+        await controller.sendMessage('draft 2');
+        final first = controller.queuedMessages.first;
+        expect(controller.beginQueuedMessageEdit(first), isTrue);
+        expect(first.editing, isTrue);
+
+        controller.dismissQueuedMessage(first);
+        expect(controller.queuedMessages, hasLength(2));
+
+        controller.finishQueuedMessageEdit(first, 'edited 1');
+        expect(first.editing, isFalse);
+        expect(first.text, 'edited 1');
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent.single['items'], [
+          {'text': 'edited 1'},
+        ]);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 }
 
 Future<void> mount(WidgetTester tester, AgyController controller) async {

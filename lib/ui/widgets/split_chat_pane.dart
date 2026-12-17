@@ -64,7 +64,7 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     final id = ctrl.splitCascadeId;
     final changedConversation = id != _cascadeId;
     _cascadeId = id;
-    final text = id == null ? '' : ctrl.getDraftText(id);
+    final text = id == null ? '' : ctrl.getDraftText(id, split: true);
     if (text == _inputCtrl.text) return;
     final selection = _inputCtrl.selection;
     final keepSelection =
@@ -89,7 +89,7 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     final ctrl = widget.controller;
     final id = _cascadeId;
     if (!_syncingDraft && id != null && id == ctrl.splitCascadeId) {
-      ctrl.setDraftText(id, _inputCtrl.text);
+      ctrl.setDraftText(id, _inputCtrl.text, split: true);
     }
     final hasInput = _inputCtrl.text.trim().isNotEmpty;
     if (hasInput != _hasInput) setState(() => _hasInput = hasInput);
@@ -121,7 +121,7 @@ class _SplitChatPaneState extends State<SplitChatPane> {
         !ctrl.serverStatus.isRunning) {
       return;
     }
-    ctrl.setDraftText(id, '');
+    ctrl.clearDraft(id, split: true);
     ctrl.sendSplitMessage(text);
   }
 
@@ -146,13 +146,13 @@ class _SplitChatPaneState extends State<SplitChatPane> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (error != null)
+          if (error != null && !message.sending && !message.editing)
             IconButton(
               tooltip: 'Retry sending',
               onPressed: () => ctrl.retryQueuedMessage(message),
               icon: const Icon(Icons.refresh_rounded, size: 16),
             ),
-          if (!message.sending)
+          if (!message.sending && !message.editing)
             IconButton(
               tooltip: 'Dismiss message',
               onPressed: () => ctrl.dismissQueuedMessage(message),

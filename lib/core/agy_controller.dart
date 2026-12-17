@@ -46,6 +46,7 @@ class QueuedChatMessage {
 
   String get text => _text;
   bool get sending => _sending;
+  bool get editing => _editing;
   String? get error => _error;
 }
 
@@ -499,14 +500,18 @@ class AgyController extends ChangeNotifier {
       activeRunStatus.contains('RUNNING') ||
       activeBackgroundTaskCount > 0 ||
       activeHasRunningSubagents;
-  bool get activeIsCloud {
-    final id = _activeCascadeId;
-    if (id == null) return isCloudMode;
+  bool _isCloudConversation(String id) {
     if (_sessionCloudConversations.containsKey(id)) return true;
     final streamed = _streamedSummaries[id];
     if (streamed != null && streamed.isCloud) return true;
     final conv = _conversations.where((c) => c.cascadeId == id).firstOrNull;
     return conv?.isCloud == true;
+  }
+
+  bool get activeIsCloud {
+    final id = _activeCascadeId;
+    if (id == null) return isCloudMode;
+    return _isCloudConversation(id);
   }
   bool get activeOpenElsewhere => _activeOpenElsewhere;
   bool get showOpenElsewhereBanner =>
@@ -612,16 +617,19 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  String _draftKey(String? cascadeId) =>
-      cascadeId == null ? 'new/${_draftProject?.id ?? ''}' : 'chat/$cascadeId';
+  String _draftKey(String? cascadeId, {bool split = false}) {
+    if (cascadeId == null) return 'new/${_draftProject?.id ?? ''}';
+    return split ? 'split/$cascadeId' : 'chat/$cascadeId';
+  }
 
   int get newDraftRevision => _newDraftRevision;
   Listenable get draftChanges => _draftChanges;
 
-  String getDraftText(String? cascadeId) => _draftTexts[_draftKey(cascadeId)] ?? '';
+  String getDraftText(String? cascadeId, {bool split = false}) =>
+      _draftTexts[_draftKey(cascadeId, split: split)] ?? '';
 
-  void setDraftText(String? cascadeId, String text) =>
-      _writeDraftText(_draftKey(cascadeId), text);
+  void setDraftText(String? cascadeId, String text, {bool split = false}) =>
+      _writeDraftText(_draftKey(cascadeId, split: split), text);
 
   void _writeDraftText(String key, String text) {
     if (_disposed || (_draftTexts[key] ?? '') == text) return;
@@ -652,11 +660,11 @@ class AgyController extends ChangeNotifier {
     _draftChanges.notifyListeners();
   }
 
-  void clearDraft(String? cascadeId) {
-    final key = _draftKey(cascadeId);
+  void clearDraft(String? cascadeId, {bool split = false}) {
+    final key = _draftKey(cascadeId, split: split);
     _draftRevisions[key] = (_draftRevisions[key] ?? 0) + 1;
     final text = _draftTexts.remove(key);
-    final attachments = _draftAttachments.remove(key);
+    final attachments = split ? null : _draftAttachments.remove(key);
     if (!_disposed && (text != null || attachments != null)) {
       _draftChanges.notifyListeners();
     }
@@ -2809,35 +2817,102 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> sendSplitMessage(String text) async {
+  Map<String, dynamic> _buildMessageRequest({
+    required bool isCloud,
+    required ModelOption? model,
+  }) {
+    final plannerConfig = <String, dynamic>{
+      if (model != null) 'requestedModel': model.toModelOrAliasJson(),
+      'supportsLatexRendering': true,
+      'conversational': {
+        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
+        'agenticMode': _plannerMode != 'fast',
+      },
+      if (!isCloud)
+        'toolConfig': {
+          'permissionConfig': {
+            'effectivePermissionPreset': effectivePermissionPreset,
+          },
+        },
+    };
+    return {
+      'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
+      'cascadeConfig': {'plannerConfig': plannerConfig},
+    };
+  }
+
+  bool _isConversationGenerating(String cascadeId) {
+    if (_messageQueues[cascadeId]?.pendingTurns.isNotEmpty == true) {
+      return true;
+    }
+    final run = _stateFor(cascadeId);
+    if (run.status.contains('RUNNING') || run.status.contains('WAITING')) {
+      return true;
+    }
+    final summary = _summaryFor(cascadeId);
+    if (!run.idle &&
+        (summary?.backgroundTaskCount ?? 0) == 0 &&
+        summary?.hasRunningSubagents != true) {
+      return true;
+    }
+    if (run.status.isEmpty) {
+      if (cascadeId == _activeCascadeId &&
+          _activeSteps.values.lastOrNull?.isRunning == true) {
+        return true;
+      }
+      if (cascadeId == _splitCascadeId &&
+          _splitSteps.values.lastOrNull?.isRunning == true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> sendSplitMessage(
+    String text, {
+    bool forceImmediate = false,
+  }) async {
     final cid = _splitCascadeId;
     if (cid == null) return;
-    await _sendSplitMessageForId(cid, text.trim(), splitSelectedModel);
+    await _sendSplitMessageForId(
+      cid,
+      text.trim(),
+      splitSelectedModel,
+      forceImmediate: forceImmediate,
+    );
   }
 
   Future<void> _sendSplitMessageForId(
     String cascadeId,
     String text,
-    ModelOption? model,
-  ) async {
+    ModelOption? model, {
+    bool forceImmediate = false,
+  }) async {
     if (text.isEmpty || !_serverStatus.isRunning) return;
+    final request = _buildMessageRequest(
+      isCloud: _isCloudConversation(cascadeId),
+      model: model,
+    );
+    if (!forceImmediate &&
+        _settings.queuedMessageDelivery != 'immediate' &&
+        (_isConversationGenerating(cascadeId) ||
+            _messageQueues.containsKey(cascadeId))) {
+      final queue = _messageQueues.putIfAbsent(
+        cascadeId,
+        _ConversationMessageQueue.new,
+      );
+      queue.messages.add(
+        QueuedChatMessage._(cascadeId, text, const [], request),
+      );
+      notifyListeners();
+      unawaited(_dispatchQueuedMessage(cascadeId));
+      return;
+    }
     await _sendDirectMessage(
       cascadeId,
       text,
       const [],
-      {
-        'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
-        'cascadeConfig': {
-          'plannerConfig': {
-            if (model != null) 'requestedModel': model.toModelOrAliasJson(),
-            'supportsLatexRendering': true,
-            'conversational': {
-              'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
-              'agenticMode': true,
-            },
-          },
-        },
-      },
+      request,
     );
   }
 
@@ -3055,7 +3130,12 @@ class AgyController extends ChangeNotifier {
   void dismissQueuedMessage(QueuedChatMessage message) {
     final id = message._cascadeId;
     final queue = _messageQueues[id];
-    if (queue == null || message.sending || !queue.messages.remove(message)) return;
+    if (queue == null ||
+        message.sending ||
+        message._editing ||
+        !queue.messages.remove(message)) {
+      return;
+    }
     _pruneMessageQueue(id, queue);
     notifyListeners();
     unawaited(_dispatchQueuedMessage(id));
@@ -3064,7 +3144,13 @@ class AgyController extends ChangeNotifier {
   void retryQueuedMessage(QueuedChatMessage message) {
     final id = message._cascadeId;
     final queue = _messageQueues[id];
-    if (queue == null || message.error == null || !queue.messages.contains(message)) return;
+    if (queue == null ||
+        message.sending ||
+        message._editing ||
+        message.error == null ||
+        !queue.messages.contains(message)) {
+      return;
+    }
     message._error = null;
     notifyListeners();
     unawaited(_dispatchQueuedMessage(id));
@@ -3425,24 +3511,7 @@ class AgyController extends ChangeNotifier {
     final wasActivelyGenerating = selectedId != null && activeGenerating;
     final isCloudConv = activeIsCloud;
     final model = selectedModelOption;
-    final plannerConfig = <String, dynamic>{
-      if (model != null) 'requestedModel': model.toModelOrAliasJson(),
-      'supportsLatexRendering': true,
-      'conversational': {
-        'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
-        'agenticMode': _plannerMode != 'fast',
-      },
-      if (!isCloudConv)
-        'toolConfig': {
-          'permissionConfig': {
-            'effectivePermissionPreset': effectivePermissionPreset,
-          },
-        },
-    };
-    final request = <String, dynamic>{
-      'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
-      'cascadeConfig': {'plannerConfig': plannerConfig},
-    };
+    final request = _buildMessageRequest(isCloud: isCloudConv, model: model);
     final staged = List<PendingAttachment>.unmodifiable(attachments);
 
     var cascadeId = selectedId;
@@ -3514,8 +3583,7 @@ class AgyController extends ChangeNotifier {
     final queue = _messageQueues.putIfAbsent(
       cascadeId,
       () => _ConversationMessageQueue()
-        ..ready = !(cascadeId == _activeCascadeId && activeGenerating) &&
-            !(cascadeId == _splitCascadeId && splitIsRunning),
+        ..ready = !_isConversationGenerating(cascadeId),
     );
     final error = await _transmitMessage(cascadeId, text, attachments, request, queue);
     if (_disposed || !identical(_messageQueues[cascadeId], queue)) return;
@@ -3530,9 +3598,7 @@ class AgyController extends ChangeNotifier {
         setDraftText(cascadeId, text);
         setDraftAttachments(cascadeId, attachments);
       } else {
-        final afterSending = queue.messages.firstOrNull?.sending == true ? 1 : 0;
-        queue.messages.insert(
-          afterSending,
+        queue.messages.add(
           QueuedChatMessage._(cascadeId, text, attachments, request)
             .._error = error.toString(),
         );
@@ -3667,7 +3733,13 @@ class AgyController extends ChangeNotifier {
         'conversationOnly': conversationOnly,
       });
       if (_disposed || _activeSelectionRevision != selection) return false;
-      await selectConversation(id);
+      final reloads = <Future<void>>[selectConversation(id)];
+      if (_splitCascadeId == id) {
+        reloads.add(
+          openSplitConversation(id, isSideQuestion: _splitIsSideQuestion),
+        );
+      }
+      await Future.wait(reloads);
       return !_disposed && _activeSelectionRevision == selection + 1;
     } catch (e) {
       if (_disposed || _activeSelectionRevision != selection) return false;
@@ -3753,6 +3825,7 @@ class AgyController extends ChangeNotifier {
       _agentStateEpochs.remove(cascadeId);
       _conversationRunStates.remove(cascadeId);
       clearDraft(cascadeId);
+      clearDraft(cascadeId, split: true);
       _sideQuestions.removeWhere((q) => q.cascadeId == cascadeId);
       _conversations = _conversations.where((c) => c.cascadeId != cascadeId).toList();
       if (_splitCascadeId == cascadeId) closeSplitConversation();
@@ -3853,17 +3926,21 @@ class AgyController extends ChangeNotifier {
       return false;
     }
     message._editing = true;
+    notifyListeners();
     return true;
   }
 
   void finishQueuedMessageEdit(QueuedChatMessage message, String? newText) {
     final id = message._cascadeId;
-    if (!message._editing || _messageQueues[id]?.messages.contains(message) != true) {
+    final queue = _messageQueues[id];
+    if (!message._editing || queue?.messages.contains(message) != true) {
+      message._editing = false;
       return;
     }
     final trimmed = newText?.trim();
     if (trimmed != null && (trimmed.isNotEmpty || message.attachments.isNotEmpty)) {
       message._text = trimmed;
+      message._error = null;
     }
     message._editing = false;
     notifyListeners();
