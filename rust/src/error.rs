@@ -11,6 +11,12 @@ pub enum CoreError {
     #[error("language server startup timed out after {0}s")]
     StartupTimeout(u64),
 
+    #[error("language server did not become ready after {0}s")]
+    ReadinessTimeout(u64),
+
+    #[error("language server startup was superseded")]
+    StartSuperseded,
+
     #[error("language server exited unexpectedly: {0}")]
     ProcessExited(String),
 

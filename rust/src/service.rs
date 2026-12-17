@@ -1,11 +1,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::config::{
@@ -64,17 +65,83 @@ pub struct StartServerOptions {
     pub isolated: bool,
 }
 
+#[derive(Default)]
+struct EventQueue {
+    events: VecDeque<CoreEvent>,
+    discardable_count: usize,
+}
+
+impl EventQueue {
+    fn is_discardable(event: &CoreEvent) -> bool {
+        !matches!(
+            event,
+            CoreEvent::RpcResult { .. } | CoreEvent::ServerStatus { .. }
+        )
+    }
+
+    fn push(&mut self, event: CoreEvent) {
+        if Self::is_discardable(&event) {
+            if self.discardable_count >= MAX_EVENT_QUEUE {
+                if let Some(index) = self.events.iter().position(Self::is_discardable) {
+                    self.events.remove(index);
+                }
+            } else {
+                self.discardable_count += 1;
+            }
+        }
+        self.events.push_back(event);
+    }
+
+    fn drain_batch(&mut self) -> Vec<CoreEvent> {
+        let count = self.events.len().min(256);
+        let batch: Vec<_> = self.events.drain(..count).collect();
+        self.discardable_count -= batch
+            .iter()
+            .filter(|event| Self::is_discardable(event))
+            .count();
+        if self.events.is_empty() && self.events.capacity() > 512 {
+            self.events.shrink_to(256);
+        }
+        batch
+    }
+}
+
+#[derive(Default)]
+struct ServerState {
+    generation: u64,
+    status: ServerStatus,
+    running: Option<RunningServer>,
+    terminating: Option<watch::Receiver<bool>>,
+}
+
+impl ServerState {
+    fn set_status(&mut self, events: &Mutex<EventQueue>, next: ServerStatus) {
+        self.status = next.clone();
+        AgyService::push_event_into(events, CoreEvent::ServerStatus { status: next });
+    }
+
+    fn terminate_running(&mut self, runtime: &Runtime) -> Option<watch::Receiver<bool>> {
+        if let Some(mut running) = self.running.take() {
+            let (done, receiver) = watch::channel(false);
+            runtime.spawn(async move {
+                running.terminate().await;
+                drop(running);
+                let _ = done.send(true);
+            });
+            self.terminating = Some(receiver);
+        }
+        self.terminating.clone()
+    }
+}
+
 pub struct AgyService {
     rt: Runtime,
     data_dir: Mutex<Option<PathBuf>>,
     settings: Mutex<ClientSettings>,
-    status: Arc<Mutex<ServerStatus>>,
-    running: Arc<tokio::sync::Mutex<Option<RunningServer>>>,
-    client_cache: Arc<Mutex<Option<ConnectClient>>>,
+    server: Arc<Mutex<ServerState>>,
     logs: Arc<Mutex<VecDeque<String>>>,
-    events: Arc<Mutex<VecDeque<CoreEvent>>>,
+    events: Arc<Mutex<EventQueue>>,
     streams: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
-    start_generation: Arc<AtomicU64>,
 }
 
 impl AgyService {
@@ -91,34 +158,21 @@ impl AgyService {
             rt,
             data_dir: Mutex::new(None),
             settings: Mutex::new(settings),
-            status: Arc::new(Mutex::new(ServerStatus::default())),
-            running: Arc::new(tokio::sync::Mutex::new(None)),
-            client_cache: Arc::new(Mutex::new(None)),
+            server: Arc::new(Mutex::new(ServerState::default())),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
-            events: Arc::new(Mutex::new(VecDeque::with_capacity(256))),
+            events: Arc::new(Mutex::new(EventQueue::default())),
             streams: Arc::new(Mutex::new(HashMap::new())),
-            start_generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
-    fn push_event_into(queue: &Arc<Mutex<VecDeque<CoreEvent>>>, event: CoreEvent) {
+    fn push_event_into(queue: &Mutex<EventQueue>, event: CoreEvent) {
         if let Ok(mut q) = queue.lock() {
-            if q.len() >= MAX_EVENT_QUEUE {
-                q.pop_front();
-            }
-            q.push_back(event);
+            q.push(event);
         }
     }
 
     fn push_event(&self, event: CoreEvent) {
         Self::push_event_into(&self.events, event);
-    }
-
-    fn set_status(&self, next: ServerStatus) {
-        if let Ok(mut guard) = self.status.lock() {
-            *guard = next.clone();
-        }
-        self.push_event(CoreEvent::ServerStatus { status: next });
     }
 
     pub fn init(&self, opts: InitOptions) -> CoreResult<ClientSettings> {
@@ -152,9 +206,9 @@ impl AgyService {
     }
 
     pub fn get_status(&self) -> ServerStatus {
-        self.status
+        self.server
             .lock()
-            .map(|g| g.clone())
+            .map(|server| server.status.clone())
             .unwrap_or_default()
     }
 
@@ -204,126 +258,33 @@ impl AgyService {
     }
 
     pub fn start_server(&self, opts: StartServerOptions) -> CoreResult<ServerStatus> {
-        // Stop any existing server first.
-        let _ = self.stop_server();
-
-        let settings = self.get_settings();
-        let explicit = opts.binary_path.or(settings.language_server_path);
-        let binary_path = discover_language_server_binary_in(
-            explicit.as_deref(),
-            settings.managed_backends_dir.as_deref(),
-        )
-        .ok_or_else(|| {
-            let msg = explicit.unwrap_or_else(|| {
-                "Antigravity language_server binary not found in default locations".to_string()
-            });
-            self.set_status(ServerStatus {
-                state: "error".to_string(),
-                last_error: Some(msg.clone()),
-                ..ServerStatus::default()
-            });
-            CoreError::BinaryNotFound(msg)
-        })?;
-
-        self.set_status(ServerStatus {
-            state: "starting".to_string(),
-            port: 0,
-            pid: None,
-            binary_path: Some(binary_path.to_string_lossy().to_string()),
-            base_url: None,
-            last_error: None,
-        });
-
-        let logs = Arc::clone(&self.logs);
-        if let Ok(mut l) = logs.lock() {
-            l.clear();
-        }
-
-        let events_ref = Arc::clone(&self.events);
-        let on_event = Arc::new(move |ev: ServerEvent| match ev {
-            ServerEvent::StatusChanged(s) => {
-                Self::push_event_into(&events_ref, CoreEvent::ServerStatus { status: s });
-            }
-            ServerEvent::OpenExternalUrl(url) => {
-                Self::push_event_into(&events_ref, CoreEvent::OpenExternalUrl { url });
-            }
-            ServerEvent::LogLine(line) => {
-                Self::push_event_into(&events_ref, CoreEvent::LogLine { line });
-            }
-        });
-
-        let settings = self.get_settings();
-        let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
-        let (gemini_dir, force_file_storage) =
-            self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
-        let spawned = self.rt.block_on(spawn_language_server(
-            binary_path.clone(),
-            opts.app_data_dir,
-            gemini_dir,
-            force_file_storage,
-            settings.kill_on_exit_job,
-            settings.alpha_channel_override,
-            data_dir,
-            logs,
-            on_event,
-        ));
-
-        match spawned {
-            Ok(srv) => {
-                let status = ServerStatus {
-                    state: "running".to_string(),
-                    port: srv.port,
-                    pid: srv.pid,
-                    binary_path: Some(srv.binary_path.to_string_lossy().to_string()),
-                    base_url: Some(srv.client.base_url().to_string()),
-                    last_error: None,
-                };
-                if let Ok(mut c) = self.client_cache.lock() {
-                    *c = Some(srv.client.clone());
-                }
-                self.rt.block_on(async {
-                    let mut guard = self.running.lock().await;
-                    *guard = Some(srv);
-                });
-                self.set_status(status.clone());
-                Ok(status)
-            }
-            Err(err) => {
-                self.set_status(ServerStatus {
-                    state: "error".to_string(),
-                    port: 0,
-                    pid: None,
-                    binary_path: Some(binary_path.to_string_lossy().to_string()),
-                    base_url: None,
-                    last_error: Some(err.to_string()),
-                });
-                Err(err)
-            }
-        }
+        let start = self.queue_server_start(opts);
+        self.rt
+            .block_on(start)
+            .map_err(|err| CoreError::Transport(err.to_string()))?
     }
 
     pub fn stop_server(&self) -> CoreResult<ServerStatus> {
-        self.start_generation.fetch_add(1, Ordering::SeqCst);
         self.stop_all_streams();
-        if let Ok(mut c) = self.client_cache.lock() {
-            *c = None;
-        }
-        self.rt.block_on(async {
-            let mut guard = self.running.lock().await;
-            if let Some(mut srv) = guard.take() {
-                srv.terminate().await;
-            }
-        });
         let status = ServerStatus::default();
-        self.set_status(status.clone());
+        let terminating = {
+            let mut server = self.server.lock().unwrap();
+            server.generation += 1;
+            server.set_status(&self.events, status.clone());
+            server.terminate_running(&self.rt)
+        };
+        if let Some(mut done) = terminating {
+            let _ = self.rt.block_on(done.wait_for(|done| *done));
+        }
         Ok(status)
     }
 
     fn current_client(&self) -> CoreResult<ConnectClient> {
-        self.client_cache
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
+        let server = self.server.lock().unwrap();
+        server
+            .running
+            .as_ref()
+            .map(|running| running.client.clone())
             .ok_or(CoreError::NotRunning)
     }
 
@@ -403,142 +364,162 @@ impl AgyService {
     }
 
     pub fn start_server_async(&self, opts: StartServerOptions) {
+        drop(self.queue_server_start(opts));
+    }
+
+    fn queue_server_start(&self, opts: StartServerOptions) -> JoinHandle<CoreResult<ServerStatus>> {
         let settings = self.get_settings();
         let explicit = opts.binary_path.or(settings.language_server_path);
-        let binary_path = match discover_language_server_binary_in(
+        let binary = discover_language_server_binary_in(
             explicit.as_deref(),
             settings.managed_backends_dir.as_deref(),
-        ) {
-            Some(p) => p,
-            None => {
-                let msg = explicit.unwrap_or_else(|| {
-                    "Antigravity language_server binary not found in default locations".to_string()
-                });
-                self.set_status(ServerStatus {
-                    state: "error".to_string(),
-                    last_error: Some(msg),
-                    ..ServerStatus::default()
-                });
-                return;
-            }
+        )
+        .ok_or_else(|| {
+            CoreError::BinaryNotFound(explicit.unwrap_or_else(|| {
+                "Antigravity language_server binary not found in default locations".to_string()
+            }))
+        });
+        let initial_status = match &binary {
+            Ok(path) => ServerStatus {
+                state: "starting".to_string(),
+                binary_path: Some(path.to_string_lossy().to_string()),
+                ..ServerStatus::default()
+            },
+            Err(err) => ServerStatus {
+                state: "error".to_string(),
+                last_error: Some(err.to_string()),
+                ..ServerStatus::default()
+            },
         };
 
         self.stop_all_streams();
-        if let Ok(mut c) = self.client_cache.lock() {
-            *c = None;
-        }
-        self.set_status(ServerStatus {
-            state: "starting".to_string(),
-            port: 0,
-            pid: None,
-            binary_path: Some(binary_path.to_string_lossy().to_string()),
-            base_url: None,
-            last_error: None,
-        });
-
-        let gen = self.start_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let start_generation = Arc::clone(&self.start_generation);
-        let running = Arc::clone(&self.running);
-        let client_cache = Arc::clone(&self.client_cache);
-        let status_arc = Arc::clone(&self.status);
+        let (generation, terminating) = {
+            let mut server = self.server.lock().unwrap();
+            server.generation += 1;
+            server.set_status(&self.events, initial_status);
+            (server.generation, server.terminate_running(&self.rt))
+        };
+        let server = Arc::clone(&self.server);
         let logs = Arc::clone(&self.logs);
         let events = Arc::clone(&self.events);
-        let app_data_dir = opts.app_data_dir.clone();
-        let settings = self.get_settings();
-        let kill_on_exit_job = settings.kill_on_exit_job;
-        let alpha_channel_override = settings.alpha_channel_override;
         let data_dir = self.data_dir.lock().ok().and_then(|g| g.clone());
         let (gemini_dir, force_file_storage) =
             self.resolve_profile_isolation(opts.profile_id.as_deref(), opts.isolated);
 
         self.rt.spawn(async move {
+            if let Some(mut done) = terminating {
+                let _ = done.wait_for(|done| *done).await;
+            }
+            let binary_path = binary?;
             {
-                let mut guard = running.lock().await;
-                if let Some(mut old) = guard.take() {
-                    old.terminate().await;
+                let current = server.lock().unwrap();
+                if current.generation != generation {
+                    return Err(CoreError::StartSuperseded);
                 }
-            }
-            if start_generation.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            if let Ok(mut l) = logs.lock() {
-                l.clear();
+                if let Ok(mut lines) = logs.lock() {
+                    lines.clear();
+                }
             }
 
-            let events_for_cb = Arc::clone(&events);
-            let on_event = Arc::new(move |ev: ServerEvent| match ev {
-                ServerEvent::StatusChanged(s) => {
-                    Self::push_event_into(&events_for_cb, CoreEvent::ServerStatus { status: s });
-                }
-                ServerEvent::OpenExternalUrl(url) => {
-                    Self::push_event_into(&events_for_cb, CoreEvent::OpenExternalUrl { url });
-                }
-                ServerEvent::LogLine(line) => {
-                    Self::push_event_into(&events_for_cb, CoreEvent::LogLine { line });
-                }
+            let callback_events = Arc::clone(&events);
+            let on_event = Arc::new(move |event| {
+                let event = match event {
+                    ServerEvent::StatusChanged(status) => CoreEvent::ServerStatus { status },
+                    ServerEvent::OpenExternalUrl(url) => CoreEvent::OpenExternalUrl { url },
+                    ServerEvent::LogLine(line) => CoreEvent::LogLine { line },
+                };
+                Self::push_event_into(&callback_events, event);
             });
-
-            match spawn_language_server(
+            let spawned = spawn_language_server(
                 binary_path.clone(),
-                app_data_dir,
+                opts.app_data_dir,
                 gemini_dir,
                 force_file_storage,
-                kill_on_exit_job,
-                alpha_channel_override,
+                settings.kill_on_exit_job,
+                settings.alpha_channel_override,
                 data_dir,
                 logs,
                 on_event,
             )
-            .await
-            {
-                Ok(mut srv) => {
-                    // If another start/stop superseded this spawn, kill the newly spawned
-                    // process immediately so phantom language_server instances never leak.
-                    if start_generation.load(Ordering::SeqCst) != gen {
-                        srv.terminate().await;
-                        return;
+            .await;
+
+            let mut running = match spawned {
+                Ok(running) => running,
+                Err(err) => {
+                    let mut current = server.lock().unwrap();
+                    if current.generation == generation {
+                        current.set_status(
+                            &events,
+                            ServerStatus {
+                                state: "error".to_string(),
+                                binary_path: Some(binary_path.to_string_lossy().to_string()),
+                                last_error: Some(err.to_string()),
+                                ..ServerStatus::default()
+                            },
+                        );
                     }
-                    let next = ServerStatus {
+                    return Err(err);
+                }
+            };
+            {
+                let mut current = server.lock().unwrap();
+                if current.generation == generation {
+                    let status = ServerStatus {
                         state: "running".to_string(),
-                        port: srv.port,
-                        pid: srv.pid,
-                        binary_path: Some(srv.binary_path.to_string_lossy().to_string()),
-                        base_url: Some(srv.client.base_url().to_string()),
+                        port: running.port,
+                        pid: running.pid,
+                        binary_path: Some(running.binary_path.to_string_lossy().to_string()),
+                        base_url: Some(running.client.base_url().to_string()),
                         last_error: None,
                     };
-                    if let Ok(mut c) = client_cache.lock() {
-                        *c = Some(srv.client.clone());
-                    }
-                    {
-                        let mut guard = running.lock().await;
-                        if let Some(mut old) = guard.replace(srv) {
-                            old.terminate().await;
-                        }
-                    }
-                    if let Ok(mut s) = status_arc.lock() {
-                        *s = next.clone();
-                    }
-                    Self::push_event_into(&events, CoreEvent::ServerStatus { status: next });
-                }
-                Err(err) => {
-                    if start_generation.load(Ordering::SeqCst) != gen {
-                        return;
-                    }
-                    let next = ServerStatus {
-                        state: "error".to_string(),
-                        port: 0,
-                        pid: None,
-                        binary_path: Some(binary_path.to_string_lossy().to_string()),
-                        base_url: None,
-                        last_error: Some(err.to_string()),
-                    };
-                    if let Ok(mut s) = status_arc.lock() {
-                        *s = next.clone();
-                    }
-                    Self::push_event_into(&events, CoreEvent::ServerStatus { status: next });
+                    current.running = Some(running);
+                    current.set_status(&events, status.clone());
+                    tokio::spawn(Self::monitor_server(
+                        Arc::clone(&server),
+                        Arc::clone(&events),
+                        generation,
+                    ));
+                    return Ok(status);
                 }
             }
-        });
+            running.terminate().await;
+            Err(CoreError::StartSuperseded)
+        })
+    }
+
+    async fn monitor_server(
+        server: Arc<Mutex<ServerState>>,
+        events: Arc<Mutex<EventQueue>>,
+        generation: u64,
+    ) {
+        loop {
+            {
+                let mut current = server.lock().unwrap();
+                if current.generation != generation {
+                    return;
+                }
+                let Some(running) = current.running.as_mut() else {
+                    return;
+                };
+                let error = match running.child.try_wait() {
+                    Ok(None) => None,
+                    Ok(Some(exit)) => Some(CoreError::ProcessExited(exit.to_string())),
+                    Err(err) => Some(CoreError::Io(err)),
+                };
+                if let Some(error) = error {
+                    let status = ServerStatus {
+                        state: "error".to_string(),
+                        binary_path: current.status.binary_path.clone(),
+                        last_error: Some(error.to_string()),
+                        ..ServerStatus::default()
+                    };
+                    current.running = None;
+                    current.set_status(&events, status);
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     pub fn start_stream(
@@ -613,21 +594,10 @@ impl AgyService {
     }
 
     pub fn poll_events(&self) -> Vec<CoreEvent> {
-        let Ok(mut q) = self.events.lock() else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(q.len().min(256));
-        while out.len() < 256 {
-            if let Some(ev) = q.pop_front() {
-                out.push(ev);
-            } else {
-                break;
-            }
-        }
-        if q.is_empty() && q.capacity() > 512 {
-            q.shrink_to(256);
-        }
-        out
+        self.events
+            .lock()
+            .map(|mut queue| queue.drain_batch())
+            .unwrap_or_default()
     }
 
     pub fn shutdown(&self) {
@@ -639,6 +609,101 @@ impl AgyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_burst_preserves_rpc_result_and_status() {
+        let service = AgyService::new().unwrap();
+        service.push_event(CoreEvent::RpcResult {
+            request_id: "req_1".to_string(),
+            ok: true,
+            data: Some(json!({"saved": true})),
+            error: None,
+        });
+        service.push_event(CoreEvent::ServerStatus {
+            status: ServerStatus::default(),
+        });
+        for index in 0..MAX_EVENT_QUEUE + 10 {
+            service.push_event(CoreEvent::LogLine {
+                line: index.to_string(),
+            });
+        }
+
+        let mut batch = service.poll_events().into_iter();
+        assert!(matches!(
+            batch.next(),
+            Some(CoreEvent::RpcResult { ok: true, .. })
+        ));
+        assert!(matches!(batch.next(), Some(CoreEvent::ServerStatus { .. })));
+        assert!(matches!(batch.next(), Some(CoreEvent::LogLine { line }) if line == "10"));
+        let mut logs = 1 + batch.count();
+        loop {
+            let batch = service.poll_events();
+            if batch.is_empty() {
+                break;
+            }
+            logs += batch.len();
+        }
+        assert_eq!(logs, MAX_EVENT_QUEUE);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_exit_clears_the_current_server_and_notifies_clients() {
+        let service = AgyService::new().unwrap();
+        service.rt.block_on(async {
+            let child = tokio::process::Command::new("sh")
+                .args(["-c", "exit 7"])
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let running = RunningServer {
+                pid: child.id(),
+                child,
+                port: 12345,
+                csrf_token: "test".to_string(),
+                binary_path: PathBuf::from("sh"),
+                client: ConnectClient::new(12345, "test".to_string()).unwrap(),
+            };
+            {
+                let mut server = service.server.lock().unwrap();
+                server.generation = 1;
+                server.status = ServerStatus {
+                    state: "running".to_string(),
+                    pid: running.pid,
+                    port: running.port,
+                    base_url: Some(running.client.base_url().to_string()),
+                    ..ServerStatus::default()
+                };
+                server.running = Some(running);
+            }
+            AgyService::monitor_server(Arc::clone(&service.server), Arc::clone(&service.events), 0)
+                .await;
+            assert!(service.current_client().is_ok());
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                AgyService::monitor_server(
+                    Arc::clone(&service.server),
+                    Arc::clone(&service.events),
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            let status = service.get_status();
+            assert_eq!(status.state, "error");
+            assert_eq!(status.pid, None);
+            assert_eq!(status.port, 0);
+            assert!(status.last_error.as_deref().unwrap().contains('7'));
+            assert!(matches!(
+                service.current_client(),
+                Err(CoreError::NotRunning)
+            ));
+            assert!(matches!(
+                service.poll_events().as_slice(),
+                [CoreEvent::ServerStatus { status: event_status }] if event_status == &status
+            ));
+        });
+    }
 
     #[test]
     fn serializes_core_event_fields_as_camel_case() {
