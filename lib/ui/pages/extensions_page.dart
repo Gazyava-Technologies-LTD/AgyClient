@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
@@ -820,15 +819,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                               if (repo.isNotEmpty) ...[
                                 const SizedBox(width: 8),
                                 TextButton(
-                                  onPressed: () {
-                                    final uri = Uri.tryParse(repo);
-                                    if (uri != null) {
-                                      launchUrl(
-                                        uri,
-                                        mode: LaunchMode.externalApplication,
-                                      );
-                                    }
-                                  },
+                                  onPressed: () =>
+                                      launchSafeMarketplaceDocsUrl(repo),
                                   child: const Text('Docs'),
                                 ),
                               ],
@@ -926,4 +918,16 @@ class _CustomizationExpressiveSection extends StatelessWidget {
       ],
     );
   }
+}
+
+@visibleForTesting
+Future<bool> launchSafeMarketplaceDocsUrl(
+  String rawUrl, {
+  Future<bool> Function(Uri uri)? launcher,
+}) async {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) return false;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return false;
+  return launchSafeExternalUri(uri, launcher: launcher);
 }

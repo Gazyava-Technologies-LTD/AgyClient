@@ -1225,11 +1225,19 @@ class AgyController extends ChangeNotifier {
 
   Future<void> openWslTerminal(String distro) async {
     if (!Platform.isWindows || distro.isEmpty) return;
+    final wtCmd = buildWslTerminalCommand(distro, useWindowsTerminal: true);
+    final fallbackCmd =
+        buildWslTerminalCommand(distro, useWindowsTerminal: false);
+    if (wtCmd == null || fallbackCmd == null) {
+      _lastError = 'Invalid WSL distribution name: $distro';
+      notifyListeners();
+      return;
+    }
     try {
-      await Process.start('wt.exe', ['wsl.exe', '-d', distro]);
+      await Process.start(wtCmd.executable, wtCmd.arguments);
     } catch (_) {
       try {
-        await Process.start('cmd.exe', ['/c', 'start', 'wsl.exe', '-d', distro]);
+        await Process.start(fallbackCmd.executable, fallbackCmd.arguments);
       } catch (e) {
         _lastError = 'Could not launch WSL terminal for $distro: $e';
         notifyListeners();
@@ -1238,7 +1246,7 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> openWslFiles(String distro) async {
-    if (!Platform.isWindows || distro.isEmpty) return;
+    if (!Platform.isWindows || !isSafeWslDistroName(distro)) return;
     try {
       await Process.start('explorer.exe', ['\\\\wsl.localhost\\$distro']);
     } catch (e) {
@@ -1755,20 +1763,16 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> _launchExternalUrl(String rawUrl) async {
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null) return;
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !isSafeExternalUri(uri)) return;
+    if (await launchSafeExternalUri(uri)) return;
+    if (debugExternalUriLauncher != null) return;
+    final fallback = buildExternalUrlFallbackCommand(uri);
+    if (fallback == null) return;
     try {
-      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (opened) return;
-    } catch (_) {}
-    try {
-      if (Platform.isWindows) {
-        await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', rawUrl]);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [rawUrl]);
-      } else {
-        await Process.start('xdg-open', [rawUrl]);
-      }
+      await Process.start(fallback.executable, fallback.arguments);
     } catch (_) {}
   }
 
@@ -6049,4 +6053,156 @@ class AgyController extends ChangeNotifier {
     _backend.shutdown();
     super.dispose();
   }
+}
+
+final RegExp _kControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
+final RegExp _kSafeWslDistroRe = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+/// Validates an external [Uri] before launching via `url_launcher` or OS handlers.
+bool isSafeExternalUri(Uri uri, {bool allowMailto = false}) {
+  final raw = uri.toString();
+  if (raw.isEmpty || _kControlCharRe.hasMatch(raw)) {
+    return false;
+  }
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme == 'http' || scheme == 'https') {
+    return uri.hasAuthority &&
+        uri.host.trim().isNotEmpty &&
+        !RegExp(r'\s').hasMatch(uri.host);
+  }
+  if (allowMailto && scheme == 'mailto') {
+    return !uri.hasAuthority &&
+        uri.path.trim().isNotEmpty &&
+        !RegExp(r'\s').hasMatch(uri.path);
+  }
+  return false;
+}
+
+@visibleForTesting
+Future<bool> Function(Uri uri)? debugExternalUriLauncher;
+
+Future<bool> launchSafeExternalUri(
+  Uri uri, {
+  bool allowMailto = false,
+  Future<bool> Function(Uri uri)? launcher,
+}) async {
+  if (!isSafeExternalUri(uri, allowMailto: allowMailto)) {
+    return false;
+  }
+  try {
+    final fn = launcher ?? debugExternalUriLauncher;
+    if (fn != null) {
+      return await fn(uri);
+    }
+    return await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {
+    return false;
+  }
+}
+
+@visibleForTesting
+({String executable, List<String> arguments})? buildExternalUrlFallbackCommand(
+  Uri uri, {
+  bool? isWindows,
+  bool? isMacOS,
+}) {
+  if (!isSafeExternalUri(uri)) return null;
+  final normalized = uri.toString();
+  final win = isWindows ?? Platform.isWindows;
+  final mac = isMacOS ?? Platform.isMacOS;
+  if (win) {
+    return (
+      executable: 'rundll32.exe',
+      arguments: ['url.dll,FileProtocolHandler', normalized],
+    );
+  }
+  if (mac) {
+    return (executable: 'open', arguments: ['--', normalized]);
+  }
+  return (executable: 'xdg-open', arguments: [normalized]);
+}
+
+({String executable, List<String> arguments})? buildExternalFileOpenCommand(
+  String rawPath, {
+  bool? isWindows,
+  bool? isMacOS,
+}) {
+  final trimmed = rawPath.trim();
+  if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) {
+    return null;
+  }
+  final win = isWindows ?? Platform.isWindows;
+  final mac = isMacOS ?? Platform.isMacOS;
+  final pathCtx = win ? p.windows : p.posix;
+  final absPath = pathCtx.isAbsolute(trimmed)
+      ? pathCtx.normalize(trimmed)
+      : pathCtx.normalize(pathCtx.absolute(trimmed));
+  if (absPath.isEmpty || absPath.startsWith('-')) {
+    return null;
+  }
+  if (win) {
+    return (executable: 'explorer.exe', arguments: [absPath]);
+  }
+  if (mac) {
+    return (executable: 'open', arguments: ['--', absPath]);
+  }
+  return (executable: 'xdg-open', arguments: [absPath]);
+}
+
+({String executable, List<String> arguments})? buildRevealInFileManagerCommand(
+  String rawPath, {
+  bool isDirectory = false,
+  bool? isWindows,
+  bool? isMacOS,
+}) {
+  final trimmed = rawPath.trim();
+  if (trimmed.isEmpty || _kControlCharRe.hasMatch(trimmed)) {
+    return null;
+  }
+  final win = isWindows ?? Platform.isWindows;
+  final mac = isMacOS ?? Platform.isMacOS;
+  final pathCtx = win ? p.windows : p.posix;
+  final absPath = pathCtx.isAbsolute(trimmed)
+      ? pathCtx.normalize(trimmed)
+      : pathCtx.normalize(pathCtx.absolute(trimmed));
+  if (absPath.isEmpty || absPath.startsWith('-')) {
+    return null;
+  }
+  if (win) {
+    return (
+      executable: 'explorer.exe',
+      arguments: [if (isDirectory) absPath else '/select,$absPath'],
+    );
+  }
+  if (mac) {
+    return (
+      executable: 'open',
+      arguments: [if (!isDirectory) '-R', '--', absPath],
+    );
+  }
+  return (
+    executable: 'xdg-open',
+    arguments: [isDirectory ? absPath : pathCtx.dirname(absPath)],
+  );
+}
+
+@visibleForTesting
+bool isSafeWslDistroName(String distro) {
+  if (distro.isEmpty || distro.contains('..')) return false;
+  return _kSafeWslDistroRe.hasMatch(distro);
+}
+
+@visibleForTesting
+({String executable, List<String> arguments})? buildWslTerminalCommand(
+  String distro, {
+  bool useWindowsTerminal = true,
+}) {
+  if (!isSafeWslDistroName(distro)) return null;
+  if (useWindowsTerminal) {
+    return (executable: 'wt.exe', arguments: ['wsl.exe', '-d', distro]);
+  }
+  return (
+    executable: 'cmd.exe',
+    arguments: ['/c', 'start', '', 'wsl.exe', '-d', distro],
+  );
 }

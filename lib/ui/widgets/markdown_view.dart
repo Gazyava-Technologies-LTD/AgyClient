@@ -5,9 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/agy_controller.dart' show launchSafeExternalUri;
 import 'code_syntax.dart';
 import 'rich_renderers.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 final LinkedHashMap<String, List<_MdBlock>> _mdBlockCache =
     LinkedHashMap<String, List<_MdBlock>>();
@@ -495,21 +495,8 @@ class AgyMarkdownView extends StatelessWidget {
     );
   }
 
-  Future<void> _handleLinkTap(String target) async {
-    if (target.startsWith('file://')) {
-      final cleanUri = target.split('#').first;
-      if (onOpenFile != null) {
-        onOpenFile!(cleanUri);
-        return;
-      }
-    }
-    final uri = Uri.tryParse(target);
-    if (uri != null) {
-      try {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } catch (_) {}
-    }
-  }
+  Future<void> _handleLinkTap(String target) =>
+      launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
 
   (IconData, Color) _fileIconFor(String label, String target) {
     final lower = '${label.toLowerCase()} ${target.toLowerCase()}';
@@ -1129,4 +1116,29 @@ class _QuietCopyButtonState extends State<_QuietCopyButton> {
       ),
     );
   }
+}
+
+@visibleForTesting
+Future<bool> launchSafeMarkdownLink(
+  String target, {
+  ValueChanged<String>? onOpenFile,
+  Future<bool> Function(Uri uri)? launcher,
+}) async {
+  final trimmed = target.trim();
+  if (trimmed.isEmpty) return false;
+  if (trimmed.toLowerCase().startsWith('file://')) {
+    if (trimmed.startsWith('file://') && onOpenFile != null) {
+      final cleanUri = trimmed.split('#').first;
+      onOpenFile(cleanUri);
+      return true;
+    }
+    return false;
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return false;
+  return launchSafeExternalUri(
+    uri,
+    allowMailto: true,
+    launcher: launcher,
+  );
 }

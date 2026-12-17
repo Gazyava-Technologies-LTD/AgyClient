@@ -304,18 +304,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
         );
       }
     } else if (action == 'reveal') {
+      final cmd = buildRevealInFileManagerCommand(
+        fsPath,
+        isDirectory: entry.isDirectory,
+      );
+      if (cmd == null) return;
       try {
-        if (Platform.isWindows) {
-          await Process.start('explorer.exe', [
-            if (entry.isDirectory) fsPath else '/select,$fsPath',
-          ]);
-        } else if (Platform.isMacOS) {
-          await Process.start('open', [if (!entry.isDirectory) '-R', fsPath]);
-        } else {
-          await Process.start('xdg-open', [
-            entry.isDirectory ? fsPath : p.dirname(fsPath),
-          ]);
-        }
+        await Process.start(cmd.executable, cmd.arguments);
       } catch (_) {}
     }
   }
@@ -2181,26 +2176,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   Future<void> _revealInFileManager(String fsPath) async {
+    final cmd = buildRevealInFileManagerCommand(fsPath, isDirectory: false);
+    if (cmd == null) return;
     try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', ['/select,$fsPath']);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', ['-R', fsPath]);
-      } else {
-        await Process.start('xdg-open', [p.dirname(fsPath)]);
-      }
+      await Process.start(cmd.executable, cmd.arguments);
     } catch (_) {}
   }
 
   Future<void> _openExternally(String fsPath) async {
+    final cmd = buildExternalFileOpenCommand(fsPath);
+    if (cmd == null) return;
     try {
-      if (Platform.isWindows) {
-        await Process.start('cmd', ['/c', 'start', '', fsPath]);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [fsPath]);
-      } else {
-        await Process.start('xdg-open', [fsPath]);
-      }
+      await Process.start(cmd.executable, cmd.arguments);
     } catch (_) {}
   }
 

@@ -106,15 +106,10 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _openInExplorer(String fsPath) async {
-    if (fsPath.isEmpty) return;
+    final cmd = buildExternalFileOpenCommand(fsPath);
+    if (cmd == null) return;
     try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', [fsPath]);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [fsPath]);
-      } else {
-        await Process.start('xdg-open', [fsPath]);
-      }
+      await Process.start(cmd.executable, cmd.arguments);
     } catch (_) {}
   }
 
@@ -3407,36 +3402,27 @@ class _SettingsPageState extends State<SettingsPage> {
     if (home.isEmpty) return const [];
     final cfg = File('$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config');
     if (!cfg.existsSync()) return const [];
-    final hosts = <String>[];
     try {
-      for (final raw in cfg.readAsLinesSync()) {
-        final line = raw.trim();
-        if (line.toLowerCase().startsWith('host ')) {
-          for (final part in line.substring(5).trim().split(RegExp(r'\s+'))) {
-            if (part.isNotEmpty && !part.contains('*') && !part.contains('?')) {
-              if (!hosts.contains(part)) hosts.add(part);
-            }
-          }
-        }
-      }
-    } catch (_) {}
-    return hosts;
+      return parseSshConfigHosts(cfg.readAsStringSync());
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<void> _launchSshSession(BuildContext context, String host) async {
     final trimmed = host.trim();
     if (trimmed.isEmpty) return;
-    try {
-      if (Platform.isWindows) {
-        await Process.start('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', 'ssh', trimmed]);
-      } else if (Platform.isMacOS) {
-        await Process.start('osascript', [
-          '-e',
-          'tell application "Terminal" to do script "ssh $trimmed"',
-        ]);
-      } else {
-        await Process.start('x-terminal-emulator', ['-e', 'ssh', trimmed]);
+    final cmd = buildSshLaunchCommand(trimmed);
+    if (cmd == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invalid SSH host or destination.')),
+        );
       }
+      return;
+    }
+    try {
+      await Process.start(cmd.executable, cmd.arguments);
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3766,4 +3752,95 @@ Future<String?> exportSupportDiagnostics(
     return outPath;
   }
   return saveUri.toString();
+}
+
+final RegExp _kSshControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
+final RegExp _kSshHostLineRe = RegExp(
+  r'^host(?:[ \t]+|=)(.+)$',
+  caseSensitive: false,
+);
+final RegExp _kSshDestinationRe = RegExp(
+  r'^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$',
+);
+
+@visibleForTesting
+bool isValidSshDestination(String raw) {
+  if (_kSshControlCharRe.hasMatch(raw)) return false;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('-')) return false;
+  final atIdx = trimmed.indexOf('@');
+  final hostPart = atIdx >= 0 ? trimmed.substring(atIdx + 1) : trimmed;
+  if (hostPart.isEmpty || hostPart.startsWith('-')) return false;
+  final match = _kSshDestinationRe.firstMatch(trimmed);
+  if (match == null) return false;
+  final portStr = match.group(1);
+  if (portStr != null) {
+    final port = int.tryParse(portStr);
+    if (port == null || port < 1 || port > 65535) return false;
+  }
+  return true;
+}
+
+@visibleForTesting
+List<String> parseSshConfigHosts(String configContents) {
+  final hosts = <String>[];
+  for (final raw in LineSplitter.split(configContents)) {
+    final hashIdx = raw.indexOf('#');
+    final line = (hashIdx >= 0 ? raw.substring(0, hashIdx) : raw).trim();
+    if (line.isEmpty) continue;
+    final match = _kSshHostLineRe.firstMatch(line);
+    if (match == null) continue;
+    final rest = match.group(1) ?? '';
+    for (final part in rest.trim().split(RegExp(r'\s+'))) {
+      if (part.isEmpty ||
+          part.startsWith('!') ||
+          part.startsWith('-') ||
+          part.contains('*') ||
+          part.contains('?') ||
+          part.contains('%')) {
+        continue;
+      }
+      if (isValidSshDestination(part) && !hosts.contains(part)) {
+        hosts.add(part);
+      }
+    }
+  }
+  return hosts;
+}
+
+@visibleForTesting
+String escapeAppleScriptString(String value) {
+  return value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('"', r'\"')
+      .replaceAll('\r', r'\r')
+      .replaceAll('\n', r'\n');
+}
+
+@visibleForTesting
+({String executable, List<String> arguments})? buildSshLaunchCommand(
+  String host, {
+  bool? isWindows,
+  bool? isMacOS,
+}) {
+  if (_kSshControlCharRe.hasMatch(host)) return null;
+  final trimmed = host.trim();
+  if (!isValidSshDestination(trimmed)) return null;
+  final win = isWindows ?? Platform.isWindows;
+  final mac = isMacOS ?? Platform.isMacOS;
+  if (win) {
+    return (
+      executable: 'cmd.exe',
+      arguments: ['/c', 'start', '', 'cmd.exe', '/k', 'ssh', '--', trimmed],
+    );
+  }
+  if (mac) {
+    final script =
+        'tell application "Terminal" to do script "${escapeAppleScriptString('ssh -- $trimmed')}"';
+    return (executable: 'osascript', arguments: ['-e', script]);
+  }
+  return (
+    executable: 'x-terminal-emulator',
+    arguments: ['-e', 'ssh', '--', trimmed],
+  );
 }
