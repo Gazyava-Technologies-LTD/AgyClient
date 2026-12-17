@@ -48,11 +48,21 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   bool _loadingMarketplace = false;
   String? _marketplaceError;
 
+  void _scheduleMarketplaceLoadIfNeeded() {
+    if (_tab != 4) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _tab == 4) {
+        _loadMarketplace();
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
     _revealTab();
+    _scheduleMarketplaceLoadIfNeeded();
     _marketSearchCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -108,6 +118,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     if (oldWidget.initialTab != widget.initialTab) {
       _tab = widget.initialTab;
       _revealTab();
+      _scheduleMarketplaceLoadIfNeeded();
     }
   }
 

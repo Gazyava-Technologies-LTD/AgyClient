@@ -193,7 +193,7 @@ class _SettingsPageState extends State<SettingsPage> {
           'notifications wsl ssh connect host backends folder binary path region fix'),
       (_SettingsPageId.appearance, 'Appearance', 'theme mode dark light use system dynamic color code font size chat display '
           'thinking blocks tool execution steps context window indicator conversation width'),
-      (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter keys shortcuts palette sidebar'),
+      (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash'),
       (_SettingsPageId.notifications, 'Notifications', 'alerts sound agent completed task permission question prompts'),
       (_SettingsPageId.models, 'Models', 'quota usage gemini claude default'),
       (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli default execution target language server logs diagnostics'),
@@ -203,6 +203,10 @@ class _SettingsPageState extends State<SettingsPage> {
     final terms = q.split(RegExp(r'[\s_+\-]+')).where((t) => t.isNotEmpty).toList();
     bool matches(String label) => terms.every(label.toLowerCase().contains);
     final filteredNav = navEntries.where((e) => matches('${e.$2} ${e.$3}')).toList();
+    final filteredProjects =
+        shownProjects.where((proj) => matches(proj.name)).toList();
+    final showNotInProject =
+        matches('conversations customizations skills rules workflows');
 
     final auth = ctrl.authStatus;
     final activeAcct = ctrl.activeAccount;
@@ -244,32 +248,33 @@ class _SettingsPageState extends State<SettingsPage> {
         Expanded(
           child: ListView(
             children: [
-              _navSectionTitle(context, 'Settings'),
-              for (final entry in filteredNav)
-                _leftNavItem(
-                  context,
-                  label: entry.$2,
-                  selected: _activePage == entry.$1,
-                  onTap: () => setState(() {
-                    _activePage = entry.$1;
-                    _selectedProjectId = null;
-                  }),
-                ),
-              if (projects.isNotEmpty) ...[
-                const SizedBox(height: 12),
+              if (filteredNav.isNotEmpty) ...[
+                _navSectionTitle(context, 'Settings'),
+                for (final entry in filteredNav)
+                  _leftNavItem(
+                    context,
+                    label: entry.$2,
+                    selected: _activePage == entry.$1,
+                    onTap: () => setState(() {
+                      _activePage = entry.$1;
+                      _selectedProjectId = null;
+                    }),
+                  ),
+              ],
+              if (filteredProjects.isNotEmpty) ...[
+                if (filteredNav.isNotEmpty) const SizedBox(height: 12),
                 _navSectionTitle(context, 'Projects'),
-                for (final proj in shownProjects)
-                  if (q.isEmpty || proj.name.toLowerCase().contains(q))
-                    _leftNavItem(
-                      context,
-                      label: proj.name,
-                      selected: _activePage == _SettingsPageId.project &&
-                          _selectedProjectId == proj.id,
-                      onTap: () => setState(() {
-                        _activePage = _SettingsPageId.project;
-                        _selectedProjectId = proj.id;
-                      }),
-                    ),
+                for (final proj in filteredProjects)
+                  _leftNavItem(
+                    context,
+                    label: proj.name,
+                    selected: _activePage == _SettingsPageId.project &&
+                        _selectedProjectId == proj.id,
+                    onTap: () => setState(() {
+                      _activePage = _SettingsPageId.project;
+                      _selectedProjectId = proj.id;
+                    }),
+                  ),
                 if (projects.length > 3 && q.isEmpty)
                   _leftNavItem(
                     context,
@@ -280,8 +285,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         setState(() => _showAllProjects = !_showAllProjects),
                   ),
               ],
-              if (matches('conversations customizations skills rules workflows')) ...[
-                const SizedBox(height: 12),
+              if (showNotInProject) ...[
+                if (filteredNav.isNotEmpty || filteredProjects.isNotEmpty)
+                  const SizedBox(height: 12),
                 _navSectionTitle(context, 'Not in Project'),
                 _leftNavItem(
                   context,
@@ -1697,6 +1703,7 @@ class _SettingsPageState extends State<SettingsPage> {
       ('New window', 'Ctrl + Shift + N'),
       ('Settings', 'Ctrl + ,'),
       ('Toggle sidebar', 'Ctrl + B'),
+      ('Toggle inspector', r'Ctrl + \'),
       ('Terminal', 'Ctrl + J'),
       ('Overview', 'Ctrl + Shift + O'),
       ('Find in chat or editor', 'Ctrl + F'),
