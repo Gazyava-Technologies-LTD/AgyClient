@@ -14,7 +14,7 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2F2-14786b)](#architecture)
 
-[Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
+[Releases](https://github.com/Gazyava-Technologies-LTD/AgyClient/releases/latest) · [Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
@@ -28,6 +28,29 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 ## Quick start
 
 AgyClient runs the official Antigravity `language_server` on your computer. You can use an existing Antigravity installation or install a compatible server from AgyClient on first launch.
+
+### Download a release
+
+Download the [latest release](https://github.com/Gazyava-Technologies-LTD/AgyClient/releases/latest) and extract the entire archive. Keep the executable, libraries and data directory together. The server is installed separately.
+
+| Platform | Archive | Start |
+| --- | --- | --- |
+| Windows x64 | `AgyClient-windows-x64.zip` | `agy_client.exe` |
+| Linux x64 (Ubuntu 24.04 or compatible) | `AgyClient-linux-x64.tar.gz` | `./agy_client` |
+
+Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
+
+### Nix and NixOS
+
+From a checkout on x86_64 Linux with flakes enabled, run:
+
+```sh
+nix run .           # Build and launch AgyClient
+nix build .         # Create ./result/bin/agy_client
+nix develop         # Enter the Flutter and Rust development shell
+```
+
+The flake builds the Rust library and includes it in the Flutter bundle. On NixOS, the separately downloaded upstream server may need [nix-ld](https://wiki.nixos.org/wiki/Nix-ld) or a compatible server executable selected in Settings.
 
 ### Build on Windows
 
@@ -140,6 +163,14 @@ Antigravity language_server · localhost
 The connection to the server is local. Signing in and using hosted models still require network access.
 
 ## Development
+
+The [release workflow](.github/workflows/release.yml) checks pull requests and builds the Windows, Linux and Nix packages. A successful build of the latest commit on `main` publishes both desktop archives and their SHA-256 checksums. The first release is `v0.1`. Later tags use the first-parent commit count since that tag, starting at `v0.1.1`. Reruns leave published releases intact.
+
+After a change to `pubspec.lock`, regenerate the Nix dependency snapshot with [yq v4](https://github.com/mikefarah/yq):
+
+```sh
+yq -o=json '.' pubspec.lock > nix/pubspec.lock.json
+```
 
 Run the checks from the repository root after installing the dependencies.
 
