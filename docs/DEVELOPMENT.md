@@ -3,7 +3,7 @@
 ## Необходимые инструменты
 
 ### Общие
-- [Flutter SDK](https://docs.flutter.dev/get-started/install) (канал stable, Dart >= 3.11)
+- [Flutter SDK](https://docs.flutter.dev/get-started/install) (в CI используется Flutter 3.50.3 с Dart 3.14.3)
 - [Rust](https://rustup.rs/) (`rustup` + `cargo` + `clippy`)
 - Git
 
@@ -37,9 +37,9 @@
 
 ## Локальный `language_server`
 
-Для работы клиента требуется совместимый бинарник `language_server` (или установленный официальный Antigravity, или скачанный через встроенный менеджер версий в `Settings -> Backend`).
+Для работы клиента требуется совместимый бинарник `language_server` (или установленный официальный Antigravity, или скачанный через встроенный менеджер версий в `Settings → Application → Language Server`).
 
-При первом запуске клиент автоматически ищет бинарник в стандартных путях установки или в локальном кэше `~/.agy_client/backend/`. Для работы с отдельным воркспейсом из CLI можно передать:
+При первом запуске клиент автоматически ищет бинарник в стандартных путях установки и в каталоге, указанном в `Settings → Application → Backends folder`. Для работы с отдельным воркспейсом из CLI можно передать:
 
 ```powershell
 agy_client.exe --workspace file:///path/to/project
@@ -59,7 +59,12 @@ cd ..
 
 # Flutter / Dart
 flutter analyze
-flutter test test/widget_test.dart -r expanded
+flutter test -r expanded
+cd packages/kequi
+flutter pub get
+flutter analyze
+flutter test
+cd ../..
 ```
 
 Если в релизной сборке под Windows добавлялись или менялись иконки Material, перед `flutter build windows` удалите кэш `build/flutter_assets`, чтобы `--tree-shake-icons` пересобрал шрифт иконок.
