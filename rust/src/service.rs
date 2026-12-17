@@ -389,15 +389,22 @@ impl AgyService {
     }
 
     pub fn init(&self, opts: InitOptions) -> CoreResult<ClientSettings> {
-        let dir = opts.data_dir.map(PathBuf::from);
-        if let Ok(mut guard) = self.data_dir.lock() {
-            *guard = dir.clone();
-        }
+        let dir = opts
+            .data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
         let loaded = load_settings(dir.as_deref())?;
+        let mut data_dir = self.data_dir.lock().map_err(|_| {
+            CoreError::Transport("client data directory is unavailable".to_string())
+        })?;
+        let mut settings = self.settings.lock().map_err(|_| {
+            CoreError::Transport("client settings are unavailable".to_string())
+        })?;
         apply_prevent_sleep(loaded.prevent_sleep);
-        if let Ok(mut guard) = self.settings.lock() {
-            *guard = loaded.clone();
-        }
+        *data_dir = dir;
+        *settings = loaded.clone();
         Ok(loaded)
     }
 

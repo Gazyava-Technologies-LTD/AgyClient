@@ -2,7 +2,11 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use agy_core::config::{load_settings, save_settings, settings_file_path, ClientSettings};
+use agy_core::config::{
+    client_data_dir, load_settings, profile_gemini_dir, resolve_data_dir, save_settings,
+    settings_file_path, ClientSettings,
+};
+use agy_core::service::{AgyService, InitOptions};
 
 #[test]
 fn merges_stale_edits_from_distinct_processes() {
@@ -219,4 +223,119 @@ fn concurrent_recent_workspace_addition_is_preserved_alongside_local_addition() 
         load_settings(Some(directory.path())).unwrap().recent_workspaces,
         saved_tail.recent_workspaces
     );
+}
+
+#[test]
+fn blank_data_dir_normalizes_to_default_settings_path() {
+    let default_dir = client_data_dir();
+    let default_path = settings_file_path(None);
+    assert_eq!(resolve_data_dir(None), default_dir);
+    assert_eq!(resolve_data_dir(Some(Path::new(""))), default_dir);
+    assert_eq!(resolve_data_dir(Some(Path::new("   "))), default_dir);
+    assert_eq!(settings_file_path(Some(Path::new(""))), default_path);
+    assert_eq!(settings_file_path(Some(Path::new("   "))), default_path);
+    assert_eq!(
+        profile_gemini_dir(Some(Path::new("   ")), "p1"),
+        profile_gemini_dir(None, "p1")
+    );
+}
+
+#[test]
+fn service_init_with_blank_data_dir_avoids_relative_path_failure() {
+    if let Some(isolated_home) = std::env::var_os("AGY_INIT_BLANK_CONFIG_HOME") {
+        let isolated_home = Path::new(&isolated_home);
+        let service = AgyService::new().unwrap();
+        for raw in ["", "   "] {
+            let loaded = service
+                .init(InitOptions {
+                    data_dir: Some(raw.to_string()),
+                })
+                .unwrap();
+            assert_eq!(service.read_settings().unwrap().theme_mode, loaded.theme_mode);
+        }
+        if settings_file_path(None).starts_with(isolated_home) {
+            let current = service.get_settings();
+            let updated = ClientSettings {
+                theme_mode: "dark".to_string(),
+                ..current.clone()
+            };
+            let saved = service.save_settings(Some(current), updated).unwrap();
+            assert_eq!(saved.theme_mode, "dark");
+            assert_eq!(load_settings(None).unwrap().theme_mode, "dark");
+        }
+        return;
+    }
+
+    let cwd_dir = tempfile::tempdir().unwrap();
+    fs::write(cwd_dir.path().join("client_settings.json"), "{corrupt").unwrap();
+    let spaces_dir = cwd_dir.path().join("   ");
+    fs::create_dir_all(&spaces_dir).unwrap();
+    fs::write(spaces_dir.join("client_settings.json"), "{corrupt").unwrap();
+
+    let config_home = tempfile::tempdir().unwrap();
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "service_init_with_blank_data_dir_avoids_relative_path_failure",
+        ])
+        .current_dir(cwd_dir.path())
+        .env("AGY_INIT_BLANK_CONFIG_HOME", config_home.path())
+        .env("XDG_CONFIG_HOME", config_home.path())
+        .env("HOME", config_home.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn failed_init_preserves_prior_valid_data_dir_and_settings() {
+    let valid_dir = tempfile::tempdir().unwrap();
+    let corrupt_dir = tempfile::tempdir().unwrap();
+    let valid_path = settings_file_path(Some(valid_dir.path()));
+    let corrupt_path = settings_file_path(Some(corrupt_dir.path()));
+
+    fs::write(
+        &valid_path,
+        r#"{"themeMode":"dark","recentWorkspaces":["file:///valid"]}"#,
+    )
+    .unwrap();
+    fs::write(&corrupt_path, "{corrupt").unwrap();
+
+    let service = AgyService::new().unwrap();
+    let initial = service
+        .init(InitOptions {
+            data_dir: Some(valid_dir.path().to_string_lossy().into_owned()),
+        })
+        .unwrap();
+    assert_eq!(initial.theme_mode, "dark");
+    assert_eq!(initial.recent_workspaces, vec!["file:///valid"]);
+
+    assert!(service
+        .init(InitOptions {
+            data_dir: Some(corrupt_dir.path().to_string_lossy().into_owned()),
+        })
+        .is_err());
+
+    assert_eq!(service.get_settings().theme_mode, "dark");
+    assert_eq!(service.get_settings().recent_workspaces, vec!["file:///valid"]);
+
+    fs::write(
+        &valid_path,
+        r#"{"themeMode":"light","recentWorkspaces":["file:///valid","file:///updated"]}"#,
+    )
+    .unwrap();
+    let reloaded = service.read_settings().unwrap();
+    assert_eq!(reloaded.theme_mode, "light");
+    assert_eq!(
+        reloaded.recent_workspaces,
+        vec!["file:///valid", "file:///updated"]
+    );
+
+    let updated = ClientSettings {
+        notify_sound: true,
+        ..reloaded.clone()
+    };
+    service.save_settings(Some(reloaded), updated).unwrap();
+    assert!(load_settings(Some(valid_dir.path())).unwrap().notify_sound);
+    assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), "{corrupt");
 }

@@ -196,11 +196,15 @@ pub fn client_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".agy_client"))
 }
 
-pub fn settings_file_path(override_dir: Option<&Path>) -> PathBuf {
-    let dir = override_dir
+pub fn resolve_data_dir(override_dir: Option<&Path>) -> PathBuf {
+    override_dir
+        .filter(|dir| !dir.to_str().is_some_and(|s| s.trim().is_empty()))
         .map(PathBuf::from)
-        .unwrap_or_else(client_data_dir);
-    dir.join("client_settings.json")
+        .unwrap_or_else(client_data_dir)
+}
+
+pub fn settings_file_path(override_dir: Option<&Path>) -> PathBuf {
+    resolve_data_dir(override_dir).join("client_settings.json")
 }
 
 fn invalid_settings(error: impl ToString) -> io::Error {
@@ -584,9 +588,7 @@ fn platform_default_candidates() -> Vec<PathBuf> {
 }
 
 pub fn profile_gemini_dir(override_dir: Option<&Path>, profile_id: &str) -> PathBuf {
-    let base = override_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(client_data_dir);
+    let base = resolve_data_dir(override_dir);
     let safe_id: String = profile_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
