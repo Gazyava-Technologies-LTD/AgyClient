@@ -1458,7 +1458,24 @@ class AgyController extends ChangeNotifier {
     _retryDelays.remove(id);
     void subscribe() => _backend.startStream(id, service, method, body);
     _watches[id] = subscribe;
-    subscribe();
+    try {
+      subscribe();
+    } catch (error) {
+      _appendLog('[stream] $id failed: $error');
+      _retryWatch(id);
+    }
+  }
+
+  void _watchConversation(String id, {bool split = false}) {
+    _watch(
+      split ? 'agent_state_split' : 'agent_state',
+      kLanguageServerService,
+      'StreamAgentStateUpdates',
+      {
+        'conversationId': id,
+        'subscriberId': split ? 'agy_client_flutter_split' : 'agy_client_flutter',
+      },
+    );
   }
 
   void _stopWatch(String id) {
@@ -1609,6 +1626,19 @@ class AgyController extends ChangeNotifier {
         refreshServerSettings(),
       ]);
       if (_disposed || context != _serverContext || !_serverStatus.isRunning) return;
+
+      // A server restart invalidates native subscriptions without closing
+      // either pane. The user may already have selected another chat during bootstrap.
+      final active = _activeCascadeId;
+      if (active != null && !_watches.containsKey('agent_state')) {
+        _watchConversation(active);
+        unawaited(_syncActiveTrajectory(active));
+        if (activeIsCloud) _ensureCloudSyncTimer(active);
+      }
+      final split = _splitCascadeId;
+      if (split != null && !_watches.containsKey('agent_state_split')) {
+        _watchConversation(split, split: true);
+      }
 
       // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
       _watch(
@@ -2615,15 +2645,7 @@ class AgyController extends ChangeNotifier {
     _splitSteps.clear();
     notifyListeners();
 
-    _watch(
-      'agent_state_split',
-      kLanguageServerService,
-      'StreamAgentStateUpdates',
-      {
-        'conversationId': cascadeId,
-        'subscriberId': 'agy_client_flutter_split',
-      },
-    );
+    _watchConversation(cascadeId, split: true);
 
     try {
       final rawSteps = await _readTrajectoryHistory(
@@ -2797,15 +2819,7 @@ class AgyController extends ChangeNotifier {
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
-    _watch(
-      'agent_state',
-      kLanguageServerService,
-      'StreamAgentStateUpdates',
-      {
-        'conversationId': cascadeId,
-        'subscriberId': 'agy_client_flutter',
-      },
-    );
+    _watchConversation(cascadeId);
 
     bool isCurrent() => !_disposed && _activeSelectionRevision == revision;
     try {

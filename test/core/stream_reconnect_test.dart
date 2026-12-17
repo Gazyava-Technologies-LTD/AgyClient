@@ -62,6 +62,20 @@ void main() {
       ctrl.stopServer();
       await advance(3);
       expect(backend.starts.where((id) => id == 'second'), hasLength(1));
+
+      ctrl.startServer();
+      await advance(5);
+      expect(backend.starts.where((id) => id == 'first'), hasLength(2));
+      expect(backend.starts.where((id) => id == 'second'), hasLength(2));
+
+      final main = ctrl.selectConversation('main');
+      await advance(3);
+      await main;
+      ctrl.stopServer();
+      ctrl.startServer();
+      await advance(5);
+      expect(backend.starts.where((id) => id == 'main'), hasLength(2));
+      expect(backend.starts.where((id) => id == 'second'), hasLength(3));
     } finally {
       ctrl.dispose();
     }
