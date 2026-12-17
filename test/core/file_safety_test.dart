@@ -48,6 +48,8 @@ class _Controller extends AgyController {
       case 'WriteFile':
         writes.add(body['content'] as String);
         await writing.future;
+        File.fromUri(Uri.parse(body['uri'] as String))
+            .writeAsStringSync(body['content'] as String);
         return {};
       default:
         return {};

@@ -238,6 +238,7 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
   String query, {
   bool definitionsOnly = false,
   int maxHits = 120,
+  bool Function()? isCurrent,
 }) async {
   final q = query.trim();
   if (rootPath.isEmpty || q.isEmpty) return const [];
@@ -257,7 +258,7 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
   final prefix = normRoot.endsWith('/') ? normRoot : '$normRoot/';
 
   Future<void> walk(Directory dir, int depth) async {
-    if (depth > 8 || hits.length >= maxHits) return;
+    if (depth > 8 || hits.length >= maxHits || isCurrent?.call() == false) return;
     List<FileSystemEntity> entities;
     try {
       entities = await dir.list(followLinks: false).toList();
@@ -265,7 +266,7 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
       return;
     }
     for (final entity in entities) {
-      if (hits.length >= maxHits) return;
+      if (hits.length >= maxHits || isCurrent?.call() == false) return;
       final name = p.basename(entity.path);
       if (entity is Directory) {
         if (_kIgnoredDirs.contains(name) || name.startsWith('.')) continue;
@@ -407,6 +408,8 @@ class VisualImageDiffCard extends StatefulWidget {
     this.afterBytes,
     this.onOpenFile,
     this.onRevertFile,
+    this.beforeUnavailable = false,
+    this.afterLabel = 'After',
   });
 
   final String filePath;
@@ -416,6 +419,8 @@ class VisualImageDiffCard extends StatefulWidget {
   final Uint8List? afterBytes;
   final VoidCallback? onOpenFile;
   final VoidCallback? onRevertFile;
+  final bool beforeUnavailable;
+  final String afterLabel;
 
   @override
   State<VisualImageDiffCard> createState() => _VisualImageDiffCardState();
@@ -445,24 +450,14 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
               children: [
                 Icon(Icons.image_outlined, size: 15, color: scheme.primary),
                 const SizedBox(width: 7),
-                Text(
-                  widget.fileName,
-                  style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                if (widget.displayDir.isNotEmpty) ...[
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      widget.displayDir,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                      ),
-                    ),
+                Expanded(
+                  child: Text(
+                    widget.fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
-                ] else
-                  const Spacer(),
+                ),
                 if (hasBoth) ...[
                   SegmentedButton<bool>(
                     segments: const [
@@ -510,7 +505,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
   }
 
   Widget _buildSideBySide(ColorScheme scheme, TextTheme textTheme) {
-    Widget pane(String label, Uint8List? bytes, Color tagColor) {
+    Widget pane(String label, Uint8List? bytes, Color tagColor, String emptyText) {
       return Expanded(
         child: Container(
           decoration: BoxDecoration(
@@ -537,7 +532,7 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
                     ? Image.memory(bytes, fit: BoxFit.contain)
                     : Center(
                         child: Text(
-                          'Not present',
+                          emptyText,
                           style: textTheme.labelSmall?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
@@ -552,9 +547,14 @@ class _VisualImageDiffCardState extends State<VisualImageDiffCard> {
 
     return Row(
       children: [
-        pane('Before', widget.beforeBytes, scheme.error),
+        pane(
+          'Before',
+          widget.beforeBytes,
+          scheme.error,
+          widget.beforeUnavailable ? 'Snapshot unavailable' : 'Not present',
+        ),
         const SizedBox(width: 10),
-        pane('After', widget.afterBytes, const Color(0xFF4CAF50)),
+        pane(widget.afterLabel, widget.afterBytes, const Color(0xFF4CAF50), 'Not present'),
       ],
     );
   }

@@ -98,7 +98,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final Map<String, _ReviewDiffCacheEntry> _diffCache = {};
   bool _bgTasksExpanded = false;
   bool _goalsExpanded = false;
-  final Map<String, Uint8List?> _headImageBytesCache = {};
   List<({String path, String branch})> _worktrees = const [];
   String? _worktreesRepoPath;
   bool _loadingWorktrees = false;
@@ -298,7 +297,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _collapsedDiffUris.removeAll(_acceptedDiffsByUri.keys);
       _acceptedDiffsByUri.clear();
       _diffCache.clear();
-      _headImageBytesCache.clear();
       _reviewListKey = GlobalKey();
     }
     if (_lastSyncedFileUri != ctrl.openedFileUri ||
@@ -2623,21 +2621,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
       final isImg =
           AgyController.classifyFilePreviewKind(fsPath) == FilePreviewKind.image;
       if (isImg) {
-        if (!_headImageBytesCache.containsKey(d.uri)) {
-          _headImageBytesCache[d.uri] = null;
-          final relPath =
-              relDir.isNotEmpty ? '$relDir/${d.displayName}' : d.displayName;
-          final scope = _reviewListKey;
-          ctrl.gitShowHeadBytes(relPath).then((bytes) {
-            if (mounted && identical(scope, _reviewListKey) && bytes != null) {
-              setState(() => _headImageBytesCache[d.uri] = bytes);
-            }
-          });
-        }
-        Uint8List? afterBytes;
+        // The text diff RPC has no exact binary snapshots from the agent edit.
+        Uint8List? diskBytes;
         try {
           final f = File(fsPath);
-          if (f.existsSync()) afterBytes = f.readAsBytesSync();
+          if (f.existsSync()) diskBytes = f.readAsBytesSync();
         } catch (_) {}
         return ReviewDiffFile(
           uri: d.uri,
@@ -2651,22 +2639,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
             filePath: fsPath,
             fileName: d.displayName,
             displayDir: relDir,
-            beforeBytes: _headImageBytesCache[d.uri],
-            afterBytes: afterBytes,
+            afterBytes: diskBytes,
+            beforeUnavailable: true,
+            afterLabel: 'On disk',
             onOpenFile: () {
               ctrl.openFile(d.uri);
               widget.onTabChanged(InspectorTab.files);
-            },
-            onRevertFile: () async {
-              final before = _headImageBytesCache[d.uri];
-              if (before != null) {
-                final ok = await ctrl.revertImageDiff(d, afterBytes, before);
-                if (!ok && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(ctrl.lastError ?? 'Revert failed')),
-                  );
-                }
-              }
             },
           ),
         );

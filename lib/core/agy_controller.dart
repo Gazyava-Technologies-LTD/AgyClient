@@ -79,6 +79,7 @@ class AgyController extends ChangeNotifier {
 
   // Server & settings
   ServerStatus _serverStatus = const ServerStatus();
+  int _serverContext = 0;
   ClientSettings _settings = const ClientSettings();
   String? _discoveredBinaryPath;
   final List<String> _logs = [];
@@ -156,12 +157,24 @@ class AgyController extends ChangeNotifier {
   List<String> _trackedWorkspaces = const [];
   String? _currentDirUri;
   List<WorkspaceEntry> _dirEntries = const [];
+  int _directoryRequest = 0;
+  int _workspaceGeneration = 0;
+  String? _vcsStreamId;
+  String? _vcsWorkspaceUri;
   String? _openedFileUri;
   String _openedFileContent = '';
+  List<int>? _openedFileBase;
+  String? _openedFileTarget;
+  bool _openedFileRemote = false;
   // Keep only unsaved buffers. A new revision also distinguishes edits made
   // while a previous WriteFile for the same path is in flight.
-  final _fileEdits = <String, ({int revision, String text})>{};
+  final _fileEdits =
+      <String, ({int revision, String text, List<int>? base, String? target, bool remote})>{};
+  final _fileConflicts = <String, ({List<int>? disk, String target, bool remote})>{};
   final _savingFiles = <String>{};
+  final _savingTargets = <String>{};
+  bool _gitWorkingTreeBusy = false;
+  int _workingTreeRevision = 0;
   int _fileRevision = 0;
   int _openRequest = 0;
   String? _lastOpenKey;
@@ -556,15 +569,22 @@ class AgyController extends ChangeNotifier {
   List<String> get trackedWorkspaces => _trackedWorkspaces;
   String? get currentDirUri => _currentDirUri;
   List<WorkspaceEntry> get dirEntries => _dirEntries;
+  int get workspaceGeneration => _workspaceGeneration;
   String? get openedFileUri => _openedFileUri;
   String get openedFileContent => _openedFileContent;
   bool isFileDirty(String uri) => _fileEdits.containsKey(_fileKey(uri));
   bool get openedFileDirty => _openedFileUri != null && isFileDirty(_openedFileUri!);
   bool get savingOpenedFile =>
-      _openedFileUri != null && _savingFiles.contains(_fileKey(_openedFileUri!));
+      _openedFileUri != null &&
+      (_savingFiles.contains(_fileKey(_openedFileUri!)) ||
+          _savingTargets.contains(_openedFileTarget));
+  ({List<int>? disk, String target, bool remote})? get openedFileConflict {
+    final uri = _openedFileUri;
+    return uri == null ? null : _fileConflicts[_fileKey(uri)];
+  }
 
   String _fileKey(String uri) {
-    final path = p.normalize(fileUriToPath(uri));
+    final path = p.normalize(p.absolute(fileUriToPath(uri)));
     return Platform.isWindows ? path.toLowerCase() : path;
   }
 
@@ -1146,6 +1166,7 @@ class AgyController extends ChangeNotifier {
         profileId: active.id,
         isolated: active.isolated,
       );
+      _serverContext++;
       _resetTerminals();
       _serverStatus = _backend.getServerStatus();
     } catch (e) {
@@ -1157,6 +1178,7 @@ class AgyController extends ChangeNotifier {
   void stopServer() {
     try {
       _serverStatus = _backend.stopServer();
+      _serverContext++;
       _resetTerminals();
       _clearWatches();
       _clearPendingRpcs('Server stopped');
@@ -1645,7 +1667,7 @@ class AgyController extends ChangeNotifier {
     _stopWatch('summaries_cloud');
     _stopWatch('mcp_states');
     _stopWatch('plugins');
-    _stopWatch('vcs_state');
+    _resetWorkspaceWatch();
     _clearPendingRpcs('Switching account');
 
     _authStatus = const AuthStatus();
@@ -3141,9 +3163,6 @@ class AgyController extends ChangeNotifier {
     );
   }
 
-  Future<bool> revertImageDiff(FileDiffItem diff, Uint8List? shown, Uint8List before) =>
-      _applyReviewChange(diff, expected: shown, replacement: before);
-
   Future<bool> _applyReviewChange(
     FileDiffItem diff, {
     required List<int>? expected,
@@ -3153,13 +3172,18 @@ class AgyController extends ChangeNotifier {
     final file = File(fileUriToPath(diff.uri));
     try {
       final current = await file.exists() ? await file.readAsBytes() : null;
+      final target = _fileTargetKey(file.path);
       // Keep the final checks and mutation together. A dialog, stream event,
       // editor change or conversation switch can invalidate the displayed diff.
       final restoringMissingFile =
           current == null && text != null && expected?.isEmpty == true;
       if (_disposed ||
           !_activeDiffs.contains(diff) ||
+          classifyFilePreviewKind(file.path) == FilePreviewKind.image ||
           isFileDirty(diff.uri) ||
+          _savingFiles.contains(_fileKey(diff.uri)) ||
+          _savingTargets.contains(target) ||
+          _fileEdits.values.any((edit) => edit.target == target) ||
           (!restoringMissingFile && !listEquals(current, expected))) {
         throw StateError('File or review changed. Save edits and refresh Review first.');
       }
@@ -3168,9 +3192,13 @@ class AgyController extends ChangeNotifier {
       } else {
         file.writeAsBytesSync(replacement);
       }
+      if (_lastOpenKey == _fileKey(diff.uri)) _workingTreeRevision++;
       if (text != null && _openedFileUri != null &&
           _fileKey(_openedFileUri!) == _fileKey(diff.uri)) {
         _openedFileContent = text;
+        _openedFileBase = replacement;
+        _openedFileTarget = target;
+        _openedFileRemote = false;
         _openedFileSizeBytes = replacement?.length;
       }
       notifyListeners();
@@ -3217,8 +3245,25 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _resetWorkspaceWatch() {
+    _workspaceGeneration++;
+    final stream = _vcsStreamId;
+    _vcsStreamId = null;
+    _vcsWorkspaceUri = null;
+    _vcsState = const VcsState();
+    if (stream != null) _stopWatch(stream);
+  }
+
   Future<void> openWorkspace(String fsPathOrUri) async {
     final uri = pathToFileUri(fsPathOrUri);
+    _resetWorkspaceWatch();
+    final generation = _workspaceGeneration;
+    _directoryRequest++;
+    if (_settings.activeWorkspaceUri != uri) _openRequest++;
+    _currentDirUri = uri;
+    _dirEntries = const [];
+    _fileSearchRequestId++;
+    _searchResults = const [];
     final recent = [
       uri,
       ..._settings.recentWorkspaces.where((w) => w != uri),
@@ -3230,13 +3275,22 @@ class AgyController extends ChangeNotifier {
       _trackedWorkspaces = [uri, ..._trackedWorkspaces];
     }
 
-    if (_serverStatus.isRunning) {
+    if (!_disposed && generation == _workspaceGeneration && _serverStatus.isRunning) {
       unawaited(
         rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((_) => <String, dynamic>{}),
       );
       await loadDirectory(uri);
+      if (_disposed ||
+          generation != _workspaceGeneration ||
+          _settings.activeWorkspaceUri != uri ||
+          !_serverStatus.isRunning) {
+        return;
+      }
+      final stream = 'vcs_state_$generation';
+      _vcsStreamId = stream;
+      _vcsWorkspaceUri = uri;
       _watch(
-        'vcs_state',
+        stream,
         kLanguageServerService,
         'WatchVersionControlState',
         {'workspaceUri': uri},
@@ -3247,12 +3301,19 @@ class AgyController extends ChangeNotifier {
 
   Future<void> loadDirectory(String dirUri) async {
     if (!_serverStatus.isRunning) return;
+    final request = ++_directoryRequest;
+    final generation = _workspaceGeneration;
+    if (_currentDirUri != dirUri) _dirEntries = const [];
     _currentDirUri = dirUri;
+    notifyListeners();
+    bool isCurrent() => !_disposed &&
+        request == _directoryRequest && generation == _workspaceGeneration;
     try {
       final resp = await rpc('ReadDir', {
         'uri': dirUri,
         'userInitiated': true,
       });
+      if (!isCurrent()) return;
       final entries = (resp['entries'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(WorkspaceEntry.fromJson)
@@ -3264,6 +3325,7 @@ class AgyController extends ChangeNotifier {
       _dirEntries = entries;
       notifyListeners();
     } catch (e) {
+      if (!isCurrent()) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -3271,6 +3333,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
     final request = ++_openRequest;
+    final workingTreeRevision = _workingTreeRevision;
     final parsed = parseFileLineFragment(fileUri);
     final normalizedUri = parsed.cleanUri.startsWith('file://')
         ? parsed.cleanUri
@@ -3312,10 +3375,16 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
 
     if (_disposed || request != _openRequest) return;
+    if (workingTreeRevision != _workingTreeRevision) {
+      return openFile(fileUri, recordHistory: false);
+    }
     if (!_fileEdits.containsKey(key) &&
         (kind == FilePreviewKind.image || kind == FilePreviewKind.binary)) {
       _openedFileUri = normalizedUri;
       _openedFileContent = '';
+      _openedFileBase = null;
+      _openedFileTarget = null;
+      _openedFileRemote = false;
       _openedFileKind = kind;
       _openedFileSizeBytes = sizeBytes;
       notifyListeners();
@@ -3324,26 +3393,49 @@ class AgyController extends ChangeNotifier {
 
     try {
       final edit = _fileEdits[key];
-      String text = '';
+      List<int>? base;
+      var target = _fileTargetKey(fsPath);
+      var remote = false;
+      String text;
       if (edit != null) {
         kind = classifyFilePreviewKind(fsPath);
         text = edit.text;
+        base = edit.base;
+        target = edit.target ?? target;
+        remote = edit.remote;
       } else if (_serverStatus.isRunning) {
-        final resp = await rpc('ReadFile', {
-          'uri': normalizedUri,
-          'userInitiated': true,
-        });
-        final rawContent = resp['content']?.toString() ?? '';
-        text = decodeBase64Utf8(rawContent);
+        base = await _readServerFile(normalizedUri);
+        remote = base != null && sizeBytes == null && !File(fsPath).existsSync();
+        text = base == null ? '' : utf8.decode(base, allowMalformed: true);
       } else {
         final localFile = File(fsPath);
-        if (await localFile.exists()) {
-          text = await localFile.readAsString();
-        }
+        base = await localFile.exists() ? await localFile.readAsBytes() : null;
+        text = base == null ? '' : utf8.decode(base, allowMalformed: true);
       }
       if (_disposed || request != _openRequest) return;
+      if (workingTreeRevision != _workingTreeRevision) {
+        return await openFile(fileUri, recordHistory: false);
+      }
+      final latestEdit = _fileEdits[key];
       _openedFileUri = normalizedUri;
-      _openedFileContent = _fileEdits[key]?.text ?? text;
+      _openedFileContent = latestEdit?.text ?? text;
+      _openedFileBase = latestEdit == null ? base : latestEdit.base;
+      _openedFileTarget = latestEdit == null ? target : latestEdit.target;
+      _openedFileRemote = latestEdit?.remote ?? remote;
+      if (latestEdit != null) {
+        final disk = _readWorkingFile(File(fsPath));
+        final diskTarget = _fileTargetKey(fsPath);
+        // A server-only file is checked with ReadFile before the next write.
+        if (!latestEdit.remote || disk != null) {
+          if (!latestEdit.remote &&
+              diskTarget == latestEdit.target &&
+              listEquals(disk, latestEdit.base)) {
+            _fileConflicts.remove(key);
+          } else {
+            _fileConflicts[key] = (disk: disk, target: diskTarget, remote: false);
+          }
+        }
+      }
       _openedFileKind = kind;
       _openedFileSizeBytes = sizeBytes ?? text.length;
       notifyListeners();
@@ -3358,28 +3450,136 @@ class AgyController extends ChangeNotifier {
     final uri = _openedFileUri;
     if (uri == null) return;
     _openedFileContent = next;
-    _fileEdits[_fileKey(uri)] = (revision: ++_fileRevision, text: next);
+    final key = _fileKey(uri);
+    _fileEdits[key] = (
+      revision: ++_fileRevision,
+      text: next,
+      base: _openedFileBase,
+      target: _openedFileTarget,
+      remote: _openedFileRemote,
+    );
     notifyListeners();
   }
 
   Future<void> saveOpenedFile() async {
     final uri = _openedFileUri;
-    if (uri == null || !_serverStatus.isRunning) return;
+    if (uri == null || !_serverStatus.isRunning || _gitWorkingTreeBusy) return;
     final key = _fileKey(uri);
     final edit = _fileEdits[key];
-    if (edit == null || !_savingFiles.add(key)) return;
+    final writeTarget = edit?.target;
+    if (edit == null || writeTarget == null ||
+        _savingTargets.contains(writeTarget) || !_savingFiles.add(key)) {
+      return;
+    }
+    _savingTargets.add(writeTarget);
+    final serverContext = _serverContext;
     notifyListeners();
     try {
-      await rpc('WriteFile', {'uri': uri, 'content': edit.text});
-      if (_fileEdits[key]?.revision == edit.revision) {
-        _fileEdits.remove(key);
+      final path = fileUriToPath(uri);
+      final file = File(path);
+      var target = _fileTargetKey(path);
+      var disk = _readWorkingFile(file);
+      var remote = false;
+      if (edit.remote && disk == null) {
+        final serverBytes = await _readServerFile(uri);
+        if (_disposed || serverContext != _serverContext) return;
+        target = _fileTargetKey(path);
+        disk = _readWorkingFile(file);
+        remote = disk == null;
+        disk ??= serverBytes;
       }
+      if (remote != edit.remote || target != edit.target || !listEquals(disk, edit.base)) {
+        _fileConflicts[key] = (disk: disk, target: target, remote: remote);
+        _lastError = 'File changed on disk. Compare with your edits before saving.';
+        return;
+      }
+      await rpc('WriteFile', {'uri': uri, 'content': edit.text});
+      if (_lastOpenKey == key) _workingTreeRevision++;
+      final base = utf8.encode(edit.text);
+      if (_openedFileUri != null && _fileKey(_openedFileUri!) == key) {
+        _openedFileBase = base;
+        _openedFileTarget = target;
+        _openedFileRemote = remote;
+      }
+      final latest = _fileEdits[key];
+      if (latest?.revision == edit.revision) {
+        _fileEdits.remove(key);
+      } else if (latest != null) {
+        _fileEdits[key] = (
+          revision: latest.revision,
+          text: latest.text,
+          base: base,
+          target: target,
+          remote: remote,
+        );
+      }
+      _fileConflicts.remove(key);
     } catch (e) {
       _lastError = e.toString();
     } finally {
       _savingFiles.remove(key);
+      _savingTargets.remove(writeTarget);
       notifyListeners();
     }
+  }
+
+  List<int>? _readWorkingFile(File file) {
+    final type = FileSystemEntity.typeSync(file.path);
+    if (type == FileSystemEntityType.notFound) return null;
+    if (type != FileSystemEntityType.file) {
+      throw FileSystemException('Expected a regular file', file.path);
+    }
+    return file.readAsBytesSync();
+  }
+
+  Future<List<int>?> _readServerFile(String uri) async {
+    final response = await rpc('ReadFile', {'uri': uri, 'userInitiated': true});
+    final content = response['content']?.toString();
+    if (content == null) return null;
+    try {
+      return base64.decode(content);
+    } on FormatException {
+      return utf8.encode(content);
+    }
+  }
+
+  String _fileTargetKey(String path) {
+    final file = File(path);
+    try {
+      return _fileKey(file.resolveSymbolicLinksSync());
+    } on FileSystemException {
+      try {
+        return _fileKey(p.join(file.parent.resolveSymbolicLinksSync(), p.basename(path)));
+      } on FileSystemException {
+        return _fileKey(path);
+      }
+    }
+  }
+
+  void keepOpenedFileEditsAfterComparison(
+    String uri,
+    ({List<int>? disk, String target, bool remote}) comparison,
+  ) {
+    if (_openedFileUri != uri) return;
+    final key = _fileKey(uri);
+    final edit = _fileEdits[key];
+    if (edit == null ||
+        _fileConflicts[key] != comparison ||
+        _savingFiles.contains(key)) {
+      return;
+    }
+    _openedFileBase = comparison.disk;
+    _openedFileTarget = comparison.target;
+    _openedFileRemote = comparison.remote;
+    _fileEdits[key] = (
+      revision: ++_fileRevision,
+      text: edit.text,
+      base: comparison.disk,
+      target: comparison.target,
+      remote: comparison.remote,
+    );
+    _fileConflicts.remove(key);
+    notifyListeners();
   }
 
   Future<void> searchFilesInWorkspace(String query) async {
@@ -3412,18 +3612,30 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> gitStage(String path) async {
+  bool isCurrentVcsSnapshot(VcsState snapshot) =>
+      !_disposed &&
+      identical(snapshot, _vcsState) &&
+      _vcsWorkspaceUri != null &&
+      _vcsWorkspaceUri == _settings.activeWorkspaceUri;
+
+  Future<void> gitStage(String path, {VcsState? snapshot}) async {
     final ws = _settings.activeWorkspaceUri;
-    if (ws == null || !_serverStatus.isRunning) return;
+    if (ws == null || !_serverStatus.isRunning ||
+        (snapshot != null && _gitRootForSnapshot(snapshot) == null)) {
+      return;
+    }
     await rpc('GitStage', {
       'workspaceUri': ws,
       'paths': [path],
     });
   }
 
-  Future<void> gitUnstage(String path) async {
+  Future<void> gitUnstage(String path, {VcsState? snapshot}) async {
     final ws = _settings.activeWorkspaceUri;
-    if (ws == null || !_serverStatus.isRunning) return;
+    if (ws == null || !_serverStatus.isRunning ||
+        (snapshot != null && _gitRootForSnapshot(snapshot) == null)) {
+      return;
+    }
     await rpc('GitUnstage', {
       'workspaceUri': ws,
       'paths': [path],
@@ -3459,8 +3671,38 @@ class AgyController extends ChangeNotifier {
     return fs.isNotEmpty ? fs : null;
   }
 
-  Future<({bool ok, String output})> _runGit(List<String> args) async {
-    final repo = _activeRepoFsPath;
+  String? _resolveGitRoot(String workspace) {
+    try {
+      final result = Process.runSync(
+        'git',
+        ['rev-parse', '--show-toplevel'],
+        workingDirectory: workspace,
+        stdoutEncoding: utf8,
+      );
+      if (result.exitCode == 0) {
+        final root = (result.stdout as String).replaceFirst(RegExp(r'\r?\n$'), '');
+        return Directory(root).resolveSymbolicLinksSync();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? _gitRootForSnapshot(VcsState snapshot) {
+    if (!isCurrentVcsSnapshot(snapshot)) return null;
+    final workspace = _activeRepoFsPath;
+    if (workspace == null) return null;
+    final root = _resolveGitRoot(workspace);
+    if (root == null || snapshot.repoPath.isEmpty) return root;
+    try {
+      final declared = Directory(fileUriToPath(snapshot.repoPath)).resolveSymbolicLinksSync();
+      return p.equals(root, declared) ? root : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<({bool ok, String output})> _runGit(List<String> args, {String? repo}) async {
+    repo ??= _activeRepoFsPath;
     if (repo == null) return (ok: false, output: 'No active workspace');
     try {
       final res = await Process.run('git', args, workingDirectory: repo);
@@ -3475,7 +3717,7 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<({bool ok, String output})> gitFetch() => _runGit(['fetch', '--all', '--prune']);
-  Future<({bool ok, String output})> gitPull() => _runGit(['pull']);
+  Future<({bool ok, String output})> gitPull() => _runWorkingTreeGit(['pull']);
   Future<({bool ok, String output})> gitPush() => _runGit(['push']);
 
   Future<List<({String name, bool isCurrent})>> gitListBranches() async {
@@ -3491,31 +3733,97 @@ class AgyController extends ChangeNotifier {
     return out;
   }
 
-  Future<({bool ok, String output})> gitCheckoutBranch(String name) async {
-    final res = await _runGit(['checkout', name]);
-    if (res.ok) await refreshActiveDiffs();
-    return res;
-  }
+  Future<({bool ok, String output})> gitCheckoutBranch(String name) =>
+      _runWorkingTreeGit(['checkout', name]);
 
-  Future<({bool ok, String output})> gitCreateBranch(String name) async {
-    final res = await _runGit(['checkout', '-b', name.trim()]);
-    if (res.ok) await refreshActiveDiffs();
-    return res;
-  }
+  Future<({bool ok, String output})> gitCreateBranch(String name) =>
+      _runWorkingTreeGit(['checkout', '-b', name.trim()]);
 
   Future<({bool ok, String output})> gitDeleteBranch(String name) =>
       _runGit(['branch', '-d', name]);
 
+  Future<({bool ok, String output})> _runWorkingTreeGit(List<String> args) async {
+    final workspace = _activeRepoFsPath;
+    final repo = workspace == null ? null : _resolveGitRoot(workspace);
+    if (repo == null) return (ok: false, output: 'No active Git repository');
+    if (_gitWorkingTreeBusy || _savingFiles.isNotEmpty) {
+      return (ok: false, output: 'Wait for the current file or Git operation to finish');
+    }
+    _gitWorkingTreeBusy = true;
+    notifyListeners();
+    try {
+      final result = await _runGit(args, repo: repo);
+      if (!_disposed) {
+        _workingTreeRevision++;
+        _refreshFileAfterGit(repo);
+        await refreshActiveDiffs();
+      }
+      return result;
+    } finally {
+      _gitWorkingTreeBusy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  void _refreshFileAfterGit(String repo, {String? onlyKey}) {
+    final uri = _openedFileUri;
+    if (uri == null) return;
+    final key = _fileKey(uri);
+    final path = fileUriToPath(uri);
+    final target = _fileTargetKey(path);
+    if (!p.isWithin(_fileKey(repo), target)) return;
+    if (onlyKey != null && onlyKey != key && onlyKey != target) return;
+    try {
+      final bytes = _readWorkingFile(File(path));
+      final edit = _fileEdits[key];
+      if (edit != null) {
+        if (edit.remote && bytes == null) return;
+        if (!edit.remote && target == edit.target && listEquals(bytes, edit.base)) {
+          _fileConflicts.remove(key);
+        } else {
+          _fileConflicts[key] = (disk: bytes, target: target, remote: false);
+        }
+        return;
+      }
+      var kind = classifyFilePreviewKind(path);
+      if (bytes != null && isLikelyBinaryBytes(bytes)) {
+        if (kind != FilePreviewKind.image) kind = FilePreviewKind.binary;
+      }
+      _openedFileUri = bytes == null ? null : uri;
+      _openedFileBase = bytes;
+      _openedFileTarget = target;
+      _openedFileRemote = false;
+      _openedFileKind = kind;
+      _openedFileSizeBytes = bytes?.length;
+      _openedFileContent = bytes == null ||
+          kind == FilePreviewKind.image ||
+          kind == FilePreviewKind.binary
+          ? ''
+          : utf8.decode(bytes, allowMalformed: true);
+    } catch (e) {
+      _lastError = 'Could not refresh ${p.basename(path)}: $e';
+    }
+  }
+
   Future<({bool ok, String output})> gitDiscardFile(
     String relPath, {
+    VcsState? snapshot,
     Future<bool> Function()? confirmDelete,
   }) async {
-    final repo = _activeRepoFsPath;
-    if (repo == null) return (ok: false, output: 'No active workspace');
+    final workspace = _activeRepoFsPath;
+    final generation = _workspaceGeneration;
+    final repo = snapshot != null
+        ? _gitRootForSnapshot(snapshot)
+        : workspace == null ? null : _resolveGitRoot(workspace);
+    if (repo == null) return (ok: false, output: 'The Git repository changed');
     final path = p.normalize(p.join(repo, relPath));
     final key = _fileKey(pathToFileUri(path));
-    bool canCommit() => !_disposed && _activeRepoFsPath == repo &&
-        !_fileEdits.containsKey(key) && !_savingFiles.contains(key);
+    bool canCommit() => !_disposed && generation == _workspaceGeneration &&
+        _activeRepoFsPath == workspace && !_gitWorkingTreeBusy &&
+        p.equals(_resolveGitRoot(workspace!) ?? '', repo) &&
+        !_fileEdits.containsKey(key) && !_savingFiles.contains(key) &&
+        !_savingTargets.contains(key) &&
+        !_fileEdits.values.any((edit) => edit.target == key);
     try {
       final deleted = await discardGitFile(
         repo: repo,
@@ -3523,32 +3831,10 @@ class AgyController extends ChangeNotifier {
         canCommit: canCommit,
         confirmDelete: confirmDelete,
       );
-      // Invalidate a pending ReadFile for this path, not navigation elsewhere.
-      if (_lastOpenKey == key) _openRequest++;
-      if (canCommit() && _openedFileUri != null && _fileKey(_openedFileUri!) == key) {
-        if (deleted) {
-          _openedFileUri = null;
-          _openedFileContent = '';
-          _openedFileKind = FilePreviewKind.text;
-          _openedFileSizeBytes = null;
-          _openedFileHighlightStart = null;
-          _openedFileHighlightEnd = null;
-        } else {
-          final file = File(path);
-          var kind = classifyFilePreviewKind(path);
-          String content = '';
-          if (kind != FilePreviewKind.image && kind != FilePreviewKind.binary) {
-            final bytes = file.readAsBytesSync();
-            if (isLikelyBinaryBytes(bytes)) {
-              kind = FilePreviewKind.binary;
-            } else {
-              content = utf8.decode(bytes, allowMalformed: true);
-            }
-          }
-          _openedFileContent = content;
-          _openedFileKind = kind;
-          _openedFileSizeBytes = file.lengthSync();
-        }
+      if (!_disposed) {
+        // An in-flight ReadFile for the discarded file must read again.
+        if (_lastOpenKey == key) _workingTreeRevision++;
+        _refreshFileAfterGit(repo, onlyKey: key);
         notifyListeners();
       }
       await refreshActiveDiffs();
@@ -3570,20 +3856,49 @@ class AgyController extends ChangeNotifier {
   Future<Uint8List?> gitShowHeadBytes(String relPath) async {
     final repo = _activeRepoFsPath;
     if (repo == null) return null;
+    return _gitBlob(repo, 'HEAD', relPath);
+  }
+
+  Future<Uint8List?> _gitBlob(String repo, String revision, String relPath) async {
     try {
-      final norm = relPath.replaceAll('\\', '/');
+      final norm = p.posix.joinAll(p.split(relPath));
       final res = await Process.run(
         'git',
-        ['show', 'HEAD:$norm'],
+        ['show', '$revision:$norm'],
         workingDirectory: repo,
         stdoutEncoding: null,
       );
       if (res.exitCode == 0 && res.stdout is List<int>) {
-        final b = Uint8List.fromList(res.stdout as List<int>);
-        return b.isNotEmpty ? b : null;
+        return Uint8List.fromList(res.stdout as List<int>);
       }
     } catch (_) {}
     return null;
+  }
+
+  Future<({List<int>? original, List<int>? modified})?> gitChangeDiff(
+    VcsState snapshot,
+    VcsChangeItem change,
+  ) async {
+    final repo = _gitRootForSnapshot(snapshot);
+    if (repo == null) return null;
+    final generation = _workspaceGeneration;
+    final rel = change.path;
+    final path = p.normalize(p.join(repo, rel));
+    if (p.isAbsolute(rel) || p.split(rel).contains('..') || !p.isWithin(repo, path)) {
+      return null;
+    }
+    final index = await _gitBlob(repo, '', rel);
+    final original = change.staged ? await _gitBlob(repo, 'HEAD', rel) : index;
+    if (_disposed || _workspaceGeneration != generation) return null;
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    final modified = change.staged
+        ? index
+        : switch (type) {
+            FileSystemEntityType.file => File(path).readAsBytesSync(),
+            FileSystemEntityType.link => utf8.encode(Link(path).targetSync()),
+            _ => null,
+          };
+    return (original: original, modified: modified);
   }
 
   Future<List<({String hash, String subject, String author, String when})>> gitLog({
@@ -3607,11 +3922,11 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<({bool ok, String output})> gitStashPush([String message = '']) =>
-      _runGit(message.trim().isEmpty
+      _runWorkingTreeGit(message.trim().isEmpty
           ? ['stash', 'push', '-u']
           : ['stash', 'push', '-u', '-m', message.trim()]);
 
-  Future<({bool ok, String output})> gitStashPop() => _runGit(['stash', 'pop']);
+  Future<({bool ok, String output})> gitStashPop() => _runWorkingTreeGit(['stash', 'pop']);
 
   Future<List<String>> gitStashList() async {
     final res = await _runGit(['stash', 'list']);
@@ -4238,7 +4553,7 @@ class AgyController extends ChangeNotifier {
       return;
     }
 
-    if (streamId == 'vcs_state') {
+    if (streamId == _vcsStreamId && _vcsWorkspaceUri == _settings.activeWorkspaceUri) {
       _vcsState = VcsState.fromJson(payload);
       return;
     }
