@@ -186,22 +186,23 @@ class _SettingsPageState extends State<SettingsPage> {
         _showAllProjects || q.isNotEmpty ? projects : projects.take(3).toList();
 
     final navEntries = <(_SettingsPageId, String, String)>[
-      (_SettingsPageId.general, 'General', 'permissions layout input voice'),
-      (_SettingsPageId.application, 'Application', 'sleep remote version server logs updates'),
-      (_SettingsPageId.appearance, 'Appearance', 'theme dark light dynamic color font'),
-      (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter'),
-      (_SettingsPageId.notifications, 'Notifications', 'alerts sound'),
+      (_SettingsPageId.general, 'General', 'permissions interface layout knowledge work software engineering input box voice '
+          'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
+          'non-workspace file access queue queued messages send message ctrl+enter'),
+      (_SettingsPageId.application, 'Application', 'prevent sleep auto-start language_server remote control version server logs updates '
+          'notifications wsl ssh connect host backends folder binary path region fix'),
+      (_SettingsPageId.appearance, 'Appearance', 'theme mode dark light use system dynamic color code font size chat display '
+          'thinking blocks tool execution steps context window indicator conversation width'),
+      (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter keys shortcuts palette sidebar'),
+      (_SettingsPageId.notifications, 'Notifications', 'alerts sound agent completed task permission question prompts'),
       (_SettingsPageId.models, 'Models', 'quota usage gemini claude default'),
-      (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli'),
-      (_SettingsPageId.browser, 'Browser', 'web subagent headless credits'),
+      (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli default execution target language server logs diagnostics'),
+      (_SettingsPageId.browser, 'Browser', 'web subagent headless use ai credits billing'),
     ];
 
-    final filteredNav = navEntries
-        .where((e) =>
-            q.isEmpty ||
-            e.$2.toLowerCase().contains(q) ||
-            e.$3.contains(q))
-        .toList();
+    final terms = q.split(RegExp(r'[\s_+\-]+')).where((t) => t.isNotEmpty).toList();
+    bool matches(String label) => terms.every(label.toLowerCase().contains);
+    final filteredNav = navEntries.where((e) => matches('${e.$2} ${e.$3}')).toList();
 
     final auth = ctrl.authStatus;
     final activeAcct = ctrl.activeAccount;
@@ -279,17 +280,19 @@ class _SettingsPageState extends State<SettingsPage> {
                         setState(() => _showAllProjects = !_showAllProjects),
                   ),
               ],
-              const SizedBox(height: 12),
-              _navSectionTitle(context, 'Not in Project'),
-              _leftNavItem(
-                context,
-                label: 'Conversations',
-                selected: _activePage == _SettingsPageId.conversations,
-                onTap: () => setState(() {
-                  _activePage = _SettingsPageId.conversations;
-                  _selectedProjectId = null;
-                }),
-              ),
+              if (matches('conversations customizations skills rules workflows')) ...[
+                const SizedBox(height: 12),
+                _navSectionTitle(context, 'Not in Project'),
+                _leftNavItem(
+                  context,
+                  label: 'Conversations',
+                  selected: _activePage == _SettingsPageId.conversations,
+                  onTap: () => setState(() {
+                    _activePage = _SettingsPageId.conversations;
+                    _selectedProjectId = null;
+                  }),
+                ),
+              ],
             ],
           ),
         ),
@@ -1689,7 +1692,15 @@ class _SettingsPageState extends State<SettingsPage> {
     final scheme = Theme.of(context).colorScheme;
     final ctrlEnter = ctrl.settings.sendKeyMode == 'ctrl_enter';
     final rows = [
+      ('Command palette', 'Ctrl + K'),
+      ('New conversation', 'Ctrl + N'),
+      ('New window', 'Ctrl + Shift + N'),
+      ('Settings', 'Ctrl + ,'),
       ('Toggle sidebar', 'Ctrl + B'),
+      ('Terminal', 'Ctrl + J'),
+      ('Overview', 'Ctrl + Shift + O'),
+      ('Find in chat or editor', 'Ctrl + F'),
+      ('Save in editor', 'Ctrl + S'),
       ('Send message', ctrlEnter ? 'Ctrl + Enter' : 'Enter'),
       ('Insert new line', ctrlEnter ? 'Enter' : 'Shift + Enter'),
       ('Close settings / return to chat', 'Esc'),
