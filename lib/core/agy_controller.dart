@@ -63,7 +63,9 @@ class AgyController extends ChangeNotifier {
 
   Timer? _pollTimer;
   Timer? _followupTimer;
-  Timer? _agentStreamReconnectTimer;
+  final _watches = <String, void Function()>{};
+  final _reconnectTimers = <String, Timer>{};
+  final _retryDelays = <String, int>{};
   Timer? _cloudSyncTimer;
   bool _disposed = false;
   bool _inTray = false;
@@ -1034,9 +1036,8 @@ class AgyController extends ChangeNotifier {
       _settings = _backend.init(dataDir: dataDir);
       _discoveredBinaryPath = _backend.discoverBinary();
       _serverStatus = _backend.getServerStatus();
-      _logs
-        ..clear()
-        ..addAll(_backend.getServerLogs());
+      _logs.clear();
+      _backend.getServerLogs().forEach(_appendLog);
       _refreshLocalBackendsState();
     } catch (e) {
       _lastError = e.toString();
@@ -1083,6 +1084,7 @@ class AgyController extends ChangeNotifier {
   void stopServer() {
     try {
       _serverStatus = _backend.stopServer();
+      _clearWatches();
       _clearPendingRpcs('Server stopped');
     } catch (e) {
       _lastError = e.toString();
@@ -1151,6 +1153,56 @@ class AgyController extends ChangeNotifier {
     });
   }
 
+  void _appendLog(String line) {
+    if (_logs.length >= 600) _logs.removeAt(0);
+    _logs.add(line);
+  }
+
+  // Only retry live state subscriptions. Terminal output is reconciled
+  // separately because a closed terminal can mean the process exited.
+  void _watch(String id, String service, String method, Map<String, dynamic> body) {
+    _reconnectTimers.remove(id)?.cancel();
+    _retryDelays.remove(id);
+    void subscribe() => _backend.startStream(id, service, method, body);
+    _watches[id] = subscribe;
+    subscribe();
+  }
+
+  void _stopWatch(String id) {
+    _reconnectTimers.remove(id)?.cancel();
+    _retryDelays.remove(id);
+    _watches.remove(id);
+    _backend.stopStream(id);
+  }
+
+  void _clearWatches() {
+    for (final timer in _reconnectTimers.values) {
+      timer.cancel();
+    }
+    _reconnectTimers.clear();
+    _retryDelays.clear();
+    _watches.clear();
+  }
+
+  void _retryWatch(String id) {
+    final subscribe = _watches[id];
+    if (subscribe == null || _reconnectTimers.containsKey(id)) return;
+    final delay = _retryDelays[id] ?? 1500;
+    _retryDelays[id] = (delay * 2).clamp(1500, 30000);
+    _reconnectTimers[id] = Timer(Duration(milliseconds: delay), () {
+      _reconnectTimers.remove(id);
+      if (_disposed || !_serverStatus.isRunning || _watches[id] != subscribe) return;
+      try {
+        subscribe();
+        final cid = _activeCascadeId;
+        if (id == 'agent_state' && cid != null) unawaited(_syncActiveTrajectory(cid));
+      } catch (error) {
+        _appendLog('[stream] $id reconnect failed: $error');
+        _retryWatch(id);
+      }
+    });
+  }
+
   void _pollEvents() {
     final events = _backend.pollEvents();
     if (events.isEmpty) return;
@@ -1190,6 +1242,7 @@ class AgyController extends ChangeNotifier {
           final streamId = ev.raw['streamId']?.toString() ?? '';
           final payload = ev.raw['payload'];
           if (payload is Map<String, dynamic>) {
+            _retryDelays.remove(streamId);
             _handleStreamMessage(streamId, payload);
             shouldNotify = true;
           }
@@ -1197,15 +1250,10 @@ class AgyController extends ChangeNotifier {
         case 'streamClosed':
           final streamId = ev.raw['streamId']?.toString() ?? '';
           final err = ev.raw['error']?.toString();
-          if (streamId == 'agent_state') {
-            if (err != null && err.isNotEmpty) {
-              // Surface transient stream close errors only when not silently recovering.
-              _logs.add('[stream] agent_state closed: $err');
-            }
-            _scheduleAgentStreamReconnect();
+          _retryWatch(streamId);
+          if (err != null && err.isNotEmpty) {
+            _appendLog('[stream] $streamId closed: $err');
             shouldNotify = true;
-          } else if (err != null && err.isNotEmpty && streamId == 'summaries_cloud') {
-            _logs.add('[stream] summaries_cloud closed: $err');
           }
 
         case 'openExternalUrl':
@@ -1218,12 +1266,7 @@ class AgyController extends ChangeNotifier {
 
         case 'logLine':
           final line = ev.raw['line']?.toString() ?? '';
-          if (line.isNotEmpty) {
-            if (_logs.length >= 600) {
-              _logs.removeAt(0);
-            }
-            _logs.add(line);
-          }
+          if (line.isNotEmpty) _appendLog(line);
       }
     }
 
@@ -1272,20 +1315,20 @@ class AgyController extends ChangeNotifier {
       ]);
 
       // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
-      _backend.startStream(
+      _watch(
         'summaries_local',
         kLanguageServerService,
         'JetboxSubscribeToSummaries',
         const {},
       );
-      _backend.startStream(
+      _watch(
         'summaries_cloud',
         kLanguageServerService,
         'JetboxSubscribeToSummaries',
         const {'backend': 'BACKEND_TYPE_REMOTE_AICODE'},
       );
-      _backend.startStream('mcp_states', kLanguageServerService, 'SubscribeToMcpServerStates', {});
-      _backend.startStream('plugins', kLanguageServerService, 'SubscribeToPlugins', {});
+      _watch('mcp_states', kLanguageServerService, 'SubscribeToMcpServerStates', {});
+      _watch('plugins', kLanguageServerService, 'SubscribeToPlugins', {});
 
       if (_disposed) return;
       // Follow-up refresh after cold-start background hydration in language_server.
@@ -1471,14 +1514,13 @@ class AgyController extends ChangeNotifier {
       return;
     }
 
-    _backend.stopStream('agent_state');
-    _agentStreamReconnectTimer?.cancel();
+    _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
-    _backend.stopStream('summaries_local');
-    _backend.stopStream('summaries_cloud');
-    _backend.stopStream('mcp_states');
-    _backend.stopStream('plugins');
-    _backend.stopStream('vcs_state');
+    _stopWatch('summaries_local');
+    _stopWatch('summaries_cloud');
+    _stopWatch('mcp_states');
+    _stopWatch('plugins');
+    _stopWatch('vcs_state');
     _clearPendingRpcs('Switching account');
 
     _authStatus = const AuthStatus();
@@ -2092,25 +2134,6 @@ class AgyController extends ChangeNotifier {
     }
   }
 
-  void _scheduleAgentStreamReconnect() {
-    _agentStreamReconnectTimer?.cancel();
-    final cid = _activeCascadeId;
-    if (_disposed || cid == null || !_serverStatus.isRunning) return;
-    _agentStreamReconnectTimer = Timer(const Duration(milliseconds: 1500), () {
-      if (_disposed || _activeCascadeId != cid || !_serverStatus.isRunning) return;
-      _backend.startStream(
-        'agent_state',
-        kLanguageServerService,
-        'StreamAgentStateUpdates',
-        {
-          'conversationId': cid,
-          'subscriberId': 'agy_client_flutter',
-        },
-      );
-      unawaited(_syncActiveTrajectory(cid));
-    });
-  }
-
   void _ensureCloudSyncTimer(String cascadeId) {
     _cloudSyncTimer?.cancel();
     if (_disposed || !_serverStatus.isRunning) return;
@@ -2195,7 +2218,7 @@ class AgyController extends ChangeNotifier {
     _splitSteps.clear();
     notifyListeners();
 
-    _backend.startStream(
+    _watch(
       'agent_state_split',
       kLanguageServerService,
       'StreamAgentStateUpdates',
@@ -2232,7 +2255,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void closeSplitConversation() {
-    _backend.stopStream('agent_state_split');
+    _stopWatch('agent_state_split');
     _splitCascadeId = null;
     _splitIsSideQuestion = false;
     _splitRunStatus = '';
@@ -2325,7 +2348,6 @@ class AgyController extends ChangeNotifier {
 
   Future<void> selectConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
-    _agentStreamReconnectTimer?.cancel();
     _cloudSyncTimer?.cancel();
     _activeCascadeId = cascadeId;
     _loadingConversation = true;
@@ -2349,7 +2371,7 @@ class AgyController extends ChangeNotifier {
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
-    _backend.startStream(
+    _watch(
       'agent_state',
       kLanguageServerService,
       'StreamAgentStateUpdates',
@@ -2537,8 +2559,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void startNewDraft({ProjectItem? project}) {
-    _backend.stopStream('agent_state');
-    _agentStreamReconnectTimer?.cancel();
+    _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
     clearDraft(null);
     _newDraftRevision++;
@@ -2853,7 +2874,7 @@ class AgyController extends ChangeNotifier {
       _messageQueues.remove(cascadeId);
       clearDraft(cascadeId);
       if (_activeCascadeId == cascadeId) {
-        _backend.stopStream('agent_state');
+        _stopWatch('agent_state');
         _activeCascadeId = null;
         _activeSteps.clear();
         _diffRequest++;
@@ -3089,7 +3110,7 @@ class AgyController extends ChangeNotifier {
         rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((_) => <String, dynamic>{}),
       );
       await loadDirectory(uri);
-      _backend.startStream(
+      _watch(
         'vcs_state',
         kLanguageServerService,
         'WatchVersionControlState',
@@ -4161,9 +4182,9 @@ class AgyController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _clearWatches();
     _pollTimer?.cancel();
     _followupTimer?.cancel();
-    _agentStreamReconnectTimer?.cancel();
     _cloudSyncTimer?.cancel();
     _noticeTimer?.cancel();
     _clearPendingRpcs('Controller disposed');
