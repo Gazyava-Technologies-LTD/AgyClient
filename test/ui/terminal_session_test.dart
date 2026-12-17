@@ -334,4 +334,123 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'AltGr (ControlLeft + AltRight) types characters without sending Ctrl bytes',
+    (tester) async {
+      final controller = _TerminalController(_TerminalBackend())..startServer();
+      addTearDown(controller.dispose);
+      await _pumpTerminal(tester, controller);
+      await _tap(tester, _terminal);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit2, character: '@');
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit7, character: '{');
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit8, character: '[');
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit0, character: '}');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC, character: 'ć');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC, character: '');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD, character: '');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyL, character: '');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ, character: '');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      expect(controller.inputs, [
+        ('one', '@'),
+        ('one', '{'),
+        ('one', '['),
+        ('one', '}'),
+        ('one', 'ć'),
+      ]);
+      expect(
+        controller.inputs.any((entry) => entry.$2 == '\x03'),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets(
+    'Ctrl+Shift+C copies selection without sending SIGINT while bare Ctrl+C sends SIGINT',
+    (tester) async {
+      final backend = _TerminalBackend();
+      final controller = _TerminalController(backend);
+      addTearDown(controller.dispose);
+      final copied = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<Object?, Object?>?;
+          final text = args?['text'] as String?;
+          if (text != null) copied.add(text);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      await controller.initialize();
+      controller.startServer();
+      await controller.refreshTerminals();
+      await _pumpTerminal(tester, controller);
+      backend.emit('streamMessage', {
+        'streamId': 'term_one',
+        'payload': {'output': base64Encode(utf8.encode('hello world'))},
+      });
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('hello world'), findsOneWidget);
+
+      await _tap(tester, _terminal);
+
+      // Without selection, Ctrl+Shift+C and other shifted Ctrl chords emit nothing.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(controller.inputs, isEmpty);
+      expect(copied, isEmpty);
+
+      // With selection, Ctrl+Shift+C copies the selected text without SIGINT.
+      final terminalText = find.descendant(
+        of: find.descendant(of: _terminal, matching: find.byType(SelectionArea)),
+        matching: find.byType(Text),
+      );
+      expect(terminalText, findsOneWidget);
+      Actions.invoke(
+        tester.element(terminalText),
+        const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      );
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(controller.inputs, isEmpty);
+      expect(copied, ['hello world']);
+
+      // Bare Ctrl+C still sends SIGINT (\x03).
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+      expect(controller.inputs, [('one', '\x03')]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    },
+  );
 }

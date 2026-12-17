@@ -32,6 +32,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   bool _ownsScrollCtrl = false;
   bool _focused = false;
   int _focusRevision = 0;
+  String? _selectedText;
 
   @override
   void initState() {
@@ -54,7 +55,10 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   @override
   void didUpdateWidget(covariant AnsiTerminalView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.output != oldWidget.output) _scrollToEnd();
+    if (widget.output != oldWidget.output) {
+      _selectedText = null;
+      _scrollToEnd();
+    }
   }
 
   void _scrollToEnd() {
@@ -84,10 +88,25 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
-    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final keyboard = HardwareKeyboard.instance;
+    final ctrl = keyboard.isControlPressed;
+    final alt =
+        keyboard.isAltPressed ||
+        keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altGraph);
+    final shift = keyboard.isShiftPressed;
     final key = event.logicalKey;
 
-    if (ctrl) {
+    // Windows AltGr reports Control + Alt simultaneously; bypass the Ctrl
+    // control-byte branch so AltGr characters (@, {, [, }, etc.) fall through.
+    if (ctrl && !alt) {
+      if (shift) {
+        if (key == LogicalKeyboardKey.keyC &&
+            (_selectedText?.isNotEmpty ?? false)) {
+          if (event is KeyDownEvent) _copySelection();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
       if (key == LogicalKeyboardKey.keyC) {
         widget.onSendInput('\x03');
         return KeyEventResult.handled;
@@ -111,49 +130,52 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       return KeyEventResult.ignored;
     }
 
-    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
-      widget.onSendInput('\r');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.backspace) {
-      widget.onSendInput('\x7f');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.tab) {
-      widget.onSendInput('\t');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.escape) {
-      widget.onSendInput('\x1b');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowUp) {
-      widget.onSendInput('\x1b[A');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowDown) {
-      widget.onSendInput('\x1b[B');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowRight) {
-      widget.onSendInput('\x1b[C');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.arrowLeft) {
-      widget.onSendInput('\x1b[D');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.home) {
-      widget.onSendInput('\x1b[H');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.end) {
-      widget.onSendInput('\x1b[F');
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.delete) {
-      widget.onSendInput('\x1b[3~');
-      return KeyEventResult.handled;
+    if (!ctrl) {
+      if (key == LogicalKeyboardKey.enter ||
+          key == LogicalKeyboardKey.numpadEnter) {
+        widget.onSendInput('\r');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.backspace) {
+        widget.onSendInput('\x7f');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.tab) {
+        widget.onSendInput('\t');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.escape) {
+        widget.onSendInput('\x1b');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowUp) {
+        widget.onSendInput('\x1b[A');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowDown) {
+        widget.onSendInput('\x1b[B');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowRight) {
+        widget.onSendInput('\x1b[C');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        widget.onSendInput('\x1b[D');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.home) {
+        widget.onSendInput('\x1b[H');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.end) {
+        widget.onSendInput('\x1b[F');
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.delete) {
+        widget.onSendInput('\x1b[3~');
+        return KeyEventResult.handled;
+      }
     }
 
     final ch = event.character;
@@ -162,6 +184,18 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  Future<void> _copySelection() async {
+    final text = _selectedText;
+    if (text == null || text.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
   }
 
   Future<void> _paste() async {
@@ -222,6 +256,8 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                   controller: _scrollCtrl,
                   padding: const EdgeInsets.all(12),
                   child: SelectionArea(
+                    onSelectionChanged: (content) =>
+                        _selectedText = content?.plainText,
                     child: Text.rich(
                       TextSpan(
                         style: baseStyle,
