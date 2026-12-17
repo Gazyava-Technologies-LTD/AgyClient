@@ -31,7 +31,6 @@ class AddContextButton extends StatefulWidget {
 }
 
 class _AddContextButtonState extends State<AddContextButton> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
 
   void _toggle() {
@@ -54,29 +53,26 @@ class _AddContextButtonState extends State<AddContextButton> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: (context) => PopoverFocus(
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
         onDismiss: _close,
-        child: _buildOverlay(context),
+        child: _buildOverlay(context, layoutInfo),
       ),
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: _portalCtrl.isShowing
-              ? scheme.surfaceContainerHigh
-              : Colors.transparent,
-          shape: const CircleBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: widget.enabled ? _toggle : null,
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Icon(
-                Icons.add_rounded,
-                size: 18,
-                color: scheme.onSurfaceVariant,
-              ),
+      child: Material(
+        color: _portalCtrl.isShowing
+            ? scheme.surfaceContainerHigh
+            : Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: widget.enabled ? _toggle : null,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(
+              Icons.add_rounded,
+              size: 18,
+              color: scheme.onSurfaceVariant,
             ),
           ),
         ),
@@ -84,7 +80,10 @@ class _AddContextButtonState extends State<AddContextButton> {
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     return Stack(
       children: [
@@ -94,12 +93,8 @@ class _AddContextButtonState extends State<AddContextButton> {
             onTap: _close,
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -10),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
           child: PopoverMotion(
             alignment: Alignment.bottomLeft,
             child: ConstrainedBox(
@@ -110,7 +105,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                 shadowColor: Colors.black.withValues(alpha: 0.36),
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -256,7 +251,6 @@ class EnvironmentPickerButton extends StatefulWidget {
 }
 
 class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
 
   void _toggle() {
@@ -280,48 +274,49 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
     final scheme = Theme.of(context).colorScheme;
     final isCloud = widget.isCloud;
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: (context) => PopoverFocus(
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
         onDismiss: _close,
-        child: _buildOverlay(context),
+        child: _buildOverlay(context, layoutInfo),
       ),
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: _portalCtrl.isShowing || isCloud
-              ? scheme.surfaceContainerHigh
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: _toggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined,
-                    size: 14,
-                    color: isCloud ? scheme.primary : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
+      child: Material(
+        color: _portalCtrl.isShowing || isCloud
+            ? scheme.surfaceContainerHigh
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _toggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isCloud ? Icons.cloud_outlined : Icons.desktop_windows_outlined,
+                  size: 14,
+                  color: isCloud ? scheme.primary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
                     isCloud ? 'Cloud' : 'This Computer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           fontWeight: FontWeight.w500,
                           color: isCloud ? scheme.onSurface : scheme.onSurfaceVariant,
                         ),
                   ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
             ),
           ),
         ),
@@ -329,7 +324,10 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     return Stack(
       children: [
@@ -339,12 +337,8 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
             onTap: _close,
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -8),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
           child: PopoverMotion(
             alignment: Alignment.bottomLeft,
             child: ConstrainedBox(
@@ -355,7 +349,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                 shadowColor: Colors.black.withValues(alpha: 0.36),
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -475,7 +469,6 @@ class ProjectPickerButton extends StatefulWidget {
 }
 
 class _ProjectPickerButtonState extends State<ProjectPickerButton> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
   final TextEditingController _searchCtrl = TextEditingController();
   String _query = '';
@@ -510,34 +503,33 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
     final scheme = Theme.of(context).colorScheme;
     final sel = widget.selected;
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: (context) => PopoverFocus(
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
         onDismiss: _close,
-        child: _buildOverlay(context),
+        child: _buildOverlay(context, layoutInfo),
       ),
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: sel != null || _portalCtrl.isShowing
-              ? scheme.surfaceContainerHigh
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: _toggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    sel != null ? Icons.folder_outlined : Icons.folder_off_outlined,
-                    size: 14,
-                    color: sel != null ? scheme.onSurface : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  ConstrainedBox(
+      child: Material(
+        color: sel != null || _portalCtrl.isShowing
+            ? scheme.surfaceContainerHigh
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _toggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  sel != null ? Icons.folder_outlined : Icons.folder_off_outlined,
+                  size: 14,
+                  color: sel != null ? scheme.onSurface : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 160),
                     child: Text(
                       sel != null ? sel.name : 'No Project',
@@ -551,14 +543,14 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           ),
                     ),
                   ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
             ),
           ),
         ),
@@ -566,7 +558,10 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final filtered = widget.projects
         .where(
@@ -584,12 +579,8 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
             onTap: _close,
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -8),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
           child: PopoverMotion(
             alignment: Alignment.bottomLeft,
             child: ConstrainedBox(

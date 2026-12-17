@@ -88,13 +88,17 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                     children: [
                       Icon(meta.icon, size: 15, color: scheme.onSurfaceVariant),
                       const SizedBox(width: 6),
-                      Text(
-                        meta.label,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w500,
-                            ),
+                      Flexible(
+                        child: Text(
+                          meta.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w500,
+                              ),
+                        ),
                       ),
                       const SizedBox(width: 2),
                       Icon(
@@ -133,14 +137,18 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
           child: PopoverMotion(
             alignment: Alignment.bottomRight,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 332, maxWidth: 348),
+              constraints: const BoxConstraints(
+                minWidth: 332,
+                maxWidth: 348,
+                maxHeight: 420,
+              ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
                 elevation: 12,
                 shadowColor: Colors.black.withValues(alpha: 0.4),
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(8),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -222,15 +230,19 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    'From settings',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(
-                                          fontSize: 10.5,
-                                          color: scheme.onSurfaceVariant,
-                                        ),
+                                  Flexible(
+                                    child: Text(
+                                      'From settings',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(
+                                            fontSize: 10.5,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
                                   ),
                                   const SizedBox(width: 3),
                                   Icon(

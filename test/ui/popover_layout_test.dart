@@ -1,16 +1,44 @@
+import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
+import 'package:agy_client/ui/widgets/composer_popovers.dart';
 import 'package:agy_client/ui/widgets/model_picker_popover.dart';
 import 'package:agy_client/ui/widgets/permission_picker_popover.dart';
 import 'package:agy_client/ui/widgets/popover_motion.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../helpers/fake_backend.dart';
+
+class _AccountsTestController extends AgyController {
+  _AccountsTestController(this._testAccounts)
+    : super(backend: FakeNativeBackend(nativeLoaded: false));
+
+  final List<AccountProfile> _testAccounts;
+
+  @override
+  List<AccountProfile> get accounts => _testAccounts;
+
+  @override
+  AccountProfile get activeAccount => _testAccounts.first;
+
+  @override
+  List<AccountProfile> get sortedAccounts => _testAccounts;
+
+  @override
+  List<AccountProfile> get proAccounts =>
+      _testAccounts.where((a) => a.isPro).toList();
+}
 
 Future<void> _open(
   WidgetTester tester,
   ValueNotifier<Alignment> alignment,
-  Widget trigger,
-) async {
-  tester.view.physicalSize = const Size(920, 620);
+  Widget trigger, {
+  Size size = const Size(920, 620),
+  double textScale = 1.5,
+}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -19,7 +47,7 @@ Future<void> _open(
     MaterialApp(
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context)
-            .copyWith(textScaler: TextScaler.linear(1.5)),
+            .copyWith(textScaler: TextScaler.linear(textScale)),
         child: child!,
       ),
       home: Scaffold(
@@ -114,4 +142,232 @@ void main() {
     expect(picks, [model]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('ProjectPickerButton near top edge stays inside the viewport', (
+    tester,
+  ) async {
+    ProjectItem? selected;
+    const projects = [
+      ProjectItem(id: 'a', name: 'Alpha'),
+      ProjectItem(id: 'b', name: 'Beta'),
+    ];
+    await _open(
+      tester,
+      ValueNotifier(Alignment.topLeft),
+      ProjectPickerButton(
+        projects: projects,
+        selected: projects.first,
+        onSelected: (p) => selected = p,
+        onCreateNewProject: () {},
+      ),
+    );
+
+    final card = find.descendant(
+      of: find.byType(PopoverFocus),
+      matching: find.byType(PopoverMotion),
+    );
+    final rect = tester.getRect(card);
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.bottom, lessThanOrEqualTo(620));
+    expect(rect.left, greaterThanOrEqualTo(0));
+    expect(rect.right, lessThanOrEqualTo(920));
+    expect(
+      find.widgetWithText(TextField, 'Search Projects').hitTestable(),
+      findsOneWidget,
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(PopoverFocus),
+        matching: find.text('Beta'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(selected?.id, 'b');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'AccountSwitcherPill handles 6 accounts, 1.5x text scale, and edge-case initials',
+    (tester) async {
+      final ctrl = _AccountsTestController(const [
+        AccountProfile(
+          id: 'default',
+          appDataDir: 'a0',
+          email: '   ',
+          planName: 'Enterprise Custom Subscription Plan',
+          isPro: false,
+        ),
+        AccountProfile(id: 'x', appDataDir: 'a1', isPro: false),
+        AccountProfile(
+          id: 'emoji',
+          appDataDir: 'a2',
+          email: '🚀pilot@example.com',
+          planName: 'Pro',
+          isPro: true,
+        ),
+        AccountProfile(id: 'empty', appDataDir: 'a3', label: '', isPro: false),
+        AccountProfile(
+          id: 'u4',
+          appDataDir: 'a4',
+          email: 'member.four@example.com',
+          planName: 'Team',
+          isPro: false,
+        ),
+        AccountProfile(
+          id: 'u5',
+          appDataDir: 'a5',
+          email: 'member.five@example.com',
+          planName: 'Ultra',
+          isPro: true,
+        ),
+      ]);
+      addTearDown(ctrl.dispose);
+
+      await _open(
+        tester,
+        ValueNotifier(Alignment.bottomLeft),
+        SizedBox(
+          width: 260,
+          child: AccountSwitcherPill(controller: ctrl, onOpenSettings: () {}),
+        ),
+        size: const Size(500, 480),
+        textScale: 1.5,
+      );
+
+      expect(find.byType(PopoverFocus), findsOneWidget);
+      final card = find.descendant(
+        of: find.byType(PopoverFocus),
+        matching: find.byType(PopoverMotion),
+      );
+      final rect = tester.getRect(card);
+      expect(rect.top, greaterThanOrEqualTo(0));
+      expect(rect.bottom, lessThanOrEqualTo(480));
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(500));
+      expect(
+        find.descendant(
+          of: find.byType(PopoverFocus),
+          matching: find.text('Add account (Pro / Google)'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find
+            .descendant(
+              of: find.byType(PopoverFocus),
+              matching: find.text('Account settings'),
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('ModelPickerButton expanded Usage fits 500px viewport without overflow', (
+    tester,
+  ) async {
+    const model = ModelOption(
+      label: 'Claude Opus 4.5 Extended Reasoning (Thinking High)',
+      id: 'opus',
+      tagTitle: 'Experimental Preview',
+      description: 'Long-context reasoning model',
+    );
+    const quota = [
+      QuotaSummaryGroup(
+        displayName: 'Gemini & Claude',
+        buckets: [
+          QuotaBucketInfo(
+            bucketId: 'b1',
+            window: '5h',
+            displayName: '5-Hour Rolling Quota',
+            remainingFraction: 0.72,
+          ),
+          QuotaBucketInfo(
+            bucketId: 'b2',
+            window: 'weekly',
+            displayName: 'Weekly Cap',
+            remainingFraction: 0.95,
+          ),
+        ],
+      ),
+    ];
+
+    await _open(
+      tester,
+      ValueNotifier(Alignment.bottomLeft),
+      ModelPickerButton(
+        models: const [model],
+        selected: model,
+        quotaGroups: quota,
+        planName: 'Antigravity Pro Plan',
+        onSelected: (_) {},
+      ),
+      size: const Size(500, 620),
+      textScale: 1.5,
+    );
+
+    final menu = find.byType(PopoverFocus);
+    expect(find.byIcon(Icons.keyboard_arrow_up_rounded), findsOneWidget);
+    final usageTrigger = find.descendant(
+      of: menu,
+      matching: find.text('View Usage'),
+    );
+    await tester.tap(usageTrigger);
+    await tester.pumpAndSettle();
+
+    final flyout = find.byKey(const ValueKey('usage_flyout'));
+    expect(flyout.hitTestable(), findsOneWidget);
+    final flyoutRect = tester.getRect(flyout);
+    expect(flyoutRect.left, greaterThanOrEqualTo(0));
+    expect(flyoutRect.right, lessThanOrEqualTo(500));
+    expect(tester.takeException(), isNull);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(PopoverFocus), findsNothing);
+    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
+  });
+
+  testWidgets(
+    'PermissionPickerButton stays inside compact height at 1.5x text scale',
+    (tester) async {
+      final picks = <String>[];
+      await _open(
+        tester,
+        ValueNotifier(Alignment.bottomRight),
+        PermissionPickerButton(
+          compact: true,
+          effectivePreset: kPresetRequestReview,
+          globalPreset: kPresetRequestReview,
+          onSelected: picks.add,
+        ),
+        size: const Size(420, 260),
+        textScale: 1.5,
+      );
+
+      final card = find.descendant(
+        of: find.byType(PopoverFocus),
+        matching: find.byType(PopoverMotion),
+      );
+      final rect = tester.getRect(card);
+      expect(rect.top, greaterThanOrEqualTo(0));
+      expect(rect.bottom, lessThanOrEqualTo(260));
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(420));
+      expect(tester.takeException(), isNull);
+
+      final turbo = find.descendant(
+        of: find.byType(PopoverFocus),
+        matching: find.text('Turbo'),
+      );
+      await tester.ensureVisible(turbo);
+      await tester.pumpAndSettle();
+      await tester.tap(turbo);
+      await tester.pumpAndSettle();
+      expect(picks, [kPresetTurbo]);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
