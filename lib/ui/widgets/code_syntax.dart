@@ -1299,6 +1299,7 @@ class HighlightedCodeViewer extends StatefulWidget {
     this.highlightStartLine,
     this.highlightEndLine,
     this.addedLineNumbers = const {},
+    this.onStartLineComment,
     this.onAddLineComment,
   });
 
@@ -1308,6 +1309,7 @@ class HighlightedCodeViewer extends StatefulWidget {
   final int? highlightStartLine;
   final int? highlightEndLine;
   final Set<int> addedLineNumbers;
+  final VoidCallback? onStartLineComment;
   final void Function(int lineNumber, String comment)? onAddLineComment;
 
   @override
@@ -1446,6 +1448,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                                         } else {
                                           _commentingLine = lineNo;
                                           _commentCtrl.clear();
+                                          widget.onStartLineComment?.call();
                                         }
                                       }),
                               child: SizedBox(
@@ -1731,6 +1734,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
     required this.onOpenFile,
     required this.onCopyPath,
     required this.onAddLineComment,
+    this.onStartLineComment,
     this.onAcceptFile,
     this.onRevertFile,
     this.onRevertHunk,
@@ -1744,6 +1748,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
   final ValueChanged<String> onToggleFileCollapse;
   final ValueChanged<String> onOpenFile;
   final ValueChanged<String> onCopyPath;
+  final VoidCallback? onStartLineComment;
   final void Function(String uri, String filePath, int lineNumber, String comment)
       onAddLineComment;
   final ValueChanged<String>? onAcceptFile;
@@ -1901,7 +1906,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 Icon(badge.icon, size: 15, color: badge.color),
                 const SizedBox(width: 7),
                 Flexible(
-                  flex: 0,
+                  flex: 2,
                   child: Text(
                     f.fileName,
                     maxLines: 1,
@@ -1924,8 +1929,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                       ),
                     ),
                   ),
-                ] else
-                  const Spacer(),
+                ],
                 const SizedBox(width: 8),
                 if (f.diff.addedCount > 0)
                   Text(
@@ -2296,7 +2300,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                             horizontal: 10,
                             vertical: 2,
                           ),
-                          child: Row(
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 4,
                             children: [
                               Text(
                                 'Hunk ${hunkIdxForRow + 1}',
@@ -2305,7 +2313,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                                       color: scheme.onSurfaceVariant,
                                     ),
                               ),
-                              const Spacer(),
                               InkWell(
                                 borderRadius: BorderRadius.circular(5),
                                 onTap: () => setState(() {
@@ -2347,7 +2354,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 6),
                               InkWell(
                                 borderRadius: BorderRadius.circular(5),
                                 onTap: () => widget.onRevertHunk!(f.uri, hunkIdxForRow),
@@ -2410,6 +2416,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                                     _commentingUri = f.uri;
                                     _commentingLine = lineNo;
                                     _commentCtrl.clear();
+                                    widget.onStartLineComment?.call();
                                   }
                                 })
                             : null,
