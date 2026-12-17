@@ -31,6 +31,7 @@ class InspectorPanel extends StatefulWidget {
     this.isExpandedWidth = false,
     this.onToggleExpandWidth,
     this.onOpenPlugins,
+    this.isTerminalVisible,
   });
 
   final AgyController controller;
@@ -41,6 +42,7 @@ class InspectorPanel extends StatefulWidget {
   final bool isExpandedWidth;
   final VoidCallback? onToggleExpandWidth;
   final VoidCallback? onOpenPlugins;
+  final bool Function()? isTerminalVisible;
 
   @override
   State<InspectorPanel> createState() => _InspectorPanelState();
@@ -67,8 +69,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final TextEditingController _findCtrl = TextEditingController();
   final TextEditingController _replaceCtrl = TextEditingController();
   final TextEditingController _commitCtrl = TextEditingController();
-  final TextEditingController _termInputCtrl = TextEditingController();
-  final ScrollController _termScrollCtrl = SmoothScrollController();
   final ScrollController _diffScrollCtrl = SmoothScrollController();
 
   String? _lastSyncedFileUri;
@@ -87,6 +87,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   String _splitFileContent = '';
   bool _splitTerminalMode = false;
   String? _secondaryTerminalId;
+  int _terminalViewRevision = 0;
   bool _showReviewSidebar = true;
   bool _expandAllDiffHunks = false;
   int? _selectedTurnStepIndex; // null = All Changes
@@ -115,6 +116,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   @override
   void initState() {
     super.initState();
+    if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     if (widget.focusDiffUri != null) {
       _selectedDiffUri = widget.focusDiffUri;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -144,8 +146,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
     _findCtrl.dispose();
     _replaceCtrl.dispose();
     _commitCtrl.dispose();
-    _termInputCtrl.dispose();
-    _termScrollCtrl.dispose();
     _diffScrollCtrl.dispose();
     super.dispose();
   }
@@ -275,17 +275,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
   }
 
-  Future<void> _sendTerminalLine() async {
-    final active = widget.controller.activeTerminal;
-    if (active == null) return;
-    final line = _termInputCtrl.text;
-    _termInputCtrl.clear();
-    await widget.controller.sendTerminalInput(active.terminalId, '$line\r\n');
+  void _refreshTerminalTab() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_termScrollCtrl.hasClients) {
-        _termScrollCtrl.jumpTo(_termScrollCtrl.position.maxScrollExtent);
+      if (mounted && widget.activeTab == InspectorTab.terminal) {
+        widget.controller.refreshTerminals();
       }
     });
+  }
+
+  void _closeInspector() {
+    _terminalViewRevision++;
+    widget.onClose();
   }
 
   @override
@@ -388,7 +388,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           const SizedBox(width: 6),
                           InkWell(
                             borderRadius: BorderRadius.circular(999),
-                            onTap: widget.onClose,
+                            onTap: _closeInspector,
                             child: Padding(
                               padding: const EdgeInsets.all(2),
                               child: Icon(
@@ -421,7 +421,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 IconButton(
                   tooltip: 'Close panel',
                   visualDensity: VisualDensity.compact,
-                  onPressed: widget.onClose,
+                  onPressed: _closeInspector,
                   icon: Icon(
                     Icons.close_rounded,
                     size: 17,
@@ -3842,13 +3842,27 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scheme = Theme.of(context).colorScheme;
     final terms = ctrl.terminals;
     final active = ctrl.activeTerminal;
+    final otherTerms = terms.where((t) => t.terminalId != active?.terminalId);
     final secondary = _splitTerminalMode
-        ? terms
-            .where((t) =>
-                t.terminalId == _secondaryTerminalId ||
-                (t.terminalId != active?.terminalId && _secondaryTerminalId == null))
-            .firstOrNull
+        ? otherTerms.where((t) => t.terminalId == _secondaryTerminalId).firstOrNull ??
+            otherTerms.firstOrNull
         : null;
+    final revision = _terminalViewRevision;
+    final generation = ctrl.terminalGeneration;
+
+    bool canSend(String id) =>
+        mounted &&
+        widget.activeTab == InspectorTab.terminal &&
+        (widget.isTerminalVisible?.call() ?? true) &&
+        identical(widget.controller, ctrl) &&
+        _terminalViewRevision == revision &&
+        ctrl.terminalGeneration == generation &&
+        ctrl.activeTerminalId == active?.terminalId &&
+        ctrl.canSendTerminalInput(id);
+
+    void send(String id, String input) {
+      if (canSend(id)) ctrl.sendTerminalInput(id, input);
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
@@ -3878,7 +3892,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         visualDensity: VisualDensity.compact,
                         selected: t.terminalId == active?.terminalId,
                         label: Text(t.title),
-                        onSelected: (_) => ctrl.selectTerminal(t.terminalId),
+                        onSelected: (_) {
+                          if (t.terminalId != active?.terminalId) {
+                            _terminalViewRevision++;
+                            _secondaryTerminalId = t.terminalId == secondary?.terminalId
+                                ? active?.terminalId
+                                : secondary?.terminalId;
+                          }
+                          ctrl.selectTerminal(t.terminalId);
+                        },
                         onDeleted: () => ctrl.closeTerminal(t.terminalId),
                       );
                     },
@@ -3890,12 +3912,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   tooltip: _splitTerminalMode ? 'Single terminal' : 'Split terminals',
                   visualDensity: VisualDensity.compact,
                   onPressed: () => setState(() {
+                    _terminalViewRevision++;
                     _splitTerminalMode = !_splitTerminalMode;
                     if (_splitTerminalMode) {
-                      _secondaryTerminalId = terms
-                          .where((t) => t.terminalId != active?.terminalId)
-                          .firstOrNull
-                          ?.terminalId;
+                      _secondaryTerminalId = otherTerms.firstOrNull?.terminalId;
                     }
                   }),
                   icon: Icon(
@@ -3908,7 +3928,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 IconButton(
                   tooltip: 'Send Ctrl+C',
                   visualDensity: VisualDensity.compact,
-                  onPressed: () => ctrl.sendTerminalInput(active.terminalId, '\x03'),
+                  onPressed: canSend(active.terminalId)
+                      ? () => send(active.terminalId, '\x03')
+                      : null,
                   icon: const Icon(Icons.stop_circle_outlined, size: 18),
                 ),
             ],
@@ -3932,21 +3954,20 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     children: [
                       Expanded(
                         child: AnsiTerminalView(
+                          key: ValueKey((ctrl, generation, active.terminalId)),
                           output: active.output,
                           fontSize: ctrl.settings.codeFontSize - 0.5,
-                          scrollController: _termScrollCtrl,
-                          onSendInput: (seq) =>
-                              ctrl.sendTerminalInput(active.terminalId, seq),
+                          onSendInput: (seq) => send(active.terminalId, seq),
                         ),
                       ),
                       if (secondary != null) ...[
                         const SizedBox(width: 8),
                         Expanded(
                           child: AnsiTerminalView(
+                            key: ValueKey((ctrl, generation, secondary.terminalId)),
                             output: secondary.output,
                             fontSize: ctrl.settings.codeFontSize - 0.5,
-                            onSendInput: (seq) =>
-                                ctrl.sendTerminalInput(secondary.terminalId, seq),
+                            onSendInput: (seq) => send(secondary.terminalId, seq),
                           ),
                         ),
                       ],
@@ -3955,48 +3976,103 @@ class _InspectorPanelState extends State<InspectorPanel> {
           ),
           if (active != null) ...[
             const SizedBox(height: 8),
-            Material(
-              color: scheme.surface,
-              borderRadius: BorderRadius.circular(999),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 2, 6, 2),
-                child: Row(
-                  children: [
-                    Text(
-                      '>',
-                      style: TextStyle(
-                        fontFamily: 'Consolas',
-                        fontWeight: FontWeight.w700,
-                        color: scheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _termInputCtrl,
-                        onSubmitted: (_) => _sendTerminalLine(),
-                        style: TextStyle(
-                          fontFamily: 'Consolas',
-                          fontSize: ctrl.settings.codeFontSize - 0.5,
-                        ),
-                        decoration: const InputDecoration(
-                          hintText: 'Run command or click terminal above for direct TTY…',
-                          border: InputBorder.none,
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: _sendTerminalLine,
-                      icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                    ),
-                  ],
-                ),
-              ),
+            _TerminalCommandField(
+              key: ValueKey((ctrl, generation, active.terminalId)),
+              controller: ctrl,
+              terminalId: active.terminalId,
+              canSend: () => canSend(active.terminalId),
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _TerminalCommandField extends StatefulWidget {
+  const _TerminalCommandField({
+    super.key,
+    required this.controller,
+    required this.terminalId,
+    required this.canSend,
+  });
+
+  final AgyController controller;
+  final String terminalId;
+  final bool Function() canSend;
+
+  @override
+  State<_TerminalCommandField> createState() => _TerminalCommandFieldState();
+}
+
+class _TerminalCommandFieldState extends State<_TerminalCommandField> {
+  late final _input = TextEditingController(
+    text: widget.controller.terminalDraft(widget.terminalId),
+  );
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  void _send() {
+    final text = _input.text;
+    if (text.isEmpty || !widget.canSend()) return;
+    widget.controller.setTerminalDraft(widget.terminalId, '');
+    _input.clear();
+    widget.controller.sendTerminalInput(widget.terminalId, '$text\r\n');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final enabled = widget.canSend();
+    return Material(
+      color: scheme.surface,
+      borderRadius: BorderRadius.circular(999),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 2, 6, 2),
+        child: Row(
+          children: [
+            Text(
+              '>',
+              style: TextStyle(
+                fontFamily: 'Consolas',
+                fontWeight: FontWeight.w700,
+                color: scheme.primary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: _input,
+                enabled: enabled,
+                onChanged: (text) {
+                  if (widget.canSend()) {
+                    widget.controller.setTerminalDraft(widget.terminalId, text);
+                  }
+                },
+                onSubmitted: (_) => _send(),
+                style: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: widget.controller.settings.codeFontSize - 0.5,
+                ),
+                decoration: const InputDecoration(
+                  hintText: 'Run command or click terminal above for direct TTY…',
+                  border: InputBorder.none,
+                  isDense: true,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Run command',
+              visualDensity: VisualDensity.compact,
+              onPressed: enabled ? _send : null,
+              icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+            ),
+          ],
+        ),
       ),
     );
   }

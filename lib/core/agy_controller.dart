@@ -177,7 +177,12 @@ class AgyController extends ChangeNotifier {
 
   // Terminals
   final Map<String, TerminalSession> _terminals = {};
+  final Map<String, String> _terminalDrafts = {};
+  final Set<String> _terminalStreams = {};
+  final Set<String> _closingTerminals = {};
   String? _activeTerminalId;
+  int _terminalGeneration = 0;
+  int _terminalListRequest = 0;
 
   // MCP, Customizations & Plugins
   List<McpServerItem> _mcpServers = const [];
@@ -635,6 +640,18 @@ class AgyController extends ChangeNotifier {
   String? get activeTerminalId => _activeTerminalId;
   TerminalSession? get activeTerminal =>
       _activeTerminalId == null ? null : _terminals[_activeTerminalId];
+  int get terminalGeneration => _terminalGeneration;
+
+  String terminalDraft(String terminalId) => _terminalDrafts[terminalId] ?? '';
+
+  void setTerminalDraft(String terminalId, String text) {
+    if (!_terminals.containsKey(terminalId)) return;
+    if (text.isEmpty) {
+      _terminalDrafts.remove(terminalId);
+    } else {
+      _terminalDrafts[terminalId] = text;
+    }
+  }
   List<McpServerItem> get mcpServers => _mcpServers;
   List<McpServerItem> get mcpServersNeedingAuth =>
       _mcpServers.where((m) => m.needsAuth).toList();
@@ -1129,6 +1146,7 @@ class AgyController extends ChangeNotifier {
         profileId: active.id,
         isolated: active.isolated,
       );
+      _resetTerminals();
       _serverStatus = _backend.getServerStatus();
     } catch (e) {
       _lastError = e.toString();
@@ -1139,6 +1157,7 @@ class AgyController extends ChangeNotifier {
   void stopServer() {
     try {
       _serverStatus = _backend.stopServer();
+      _resetTerminals();
       _clearWatches();
       _clearPendingRpcs('Server stopped');
     } catch (e) {
@@ -1312,6 +1331,7 @@ class AgyController extends ChangeNotifier {
           final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
           final prevRunning = _serverStatus.isRunning;
           _serverStatus = ServerStatus.fromJson(rawStatus);
+          if (prevRunning && !_serverStatus.isRunning) _resetTerminals();
           if (_serverStatus.lastError != null && _serverStatus.lastError!.isNotEmpty) {
             _lastError = _serverStatus.lastError;
           }
@@ -1348,7 +1368,14 @@ class AgyController extends ChangeNotifier {
         case 'streamClosed':
           final streamId = ev.raw['streamId']?.toString() ?? '';
           final err = ev.raw['error']?.toString();
-          _retryWatch(streamId);
+          if (streamId.startsWith('term_')) {
+            final terminalId = streamId.substring(5);
+            if (_terminalStreams.remove(terminalId)) {
+              unawaited(_reconcileTerminals(restartStreams: false));
+            }
+          } else {
+            _retryWatch(streamId);
+          }
           if (err != null && err.isNotEmpty) {
             _appendLog('[stream] $streamId closed: $err');
             shouldNotify = true;
@@ -3596,88 +3623,171 @@ class AgyController extends ChangeNotifier {
   // Built-in Terminal (PTY via language_server)
   // ---------------------------------------------------------------------------
 
-  Future<void> refreshTerminals() async {
+  Future<void> refreshTerminals() => _reconcileTerminals();
+
+  Future<void> _reconcileTerminals({bool restartStreams = true}) async {
     if (!_serverStatus.isRunning) return;
+    final request = ++_terminalListRequest;
     try {
       final resp = await rpc('ListTerminals');
+      if (_disposed || request != _terminalListRequest) return;
       final list = resp['terminals'] as List<dynamic>? ?? const [];
-      for (final raw in list) {
-        if (raw is Map<String, dynamic>) {
-          final t = TerminalSession.fromJson(raw);
-          if (t.terminalId.isNotEmpty) {
-            _terminals.putIfAbsent(t.terminalId, () => t);
-          }
+      final sessions = <String, TerminalSession>{};
+      for (final raw in list.whereType<Map<String, dynamic>>()) {
+        final remote = TerminalSession.fromJson(raw);
+        final id = remote.terminalId;
+        if (id.isEmpty) continue;
+        final local = _terminals[id];
+        sessions[id] = TerminalSession(
+          terminalId: id,
+          pid: remote.pid ?? local?.pid,
+          title: raw['title'] == null && local != null
+              ? local.title
+              : remote.title,
+          cwd: raw['cwd'] == null && local != null ? local.cwd : remote.cwd,
+          workspaceUri: raw['workspaceUri'] == null && local != null
+              ? local.workspaceUri
+              : remote.workspaceUri,
+          output: local?.output ?? '',
+          exitCode: (raw['exitCode'] as num?)?.toInt() ?? local?.exitCode,
+        );
+      }
+      for (final id in _terminals.keys.toList()) {
+        if (!sessions.containsKey(id)) {
+          _removeTerminal(id);
         }
       }
-      if (_activeTerminalId == null && _terminals.isNotEmpty) {
-        _activeTerminalId = _terminals.keys.first;
+      for (final session in sessions.values) {
+        final isNew = !_terminals.containsKey(session.terminalId);
+        _terminals[session.terminalId] = session;
+        if (isNew || restartStreams) _ensureTerminalStream(session);
       }
+      _activeTerminalId ??= _terminals.keys.firstOrNull;
       notifyListeners();
     } catch (_) {}
   }
 
+  void _ensureTerminalStream(TerminalSession session) {
+    final id = session.terminalId;
+    if (session.exitCode != null ||
+        _closingTerminals.contains(id) ||
+        !_terminalStreams.add(id)) {
+      return;
+    }
+    try {
+      _backend.startStream(
+        'term_$id',
+        kLanguageServerService,
+        'StreamTerminalOutput',
+        {'terminalId': id},
+      );
+    } catch (e) {
+      _terminalStreams.remove(id);
+      _lastError = e.toString();
+    }
+  }
+
+  void _removeTerminal(String terminalId) {
+    if (_terminalStreams.remove(terminalId)) {
+      _backend.stopStream('term_$terminalId');
+    }
+    _terminals.remove(terminalId);
+    _terminalDrafts.remove(terminalId);
+    if (_activeTerminalId == terminalId) _activeTerminalId = null;
+  }
+
+  void _resetTerminals() {
+    _terminalGeneration++;
+    _terminalListRequest++;
+    for (final id in _terminals.keys.toList()) {
+      _removeTerminal(id);
+    }
+    _closingTerminals.clear();
+  }
+
   Future<void> createTerminal() async {
     if (!_serverStatus.isRunning) return;
+    final generation = _terminalGeneration;
     try {
       final resp = await rpc('CreateTerminal', {
         if (_settings.activeWorkspaceUri != null)
           'workspaceUri': _settings.activeWorkspaceUri,
         if (_activeCascadeId != null) 'conversationId': _activeCascadeId,
       });
+      if (_disposed || generation != _terminalGeneration) return;
       final info = resp['terminal'] as Map<String, dynamic>?;
       if (info != null) {
         final session = TerminalSession.fromJson(info);
         if (session.terminalId.isNotEmpty) {
-          _terminals[session.terminalId] = session;
-          _activeTerminalId = session.terminalId;
-          _backend.startStream(
-            'term_${session.terminalId}',
-            kLanguageServerService,
-            'StreamTerminalOutput',
-            {'terminalId': session.terminalId},
+          _terminalListRequest++;
+          final current = _terminals.putIfAbsent(
+            session.terminalId,
+            () => session,
           );
+          _activeTerminalId = session.terminalId;
+          _ensureTerminalStream(current);
           notifyListeners();
         }
       }
     } catch (e) {
+      if (_disposed || generation != _terminalGeneration) return;
       _lastError = e.toString();
       notifyListeners();
     }
   }
 
   void selectTerminal(String terminalId) {
+    final session = _terminals[terminalId];
+    if (session == null || !_serverStatus.isRunning) return;
     _activeTerminalId = terminalId;
-    _backend.startStream(
-      'term_$terminalId',
-      kLanguageServerService,
-      'StreamTerminalOutput',
-      {'terminalId': terminalId},
-    );
+    _ensureTerminalStream(session);
     notifyListeners();
   }
 
   Future<void> sendTerminalInput(String terminalId, String input) async {
-    if (!_serverStatus.isRunning) return;
+    if (!canSendTerminalInput(terminalId)) return;
+    final generation = _terminalGeneration;
     try {
       await rpc('SendTerminalInput', {
         'terminalId': terminalId,
         'input': input,
       });
     } catch (e) {
+      if (_disposed || generation != _terminalGeneration) return;
       _lastError = e.toString();
       notifyListeners();
     }
   }
 
+  bool canSendTerminalInput(String terminalId) {
+    final session = _terminals[terminalId];
+    return !_disposed &&
+        _serverStatus.isRunning &&
+        session != null &&
+        session.exitCode == null &&
+        !_closingTerminals.contains(terminalId);
+  }
+
   Future<void> closeTerminal(String terminalId) async {
-    if (!_serverStatus.isRunning) return;
-    _backend.stopStream('term_$terminalId');
+    if (!_serverStatus.isRunning ||
+        !_terminals.containsKey(terminalId) ||
+        !_closingTerminals.add(terminalId)) {
+      return;
+    }
+    final generation = _terminalGeneration;
     try {
       await rpc('CloseTerminal', {'terminalId': terminalId, 'force': true});
-    } catch (_) {}
-    _terminals.remove(terminalId);
-    if (_activeTerminalId == terminalId) {
-      _activeTerminalId = _terminals.isEmpty ? null : _terminals.keys.first;
+      if (_disposed || generation != _terminalGeneration) return;
+      _terminalListRequest++;
+      _removeTerminal(terminalId);
+      _activeTerminalId ??= _terminals.keys.firstOrNull;
+    } catch (e) {
+      if (_disposed || generation != _terminalGeneration) return;
+      _lastError = e.toString();
+    } finally {
+      if (generation == _terminalGeneration) {
+        _closingTerminals.remove(terminalId);
+      }
     }
     notifyListeners();
   }
@@ -4158,7 +4268,7 @@ class AgyController extends ChangeNotifier {
     if (streamId.startsWith('term_')) {
       final tid = streamId.substring(5);
       final existing = _terminals[tid];
-      if (existing == null) return;
+      if (existing == null || !_terminalStreams.contains(tid)) return;
       var next = existing;
       if (payload['output'] is String) {
         final decoded = decodeBase64Utf8(payload['output'] as String);

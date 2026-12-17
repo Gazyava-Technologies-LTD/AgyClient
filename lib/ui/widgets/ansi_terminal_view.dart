@@ -31,7 +31,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
   late final ScrollController _scrollCtrl;
   bool _ownsScrollCtrl = false;
   bool _focused = false;
-  int _lastOutputLen = 0;
+  int _focusRevision = 0;
 
   @override
   void initState() {
@@ -44,22 +44,31 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     }
     _focusNode.addListener(() {
       if (mounted && _focused != _focusNode.hasFocus) {
+        _focusRevision++;
         setState(() => _focused = _focusNode.hasFocus);
       }
     });
+    if (widget.output.isNotEmpty) _scrollToEnd();
   }
 
   @override
   void didUpdateWidget(covariant AnsiTerminalView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.output.length != _lastOutputLen) {
-      _lastOutputLen = widget.output.length;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scrollCtrl.hasClients) {
-          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
-        }
-      });
-    }
+    if (widget.output != oldWidget.output) _scrollToEnd();
+  }
+
+  void _scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scrollCtrl.hasClients) {
+        _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+      }
+    });
+  }
+
+  @override
+  void deactivate() {
+    _focusRevision++;
+    super.deactivate();
   }
 
   @override
@@ -96,12 +105,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyV) {
-        Clipboard.getData(Clipboard.kTextPlain).then((data) {
-          final txt = data?.text;
-          if (txt != null && txt.isNotEmpty) {
-            widget.onSendInput(txt.replaceAll('\n', '\r'));
-          }
-        });
+        _paste();
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -158,6 +162,22 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  Future<void> _paste() async {
+    final revision = _focusRevision;
+    final sendInput = widget.onSendInput;
+    String? text;
+    try {
+      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    } on PlatformException {
+      return;
+    } on MissingPluginException {
+      return;
+    }
+    if (!mounted || !_focusNode.hasFocus || revision != _focusRevision) return;
+    if (text == null || text.isEmpty) return;
+    sendInput(text.replaceAll('\r\n', '\r').replaceAll('\n', '\r'));
   }
 
   @override
@@ -297,25 +317,6 @@ List<TextSpan> parseAnsiToTextSpans(
 }) {
   if (raw.isEmpty) return const [];
 
-  // Handle clear screen (`\x1b[2J`) by keeping output after the last clear.
-  var text = raw;
-  final lastClear = text.lastIndexOf('\x1B[2J');
-  if (lastClear >= 0) {
-    text = text.substring(lastClear + 4);
-  }
-  // Normalize CRLF -> LF, and handle lone CR (`\r`) overwriting current line.
-  text = text.replaceAll('\r\n', '\n');
-  if (text.contains('\r')) {
-    final lines = text.split('\n');
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].contains('\r')) {
-        final parts = lines[i].split('\r');
-        lines[i] = parts.last;
-      }
-    }
-    text = lines.join('\n');
-  }
-
   Color? fg;
   Color? bg;
   var bold = false;
@@ -345,18 +346,91 @@ List<TextSpan> parseAnsiToTextSpans(
   }
 
   final spans = <TextSpan>[];
-  var cursor = 0;
-  for (final m in _kAnsiSeqRe.allMatches(text)) {
-    if (m.start > cursor) {
-      spans.add(TextSpan(
-        text: text.substring(cursor, m.start),
-        style: currentStyle(),
-      ));
+  final line = <({int rune, TextStyle style})>[];
+  var column = 0;
+
+  void flushLine() {
+    TextStyle? style;
+    final chunk = StringBuffer();
+    for (final cell in line) {
+      if (cell.style != style) {
+        if (chunk.isNotEmpty) {
+          spans.add(TextSpan(text: chunk.toString(), style: style));
+          chunk.clear();
+        }
+        style = cell.style;
+      }
+      chunk.writeCharCode(cell.rune);
     }
+    if (chunk.isNotEmpty) spans.add(TextSpan(text: chunk.toString(), style: style));
+    line.clear();
+    column = 0;
+  }
+
+  void writeText(String text) {
+    final style = currentStyle();
+    for (final rune in text.runes) {
+      switch (rune) {
+        case 0x0d: // Carriage return
+          column = 0;
+        case 0x0a: // Line feed
+          line.add((rune: rune, style: style));
+          flushLine();
+        case 0x08: // Backspace
+          if (column > 0) column--;
+        default:
+          if (rune < 0x20 && rune != 0x09) continue;
+          while (line.length < column) {
+            line.add((rune: 0x20, style: style));
+          }
+          final cell = (rune: rune, style: style);
+          if (column == line.length) {
+            line.add(cell);
+          } else {
+            line[column] = cell;
+          }
+          column++;
+      }
+    }
+  }
+
+  void eraseLine(int mode) {
+    if (mode == 0 && column < line.length) {
+      line.length = column;
+    } else if (mode == 1) {
+      final style = currentStyle();
+      for (var i = 0; i <= column && i < line.length; i++) {
+        line[i] = (rune: 0x20, style: style);
+      }
+    } else if (mode == 2) {
+      line.clear();
+    }
+  }
+
+  var cursor = 0;
+  for (final m in _kAnsiSeqRe.allMatches(raw)) {
+    if (m.start > cursor) writeText(raw.substring(cursor, m.start));
     cursor = m.end;
     final cmd = m.group(2);
-    if (cmd != 'm') continue; // Skip non-SGR CSI/OSC sequences cleanly.
     final paramsRaw = m.group(1) ?? '';
+    if (cmd == 'K') {
+      eraseLine(int.tryParse(paramsRaw) ?? 0);
+    } else if (cmd == 'J') {
+      switch (int.tryParse(paramsRaw) ?? 0) {
+        case 0:
+          eraseLine(0);
+        case 1:
+          spans.clear();
+          eraseLine(1);
+        case 2:
+          spans.clear();
+          line.clear();
+          column = 0;
+        case 3:
+          spans.clear();
+      }
+    }
+    if (cmd != 'm') continue;
     final codes = paramsRaw.isEmpty
         ? const [0]
         : paramsRaw.split(';').map((s) => int.tryParse(s) ?? 0).toList();
@@ -428,8 +502,7 @@ List<TextSpan> parseAnsiToTextSpans(
       }
     }
   }
-  if (cursor < text.length) {
-    spans.add(TextSpan(text: text.substring(cursor), style: currentStyle()));
-  }
+  if (cursor < raw.length) writeText(raw.substring(cursor));
+  flushLine();
   return spans;
 }
