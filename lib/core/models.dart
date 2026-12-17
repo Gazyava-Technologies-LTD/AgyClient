@@ -2089,6 +2089,7 @@ class FileDiffItem {
     this.originalContent = '',
     this.modifiedContent = '',
     this.isArtifactFile = false,
+    this.isNewFile = false,
     this.isNoop = false,
     this.hasModelEdited = false,
   });
@@ -2097,6 +2098,8 @@ class FileDiffItem {
   final String originalContent;
   final String modifiedContent;
   final bool isArtifactFile;
+  // Empty originalContent alone cannot distinguish creation from an empty file.
+  final bool isNewFile;
   final bool isNoop;
   final bool hasModelEdited;
 
@@ -2107,6 +2110,7 @@ class FileDiffItem {
         originalContent: json['originalContent']?.toString() ?? '',
         modifiedContent: json['modifiedContent']?.toString() ?? '',
         isArtifactFile: json['isArtifactFile'] == true,
+        isNewFile: json['isNewFile'] == true,
         isNoop: json['isNoop'] == true,
         hasModelEdited: json['hasModelEdited'] == true,
       );

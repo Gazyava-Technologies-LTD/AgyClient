@@ -211,22 +211,87 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
 
 impl RunningServer {
     pub async fn terminate(&mut self) {
-        if let Some(pid) = self.pid {
-            #[cfg(target_os = "windows")]
+        terminate_child(&mut self.child).await;
+    }
+}
+
+async fn terminate_child(child: &mut Child) {
+    #[cfg(target_os = "windows")]
+    if let Some(pid) = child.id() {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
+    }
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+}
+
+pub(crate) const MAX_LOG_BYTES: usize = 16 * 1024;
+
+pub(crate) fn bounded_log_line(line: &str) -> &str {
+    let mut end = line.len().min(MAX_LOG_BYTES);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    &line[..end]
+}
+
+pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
+    if let Ok(mut buf) = logs.lock() {
+        if buf.len() >= MAX_LOG_LINES {
+            buf.pop_front();
+        }
+        buf.push_back(bounded_log_line(line).to_string());
+    }
+}
+
+async fn wait_for_port(child: &mut Child, port_rx: oneshot::Receiver<u16>) -> CoreResult<u16> {
+    let port = async {
+        match port_rx.await {
+            Ok(port) => port,
+            // The log readers can see EOF just before the child becomes waitable.
+            Err(_) => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        exit = child.wait() => {
+            Err(CoreError::ProcessExited(format!("exited before reporting port ({})", exit?)))
+        }
+        result = tokio::time::timeout(Duration::from_secs(STARTUP_TIMEOUT_SECS), port) => {
+            result.map_err(|_| CoreError::StartupTimeout(STARTUP_TIMEOUT_SECS))
+        }
+    }
+}
+
+async fn wait_for_readiness(
+    child: &mut Child,
+    client: &ConnectClient,
+    timeout: Duration,
+) -> CoreResult<()> {
+    let probe = async {
+        loop {
+            // An RPC error still confirms the HTTPS/Connect listener is responding.
+            match client
+                .call_unary(LS_SERVICE, "GetStatus", &serde_json::json!({}))
+                .await
             {
-                let mut cmd = Command::new("taskkill");
-                cmd.args(["/pid", &pid.to_string(), "/T", "/F"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-                let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = self.child.start_kill();
+                Ok(_) | Err(CoreError::Rpc { .. }) => return,
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
             }
         }
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
+    };
+    tokio::select! {
+        biased;
+        exit = child.wait() => {
+            Err(CoreError::ProcessExited(format!("language_server exited during startup ({})", exit?)))
+        }
+        result = tokio::time::timeout(timeout, probe) => {
+            result.map_err(|_| CoreError::ReadinessTimeout(timeout.as_secs()))
+        }
     }
 }
 
@@ -241,6 +306,40 @@ pub async fn spawn_language_server<F>(
     data_dir: Option<PathBuf>,
     logs: Arc<Mutex<VecDeque<String>>>,
     on_event: Arc<F>,
+) -> CoreResult<RunningServer>
+where
+    F: Fn(ServerEvent) + Send + Sync + 'static,
+{
+    spawn_language_server_cancellable(
+        binary_path,
+        app_data_dir,
+        profile_home_dir,
+        force_file_token_storage,
+        kill_on_exit_job,
+        alpha_channel_override,
+        data_dir,
+        Arc::new(move |event| {
+            if let ServerEvent::LogLine(line) = &event {
+                append_log(&logs, line);
+            }
+            on_event(event);
+        }),
+        std::future::pending(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn spawn_language_server_cancellable<F>(
+    binary_path: PathBuf,
+    app_data_dir: Option<String>,
+    profile_home_dir: Option<PathBuf>,
+    force_file_token_storage: bool,
+    kill_on_exit_job: bool,
+    alpha_channel_override: bool,
+    data_dir: Option<PathBuf>,
+    on_event: Arc<F>,
+    cancelled: impl std::future::Future<Output = ()>,
 ) -> CoreResult<RunningServer>
 where
     F: Fn(ServerEvent) + Send + Sync + 'static,
@@ -294,12 +393,6 @@ where
             Err(err) => Some(format!("[alpha-override] Skipped: {err}")),
         };
         if let Some(msg) = log_line {
-            if let Ok(mut buf) = logs.lock() {
-                if buf.len() >= MAX_LOG_LINES {
-                    buf.pop_front();
-                }
-                buf.push_back(msg.clone());
-            }
             on_event(ServerEvent::LogLine(msg));
         }
     }
@@ -365,7 +458,6 @@ where
     let port_tx = Arc::new(Mutex::new(Some(port_tx)));
 
     let spawn_reader = |reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
-                        logs: Arc<Mutex<VecDeque<String>>>,
                         port_tx: Arc<Mutex<Option<oneshot::Sender<u16>>>>,
                         on_event: Arc<F>| {
         tokio::spawn(async move {
@@ -381,14 +473,6 @@ where
                 if let Some(url) = extract_open_url(&line) {
                     on_event(ServerEvent::OpenExternalUrl(url));
                 }
-                {
-                    if let Ok(mut buf) = logs.lock() {
-                        if buf.len() >= MAX_LOG_LINES {
-                            buf.pop_front();
-                        }
-                        buf.push_back(line.clone());
-                    }
-                }
                 on_event(ServerEvent::LogLine(line));
             }
         });
@@ -396,60 +480,32 @@ where
 
     spawn_reader(
         Box::new(stdout),
-        Arc::clone(&logs),
         Arc::clone(&port_tx),
         Arc::clone(&on_event),
     );
-    spawn_reader(
-        Box::new(stderr),
-        Arc::clone(&logs),
-        Arc::clone(&port_tx),
-        Arc::clone(&on_event),
-    );
-
-    let port = match tokio::time::timeout(Duration::from_secs(STARTUP_TIMEOUT_SECS), port_rx).await
-    {
-        Ok(Ok(p)) => p,
-        Ok(Err(_)) => {
-            let status = child.try_wait().ok().flatten();
-            return Err(CoreError::ProcessExited(format!(
-                "exited before reporting port ({status:?})"
-            )));
-        }
-        Err(_) => {
-            let _ = child.start_kill();
-            return Err(CoreError::StartupTimeout(STARTUP_TIMEOUT_SECS));
-        }
-    };
-
-    let client = ConnectClient::new(port, csrf_token.clone())?;
+    spawn_reader(Box::new(stderr), port_tx, on_event);
 
     // Wait until HTTPS listener actually accepts ConnectRPC calls (bridges the gap between
     // port binding and SQLite/plugin startup migrations).
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(READY_WAIT_TIMEOUT_SECS);
-    loop {
-        match client
-            .call_unary(LS_SERVICE, "GetStatus", &serde_json::json!({}))
-            .await
-        {
-            Ok(_) => break,
-            Err(CoreError::Rpc { .. }) => {
-                // Server responded over HTTPS/Connect even if status payload returned an RPC code.
-                break;
-            }
-            Err(_) => {
-                if let Ok(Some(exit)) = child.try_wait() {
-                    return Err(CoreError::ProcessExited(format!(
-                        "language_server exited during startup ({exit})"
-                    )));
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
+    let startup = tokio::select! {
+        biased;
+        () = cancelled => Err(CoreError::StartSuperseded),
+        result = async {
+            let port = wait_for_port(&mut child, port_rx).await?;
+            let client = ConnectClient::new(port, csrf_token.clone())?;
+            wait_for_readiness(
+                &mut child,
+                &client,
+                Duration::from_secs(READY_WAIT_TIMEOUT_SECS),
+            )
+            .await?;
+            Ok((port, client))
+        } => result,
+    };
+    if startup.is_err() {
+        terminate_child(&mut child).await;
     }
+    let (port, client) = startup?;
 
     Ok(RunningServer {
         child,
@@ -466,6 +522,43 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn early_process_exit_does_not_wait_for_port() {
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 7"])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (_port_tx, port_rx) = oneshot::channel();
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), wait_for_port(&mut child, port_rx))
+                .await
+                .unwrap();
+        assert!(matches!(result, Err(CoreError::ProcessExited(message)) if message.contains('7')));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn readiness_deadline_bounds_unresponsive_https_listener() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = ConnectClient::new(port, "test".to_string()).unwrap();
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_for_readiness(&mut child, &client, Duration::from_millis(100)),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(CoreError::ReadinessTimeout(_))));
+        child.kill().await.unwrap();
+    }
 
     #[test]
     fn parses_ls_listening_port_lines() {

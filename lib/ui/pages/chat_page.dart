@@ -65,6 +65,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _mentionDismissed = false;
   bool _hasInput = false;
   String? _lastCascadeId;
+  late int _lastNewDraftRevision;
   bool _showScrollToBottom = false;
   final Set<int> _expandedTurnChangeSteps = {};
   List<ChatStep>? _cachedTimelineSteps;
@@ -175,6 +176,7 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _lastCascadeId = widget.controller.activeCascadeId;
+    _lastNewDraftRevision = widget.controller.newDraftRevision;
     final savedText = widget.controller.getDraftText(_lastCascadeId);
     if (savedText.isNotEmpty) {
       _inputCtrl.text = savedText;
@@ -799,17 +801,25 @@ class _ChatPageState extends State<ChatPage> {
     final isEmptyDraft =
         ctrl.activeCascadeId == null && steps.isEmpty && !ctrl.loadingConversation;
 
-    if (ctrl.activeCascadeId != _lastCascadeId) {
+    final draftRevision = ctrl.newDraftRevision;
+    if (ctrl.activeCascadeId != _lastCascadeId ||
+        draftRevision != _lastNewDraftRevision) {
       final prevId = _lastCascadeId;
       final nextId = ctrl.activeCascadeId;
-      ctrl.setDraftText(prevId, _inputCtrl.text);
-      ctrl.setDraftAttachments(prevId, _attachments);
+      if (prevId != null || draftRevision == _lastNewDraftRevision) {
+        ctrl.setDraftText(prevId, _inputCtrl.text);
+        ctrl.setDraftAttachments(prevId, _attachments);
+      }
       _lastCascadeId = nextId;
+      _lastNewDraftRevision = draftRevision;
       if (_showScrollToBottom) {
         _showScrollToBottom = false;
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || ctrl.activeCascadeId != nextId ||
+            ctrl.newDraftRevision != draftRevision) {
+          return;
+        }
         final restoredText = ctrl.getDraftText(nextId);
         if (_inputCtrl.text != restoredText) {
           _inputCtrl.text = restoredText;
@@ -1534,37 +1544,40 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _editQueuedMessageDialog(
     BuildContext context,
     AgyController ctrl,
-    int index,
+    QueuedChatMessage message,
   ) async {
-    final editCtrl = TextEditingController(text: ctrl.queuedMessages[index]);
-    final updated = await showDialog<String>(
-      context: context,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Edit Queued Message'),
-        content: SizedBox(
-          width: 420,
-          child: TextField(
-            controller: editCtrl,
-            autofocus: true,
-            minLines: 2,
-            maxLines: 6,
+    if (!ctrl.beginQueuedMessageEdit(message)) return;
+    String? updated;
+    var text = message.text;
+    try {
+      updated = await showDialog<String>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('Edit Queued Message'),
+          content: SizedBox(
+            width: 420,
+            child: TextFormField(
+              initialValue: message.text,
+              onChanged: (value) => text = value,
+              autofocus: true,
+              minLines: 2,
+              maxLines: 6,
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dCtx).pop(text.trim()),
+              child: const Text('Save'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dCtx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(editCtrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-    editCtrl.dispose();
-    if (updated != null && updated.isNotEmpty) {
-      ctrl.editQueuedMessage(index, updated);
+      );
+    } finally {
+      ctrl.finishQueuedMessageEdit(message, updated);
     }
   }
 
@@ -1918,6 +1931,81 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Widget _buildQueuedMessage(
+    BuildContext context,
+    AgyController ctrl,
+    QueuedChatMessage message,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final error = message.error;
+    final status = error != null
+        ? 'Send failed'
+        : message.sending
+            ? 'Sending…'
+            : 'Queued';
+    final label = [
+      if (message.text.isNotEmpty) message.text,
+      if (message.attachments.isNotEmpty)
+        '${message.attachments.length} attachment(s)',
+    ].join(' · ');
+    return Padding(
+      key: ObjectKey(message),
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Material(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        child: Padding(
+          padding: const EdgeInsets.only(left: 12, right: 4),
+          child: Row(
+            children: [
+              Icon(
+                error != null ? Icons.error_outline : Icons.schedule_send_rounded,
+                size: 14,
+                color: error != null ? scheme.error : scheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: error ?? status,
+                child: Text(status, style: theme.textTheme.labelSmall),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+              if (error != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Retry sending',
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  onPressed: () => ctrl.retryQueuedMessage(message),
+                ),
+              if (!message.sending) ...[
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Edit queued message',
+                  icon: const Icon(Icons.edit_outlined, size: 16),
+                  onPressed: () => _editQueuedMessageDialog(context, ctrl, message),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Cancel queued message',
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  onPressed: () => ctrl.dismissQueuedMessage(message),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildComposerArea(
     BuildContext context,
     AgyController ctrl, {
@@ -2058,82 +2146,8 @@ class _ChatPageState extends State<ChatPage> {
               ],
             ),
           ),
-        if (ctrl.queuedMessages.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (var i = 0; i < ctrl.queuedMessages.length; i++)
-                  Padding(
-                    padding: EdgeInsets.only(top: i == 0 ? 0 : 4),
-                    child: Material(
-                      color: scheme.surfaceContainerHigh,
-                      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.schedule_send_rounded,
-                              size: 14,
-                              color: scheme.primary,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Queued',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.primary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                ctrl.queuedMessages[i],
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: scheme.onSurface,
-                                    ),
-                              ),
-                            ),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: () => _editQueuedMessageDialog(context, ctrl, i),
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.edit_outlined,
-                                  size: 14,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: () => ctrl.dismissQueuedMessage(i),
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 14,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+        for (final message in ctrl.queuedMessages)
+          _buildQueuedMessage(context, ctrl, message),
         if (ctrl.activeIsRunning)
           Padding(
             padding: const EdgeInsets.only(left: 14, bottom: 8),
