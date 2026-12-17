@@ -64,6 +64,30 @@ class _ReviewDiffCacheEntry {
   ComputedDiff? diff;
 }
 
+/// Computes the replacement content for reverting [hunkIdx] in [target],
+/// returning `null` when reverting the sole hunk of a newly created file so
+/// [AgyController.revertFileDiff] deletes the file rather than leaving a stub.
+String? revertReviewHunkContent(FileDiffItem target, int hunkIdx) {
+  final diff = computeUnifiedDiff(
+    target.originalContent,
+    target.modifiedContent,
+  );
+  final hunks = extractDiffHunks(diff);
+  if (hunkIdx < 0 || hunkIdx >= hunks.length) {
+    return target.modifiedContent;
+  }
+  if (target.isNewFile &&
+      target.originalContent.isEmpty &&
+      hunks.length == 1) {
+    return null;
+  }
+  return revertSingleHunk(
+    target.originalContent,
+    target.modifiedContent,
+    hunkIdx,
+  );
+}
+
 class _InspectorPanelState extends State<InspectorPanel> {
   final CodeEditingController _editorCtrl = CodeEditingController();
   final FocusNode _editorFocusNode = FocusNode();
@@ -3095,11 +3119,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         onRevertHunk: (uri, hunkIdx) async {
                           final target = diffs.where((d) => d.uri == uri).firstOrNull;
                           if (target == null) return;
-                          final patched = revertSingleHunk(
-                            target.originalContent,
-                            target.modifiedContent,
-                            hunkIdx,
-                          );
+                          final patched = revertReviewHunkContent(target, hunkIdx);
                           final ok = await ctrl.revertFileDiff(target, patched: patched);
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(

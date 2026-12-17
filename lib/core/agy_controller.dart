@@ -3964,6 +3964,8 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  bool get gitWorkingTreeBusy => _gitWorkingTreeBusy;
+
   Future<bool> revertFileDiff(FileDiffItem diff, {String? patched}) {
     final content = patched ?? diff.originalContent;
     return _applyReviewChange(
@@ -3976,21 +3978,113 @@ class AgyController extends ChangeNotifier {
     );
   }
 
+  List<String> _reviewWorkspaceRoots() {
+    final roots = <String>[];
+    final activeWs = _activeRepoFsPath;
+    if (activeWs != null && activeWs.isNotEmpty) {
+      roots.add(activeWs);
+    } else {
+      final conv = activeConversationSummary;
+      if (conv != null) {
+        for (final uri in conv.workspaceUris) {
+          final fs = fileUriToPath(uri);
+          if (fs.isNotEmpty) roots.add(fs);
+        }
+      }
+    }
+    return roots;
+  }
+
+  File _validateReviewTargetFile(String uri) {
+    final rawPath = fileUriToPath(uri);
+    if (rawPath.isEmpty) {
+      throw StateError('Invalid file path');
+    }
+    final filePath = p.normalize(p.absolute(rawPath));
+    final roots = _reviewWorkspaceRoots();
+    if (roots.isEmpty) {
+      throw StateError('No active workspace for review revert');
+    }
+
+    String? matchedRoot;
+    for (final rawRoot in roots) {
+      final normRoot = p.normalize(p.absolute(rawRoot));
+      final rootType = FileSystemEntity.typeSync(normRoot, followLinks: false);
+      if (rootType == FileSystemEntityType.link || FileSystemEntity.isLinkSync(normRoot)) {
+        continue;
+      }
+      if (p.isWithin(normRoot, filePath)) {
+        matchedRoot = normRoot;
+        break;
+      }
+      try {
+        final resolvedRoot = p.normalize(Directory(normRoot).resolveSymbolicLinksSync());
+        if (p.isWithin(resolvedRoot, filePath)) {
+          matchedRoot = resolvedRoot;
+          break;
+        }
+      } on FileSystemException {
+        // Ignore unresolvable workspace roots while checking candidates.
+      }
+    }
+    if (matchedRoot == null) {
+      throw StateError('Refusing to revert outside the active workspace');
+    }
+
+    var dir = p.dirname(filePath);
+    while (!p.equals(dir, matchedRoot)) {
+      if (!p.isWithin(matchedRoot, dir)) {
+        throw StateError('Refusing to revert outside the active workspace');
+      }
+      final dirType = FileSystemEntity.typeSync(dir, followLinks: false);
+      if (dirType == FileSystemEntityType.link || FileSystemEntity.isLinkSync(dir)) {
+        throw StateError('Refusing to traverse symlinked directory: $dir');
+      }
+      if (dirType != FileSystemEntityType.directory &&
+          dirType != FileSystemEntityType.notFound) {
+        throw StateError('Expected directory inside workspace: $dir');
+      }
+      dir = p.dirname(dir);
+    }
+
+    final targetType = FileSystemEntity.typeSync(filePath, followLinks: false);
+    if (targetType == FileSystemEntityType.link ||
+        FileSystemEntity.isLinkSync(filePath)) {
+      throw StateError('Refusing to follow symlink target: $filePath');
+    }
+    if (targetType != FileSystemEntityType.file &&
+        targetType != FileSystemEntityType.notFound) {
+      throw StateError('Only regular files can be reverted');
+    }
+    return File(filePath);
+  }
+
   Future<bool> _applyReviewChange(
     FileDiffItem diff, {
     required List<int>? expected,
     required List<int>? replacement,
     String? text,
   }) async {
-    final file = File(fileUriToPath(diff.uri));
     try {
-      final current = await file.exists() ? await file.readAsBytes() : null;
+      if (_disposed || _gitWorkingTreeBusy) {
+        throw StateError(
+          _gitWorkingTreeBusy
+              ? 'Wait for the current Git operation to finish before reverting.'
+              : 'Controller is disposed.',
+        );
+      }
+      final file = _validateReviewTargetFile(diff.uri);
+      final currentType = FileSystemEntity.typeSync(file.path, followLinks: false);
+      final current = currentType == FileSystemEntityType.file
+          ? file.readAsBytesSync()
+          : null;
       final target = _fileTargetKey(file.path);
       // Keep the final checks and mutation together. A dialog, stream event,
       // editor change or conversation switch can invalidate the displayed diff.
       final restoringMissingFile =
           current == null && text != null && expected?.isEmpty == true;
       if (_disposed ||
+          _gitWorkingTreeBusy ||
           !_activeDiffs.contains(diff) ||
           classifyFilePreviewKind(file.path) == FilePreviewKind.image ||
           isFileDirty(diff.uri) ||
@@ -4003,16 +4097,28 @@ class AgyController extends ChangeNotifier {
       if (replacement == null) {
         if (current != null) file.deleteSync();
       } else {
+        if (current == null && !file.parent.existsSync()) {
+          file.parent.createSync(recursive: true);
+        }
         file.writeAsBytesSync(replacement);
       }
       if (_lastOpenKey == _fileKey(diff.uri)) _workingTreeRevision++;
-      if (text != null && _openedFileUri != null &&
+      if (_openedFileUri != null &&
           _fileKey(_openedFileUri!) == _fileKey(diff.uri)) {
-        _openedFileContent = text;
-        _openedFileBase = replacement;
-        _openedFileTarget = target;
-        _openedFileRemote = false;
-        _openedFileSizeBytes = replacement?.length;
+        if (replacement == null) {
+          _openedFileUri = null;
+          _openedFileContent = '';
+          _openedFileBase = null;
+          _openedFileTarget = null;
+          _openedFileRemote = false;
+          _openedFileSizeBytes = null;
+        } else if (text != null) {
+          _openedFileContent = text;
+          _openedFileBase = replacement;
+          _openedFileTarget = target;
+          _openedFileRemote = false;
+          _openedFileSizeBytes = replacement.length;
+        }
       }
       notifyListeners();
       await refreshActiveDiffs();
