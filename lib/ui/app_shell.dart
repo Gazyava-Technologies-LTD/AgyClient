@@ -14,6 +14,8 @@ import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
 import 'widgets/account_switcher_popover.dart';
 import 'widgets/command_palette_dialog.dart';
+import 'widgets/conversation_delete_dialog.dart';
+import 'widgets/dialog_lifecycle.dart';
 import 'widgets/split_chat_pane.dart';
 
 enum _ShellSection { chat, tools }
@@ -1069,7 +1071,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
                       ctrl.forkConversation(c.cascadeId);
                     },
                     onCopyMarkdown: () => _copyConversationMarkdown(context, ctrl, c.cascadeId),
-                    onDelete: () => ctrl.deleteConversation(c.cascadeId),
+                    onDelete: () => confirmConversationDeletion(
+                      context, ctrl, c.cascadeId, c.title,
+                    ),
                   ),
                 const SizedBox(height: 6),
               ],
@@ -1225,7 +1229,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
                               },
                               onCopyMarkdown: () =>
                                   _copyConversationMarkdown(context, ctrl, c.cascadeId),
-                              onDelete: () => ctrl.deleteConversation(c.cascadeId),
+                              onDelete: () => confirmConversationDeletion(
+                                context, ctrl, c.cascadeId, c.title,
+                              ),
                             ),
                         ],
                       )
@@ -1475,7 +1481,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
                           },
                           onCopyMarkdown: () =>
                               _copyConversationMarkdown(context, ctrl, c.cascadeId),
-                          onDelete: () => ctrl.deleteConversation(c.cascadeId),
+                          onDelete: () => confirmConversationDeletion(
+                            context, ctrl, c.cascadeId, c.title,
+                          ),
                         ),
                       ),
                 ],
@@ -1542,7 +1550,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
     ConversationSummary item,
   ) async {
     final textCtrl = TextEditingController(text: item.title);
-    final result = await showDialog<String>(
+    final result = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Rename conversation'),
@@ -1554,7 +1562,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
             autofocus: true,
             decoration: const InputDecoration(
               hintText: 'Title',
-              contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 12,
+              ),
             ),
             onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
           ),
@@ -1847,14 +1858,16 @@ class _SidebarConversationTile extends StatefulWidget {
   final VoidCallback onDelete;
 
   @override
-  State<_SidebarConversationTile> createState() => _SidebarConversationTileState();
+  State<_SidebarConversationTile> createState() =>
+      _SidebarConversationTileState();
 }
 
 class _SidebarConversationTileState extends State<_SidebarConversationTile> {
   bool _hovered = false;
 
   Future<void> _openContextMenu(Offset globalPos) async {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
       Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
@@ -1870,7 +1883,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
             children: [
               Icon(Icons.chat_bubble_outline_rounded, size: 15),
               SizedBox(width: 8),
-              Text('Open'),
+              Flexible(child: Text('Open')),
             ],
           ),
         ),
@@ -1881,7 +1894,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
               children: [
                 Icon(Icons.vertical_split_rounded, size: 15),
                 SizedBox(width: 8),
-                Text('Open in Split View'),
+                Flexible(child: Text('Open in Split View')),
               ],
             ),
           ),
@@ -1890,11 +1903,13 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
           child: Row(
             children: [
               Icon(
-                widget.item.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+                widget.item.pinned
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
                 size: 15,
               ),
               const SizedBox(width: 8),
-              Text(widget.item.pinned ? 'Unpin' : 'Pin'),
+              Flexible(child: Text(widget.item.pinned ? 'Unpin' : 'Pin')),
             ],
           ),
         ),
@@ -1904,7 +1919,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
             children: [
               Icon(Icons.edit_outlined, size: 15),
               SizedBox(width: 8),
-              Text('Rename'),
+              Flexible(child: Text('Rename')),
             ],
           ),
         ),
@@ -1914,7 +1929,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
             children: [
               Icon(Icons.fork_right_rounded, size: 15),
               SizedBox(width: 8),
-              Text('Fork'),
+              Flexible(child: Text('Fork')),
             ],
           ),
         ),
@@ -1924,7 +1939,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
             children: [
               Icon(Icons.copy_rounded, size: 15),
               SizedBox(width: 8),
-              Text('Copy as Markdown'),
+              Flexible(child: Text('Copy as Markdown')),
             ],
           ),
         ),
@@ -1934,7 +1949,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
             children: [
               Icon(Icons.delete_outline_rounded, size: 15),
               SizedBox(width: 8),
-              Text('Delete'),
+              Flexible(child: Text('Delete')),
             ],
           ),
         ),

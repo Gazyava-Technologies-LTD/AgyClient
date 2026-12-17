@@ -14,6 +14,7 @@ import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
+import '../widgets/conversation_delete_dialog.dart';
 import '../widgets/model_picker_popover.dart';
 import '../widgets/permission_picker_popover.dart';
 import '../widgets/work_steps_group.dart';
@@ -1189,7 +1190,7 @@ class _ChatPageState extends State<ChatPage> {
                     }
                   }
                 } else if (action == 'delete') {
-                  await ctrl.deleteConversation(ctrl.activeCascadeId!);
+                  await confirmConversationDeletion(context, ctrl, ctrl.activeCascadeId!, active?.title ?? 'Delete this conversation?');
                 }
               },
               itemBuilder: (_) => const [
