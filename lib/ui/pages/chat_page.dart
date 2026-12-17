@@ -875,15 +875,14 @@ class _ChatPageState extends State<ChatPage> {
             });
           }
         },
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (_chatSearchOpen) {
+        if (_chatSearchOpen)
+          const SingleActivator(LogicalKeyboardKey.escape): () {
             setState(() {
               _chatSearchOpen = false;
               _chatSearchQuery = '';
               _chatSearchCtrl.clear();
             });
-          }
-        },
+          },
       },
       child: Column(
         children: [
@@ -1000,207 +999,248 @@ class _ChatPageState extends State<ChatPage> {
       );
     }
 
+    final cascadeId = ctrl.activeCascadeId;
     final active = ctrl.conversations
-        .where((c) => c.cascadeId == ctrl.activeCascadeId)
+        .where((c) => c.cascadeId == cascadeId)
         .firstOrNull;
     final projectName = active?.workspaceName.isNotEmpty == true
         ? active!.workspaceName
         : (ctrl.draftProject?.name ?? '');
-    final ctxUsage = ctrl.activeContextUsage;
+    final contextUsage = ctrl.activeContextUsage;
+    final textTheme = Theme.of(context).textTheme;
+    const tools = {
+      InspectorTab.overview: (Icons.dashboard_outlined, 'Overview'),
+      InspectorTab.swarm: (Icons.hub_outlined, 'Swarm'),
+      InspectorTab.files: (Icons.folder_copy_outlined, 'Files & Editor'),
+      InspectorTab.diffs: (Icons.difference_outlined, 'Changes & Diffs'),
+      InspectorTab.terminal: (Icons.terminal_rounded, 'Terminal'),
+      InspectorTab.sidecars: (
+        Icons.devices_other_rounded,
+        'Device Hub & Compose Preview',
+      ),
+    };
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-      child: Row(
-        children: [
-          if (widget.sidebarCollapsed) ...[
-            IconButton(
-              tooltip: 'Expand sidebar (Ctrl+B)',
-              visualDensity: VisualDensity.compact,
-              onPressed: widget.onToggleSidebar,
-              icon: const Icon(Icons.view_sidebar_outlined, size: 19),
-            ),
-            const SizedBox(width: 4),
-          ],
-          Expanded(
-            child: Row(
-              children: [
-                if (projectName.isNotEmpty) ...[
-                  Text(
-                    projectName,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w500,
-                        ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 7),
-                    child: Text(
-                      '/',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
-                          ),
-                    ),
-                  ),
-                ],
-                if (active != null)
-                  Flexible(
-                    child: Text(
-                      active.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ),
-                if (active?.isCloud == true) ...[
-                  const SizedBox(width: 6),
-                  Tooltip(
-                    message: 'Cloud conversation',
-                    child: Icon(
-                      Icons.cloud_outlined,
-                      size: 15,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-                if (ctrl.settings.showContextWindow &&
-                    ctxUsage != null &&
-                    ctxUsage.maxContextTokens > 0) ...[
-                  const SizedBox(width: 10),
-                  Tooltip(
-                    message:
-                        'Context window: ${formatTokenCount(ctxUsage.estimatedTokensUsed)} used / '
-                        '${formatTokenCount(ctxUsage.maxContextTokens)} max '
-                        '(${formatTokenCount(ctxUsage.remainingTokens)} left)',
-                    child: Material(
-                      color: scheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(999),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                value: ctxUsage.fraction,
-                                strokeWidth: 2.0,
-                                backgroundColor: scheme.surfaceContainerHighest,
-                                color: ctxUsage.fraction > 0.85
-                                    ? scheme.error
-                                    : scheme.primary,
-                              ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final showTools = !ctrl.isKnowledgeLayout;
+          final compact = constraints.maxWidth < 560;
+          final showFullContext = constraints.maxWidth >= 820;
+          return Row(
+            children: [
+              if (widget.sidebarCollapsed)
+                IconButton(
+                  tooltip: 'Expand sidebar (Ctrl+B)',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onToggleSidebar,
+                  icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+                ),
+              Expanded(
+                child: Row(
+                  children: [
+                    if (projectName.isNotEmpty)
+                      Flexible(
+                        child: Tooltip(
+                          message: projectName,
+                          child: Text(
+                            projectName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '${(ctxUsage.fraction * 100).round()}% · '
-                              '${formatTokenCount(ctxUsage.estimatedTokensUsed)} / '
-                              '${formatTokenCount(ctxUsage.maxContextTokens)} · '
-                              '${formatTokenCount(ctxUsage.remainingTokens)} left',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                    fontFeatures: const [FontFeature.tabularFigures()],
-                                  ),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
+                    if (projectName.isNotEmpty && active != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '/',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (active != null)
+                      Flexible(
+                        flex: 2,
+                        child: Tooltip(
+                          message: active.title,
+                          child: Text(
+                            active.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (active?.isCloud == true) ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: 'Cloud conversation',
+                        child: Icon(
+                          Icons.cloud_outlined,
+                          size: 15,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    if (ctrl.settings.showContextWindow &&
+                        contextUsage != null &&
+                        contextUsage.maxContextTokens > 0) ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message:
+                            'Context window: ${formatTokenCount(contextUsage.estimatedTokensUsed)} used / '
+                            '${formatTokenCount(contextUsage.maxContextTokens)} max '
+                            '(${formatTokenCount(contextUsage.remainingTokens)} left)',
+                        child: Material(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(999),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox.square(
+                                  dimension: 12,
+                                  child: CircularProgressIndicator(
+                                    value: contextUsage.fraction,
+                                    strokeWidth: 2,
+                                    backgroundColor:
+                                        scheme.surfaceContainerHighest,
+                                    color: contextUsage.fraction > 0.85
+                                        ? scheme.error
+                                        : scheme.primary,
+                                  ),
+                                ),
+                                if (showFullContext) ...[
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '${(contextUsage.fraction * 100).round()}% · '
+                                    '${formatTokenCount(contextUsage.estimatedTokensUsed)} / '
+                                    '${formatTokenCount(contextUsage.maxContextTokens)} · '
+                                    '${formatTokenCount(contextUsage.remainingTokens)} left',
+                                    style: textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (showTools && !compact)
+                for (final MapEntry(key: tab, value: (icon, label))
+                    in tools.entries) ...[
+                  const SizedBox(width: 6),
+                  Badge(
+                    isLabelVisible:
+                        tab == InspectorTab.diffs &&
+                        ctrl.activeDiffs.isNotEmpty,
+                    label: Text('${ctrl.activeDiffs.length}'),
+                    child: _topActionPill(
+                      context,
+                      icon: icon,
+                      tooltip: label,
+                      active:
+                          widget.inspectorOpen && widget.inspectorTab == tab,
+                      onTap: () => widget.onOpenInspectorTab(tab),
                     ),
                   ),
                 ],
-              ],
-            ),
-          ),
-          if (!ctrl.isKnowledgeLayout) ...[
-            _topActionPill(
-              context,
-              icon: Icons.dashboard_outlined,
-              tooltip: 'Overview',
-              active: widget.inspectorOpen &&
-                  widget.inspectorTab == InspectorTab.overview,
-              onTap: () => widget.onOpenInspectorTab(InspectorTab.overview),
-            ),
-            const SizedBox(width: 6),
-            _topActionPill(
-              context,
-              icon: Icons.hub_outlined,
-              tooltip: 'Swarm',
-              active: widget.inspectorOpen &&
-                  widget.inspectorTab == InspectorTab.swarm,
-              onTap: () => widget.onOpenInspectorTab(InspectorTab.swarm),
-            ),
-            const SizedBox(width: 6),
-            _topActionPill(
-              context,
-              icon: Icons.folder_copy_outlined,
-              tooltip: 'Files & Editor',
-              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.files,
-              onTap: () => widget.onOpenInspectorTab(InspectorTab.files),
-            ),
-            const SizedBox(width: 6),
-            Badge(
-              isLabelVisible: ctrl.activeDiffs.isNotEmpty,
-              label: Text('${ctrl.activeDiffs.length}'),
-              child: _topActionPill(
-                context,
-                icon: Icons.difference_outlined,
-                tooltip: 'Changes & Diffs',
-                active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.diffs,
-                onTap: () => widget.onOpenInspectorTab(InspectorTab.diffs),
-              ),
-            ),
-            const SizedBox(width: 6),
-            _topActionPill(
-              context,
-              icon: Icons.terminal_rounded,
-              tooltip: 'Terminal',
-              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.terminal,
-              onTap: () => widget.onOpenInspectorTab(InspectorTab.terminal),
-            ),
-            const SizedBox(width: 6),
-            _topActionPill(
-              context,
-              icon: Icons.devices_other_rounded,
-              tooltip: 'Device Hub & Compose Preview',
-              active: widget.inspectorOpen && widget.inspectorTab == InspectorTab.sidecars,
-              onTap: () => widget.onOpenInspectorTab(InspectorTab.sidecars),
-            ),
-          ],
-          if (ctrl.activeCascadeId != null) ...[
-            const SizedBox(width: 4),
-            PopupMenuButton<String>(
-              tooltip: 'Conversation actions',
-              icon: const Icon(Icons.more_horiz_rounded, size: 19),
-              onSelected: (action) async {
-                if (action == 'fork') {
-                  await ctrl.forkActiveConversation();
-                } else if (action == 'export') {
-                  final md = await ctrl.exportActiveMarkdown();
-                  if (md != null && md.isNotEmpty) {
-                    await Clipboard.setData(ClipboardData(text: md));
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Conversation copied as Markdown'),
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
+              if (cascadeId != null || (showTools && compact))
+                PopupMenuButton<Object>(
+                  tooltip: 'Conversation actions',
+                  icon: const Icon(Icons.more_horiz_rounded, size: 19),
+                  onSelected: (action) async {
+                    if (action is InspectorTab) {
+                      widget.onOpenInspectorTab(action);
+                    } else if (cascadeId != null) {
+                      if (action == 'fork') {
+                        await ctrl.forkConversation(cascadeId);
+                      } else if (action == 'export') {
+                        final md = await ctrl.exportConversationMarkdown(
+                          cascadeId,
+                        );
+                        if (md != null && md.isNotEmpty) {
+                          await Clipboard.setData(ClipboardData(text: md));
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Conversation copied as Markdown',
+                                ),
+                                duration: Duration(seconds: 2),
+                              ),
+                            );
+                          }
+                        }
+                      } else if (action == 'delete') {
+                        await confirmConversationDeletion(
+                          context,
+                          ctrl,
+                          cascadeId,
+                          active?.title ??
+                              'This conversation will be permanently deleted.',
+                        );
+                      }
                     }
-                  }
-                } else if (action == 'delete') {
-                  await confirmConversationDeletion(context, ctrl, ctrl.activeCascadeId!, active?.title ?? 'Delete this conversation?');
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'fork', child: Text('Fork conversation')),
-                PopupMenuItem(value: 'export', child: Text('Copy as Markdown')),
-                PopupMenuItem(value: 'delete', child: Text('Delete conversation')),
-              ],
-            ),
-          ],
-        ],
+                  },
+                  itemBuilder: (_) => [
+                    if (showTools && compact)
+                      for (final MapEntry(key: tab, value: (icon, label))
+                          in tools.entries)
+                        PopupMenuItem(
+                          value: tab,
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              widget.inspectorOpen && widget.inspectorTab == tab
+                                  ? Icons.check_rounded
+                                  : icon,
+                            ),
+                            title: Text(label),
+                          ),
+                        ),
+                    if (cascadeId != null) ...[
+                      if (showTools && compact) const PopupMenuDivider(),
+                      const PopupMenuItem(
+                        value: 'fork',
+                        child: Text('Fork conversation'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'export',
+                        child: Text('Copy as Markdown'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Delete conversation'),
+                      ),
+                    ],
+                  ],
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2449,136 +2489,165 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
             const SizedBox(height: 10),
-            Row(
-              children: [
-                // Antigravity 2.0 `+` Add Context popover
-                AddContextButton(
-                  enabled: ctrl.serverStatus.isRunning,
-                  onPickFiles: _pickAttachment,
-                  onPickFolder: _pickFolderContext,
-                  onInsertMention: () => _insertInputPrefix('@'),
-                  onInsertAction: () => _insertInputPrefix('/'),
-                  onInsertBrowser: () => _insertInputPrefix('/browser '),
-                  onSetupDrive: () {
-                    if (widget.onOpenPlugins != null) {
-                      widget.onOpenPlugins!();
-                    }
-                  },
-                ),
-                const SizedBox(width: 4),
-                ModelPickerButton(
-                  models: ctrl.models,
-                  selected: selectedModel,
-                  quotaGroups: ctrl.quotaGroups,
-                  planName: ctrl.authStatus.planName,
-                  refreshingQuota: ctrl.refreshingQuota,
-                  onSelected: ctrl.selectModel,
-                  onRefreshQuota: () {
-                    ctrl.refreshQuota(forceRefresh: true);
-                    ctrl.refreshModels();
-                  },
-                ),
-                const SizedBox(width: 4),
-                Tooltip(
-                  message: ctrl.plannerMode == 'fast'
-                      ? 'Fast mode (click to switch to Planning)'
-                      : 'Planning mode (click to switch to Fast)',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => ctrl.setPlannerMode(
-                      ctrl.plannerMode == 'fast' ? 'planning' : 'fast',
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final labelWidth =
+                    MediaQuery.textScalerOf(context).scale(12) / 12;
+                final compact = constraints.maxWidth < 460 + 90 * labelWidth;
+                final isFast = ctrl.plannerMode == 'fast';
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Icon(
-                            ctrl.plannerMode == 'fast'
-                                ? Icons.bolt_rounded
-                                : Icons.architecture_rounded,
-                            size: 14,
-                            color: ctrl.plannerMode == 'fast'
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
+                          AddContextButton(
+                            enabled: ctrl.serverStatus.isRunning,
+                            onPickFiles: _pickAttachment,
+                            onPickFolder: _pickFolderContext,
+                            onInsertMention: () => _insertInputPrefix('@'),
+                            onInsertAction: () => _insertInputPrefix('/'),
+                            onInsertBrowser: () =>
+                                _insertInputPrefix('/browser '),
+                            onSetupDrive: () => widget.onOpenPlugins?.call(),
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            ctrl.plannerMode == 'fast' ? 'Fast' : 'Planning',
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontWeight: FontWeight.w500,
+                          ModelPickerButton(
+                            compact: compact,
+                            models: ctrl.models,
+                            selected: selectedModel,
+                            quotaGroups: ctrl.quotaGroups,
+                            planName: ctrl.authStatus.planName,
+                            refreshingQuota: ctrl.refreshingQuota,
+                            onSelected: ctrl.selectModel,
+                            onRefreshQuota: () {
+                              ctrl.refreshQuota(forceRefresh: true);
+                              ctrl.refreshModels();
+                            },
+                          ),
+                          Tooltip(
+                            message: isFast
+                                ? 'Fast mode (click to switch to Planning)'
+                                : 'Planning mode (click to switch to Fast)',
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () => ctrl.setPlannerMode(
+                                isFast ? 'planning' : 'fast',
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 5,
                                 ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isFast
+                                          ? Icons.bolt_rounded
+                                          : Icons.architecture_rounded,
+                                      size: 16,
+                                      color: isFast
+                                          ? scheme.primary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                    if (!compact) ...[
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        isFast ? 'Fast' : 'Planning',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelMedium
+                                            ?.copyWith(
+                                              color: scheme.onSurfaceVariant,
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          PermissionPickerButton(
+                            compact: compact,
+                            effectivePreset: ctrl.effectivePermissionPreset,
+                            globalPreset: ctrl.globalPermissionPreset,
+                            onSelected: ctrl.setPermissionPreset,
                           ),
                         ],
                       ),
                     ),
-                  ),
-                ),
-                const Spacer(),
-                PermissionPickerButton(
-                  effectivePreset: ctrl.effectivePermissionPreset,
-                  globalPreset: ctrl.globalPermissionPreset,
-                  onSelected: (preset) => ctrl.setPermissionPreset(preset),
-                ),
-                const SizedBox(width: 8),
-                AnimatedSwitcher(
-                  duration: ExpressiveMotion.durationFast,
-                  switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                  switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-                  transitionBuilder: (child, anim) => ScaleTransition(
-                    scale: Tween<double>(begin: 0.82, end: 1.0).animate(anim),
-                    child: FadeTransition(opacity: anim, child: child),
-                  ),
-                  child: (ctrl.activeGenerating &&
-                          !(_hasInput || _attachments.isNotEmpty))
-                      ? Tooltip(
-                          key: const ValueKey('btn_stop'),
-                          message: 'Stop generation',
-                          child: FilledButton(
-                            onPressed: ctrl.cancelActiveCascade,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: scheme.error,
-                              foregroundColor: scheme.onError,
-                              shape: const CircleBorder(),
-                              padding: EdgeInsets.zero,
-                              minimumSize: const Size(36, 36),
-                              maximumSize: const Size(36, 36),
+                    const SizedBox(width: 8),
+                    AnimatedSwitcher(
+                      duration: ExpressiveMotion.durationFast,
+                      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                      transitionBuilder: (child, anim) => ScaleTransition(
+                        scale: Tween<double>(
+                          begin: 0.82,
+                          end: 1.0,
+                        ).animate(anim),
+                        child: FadeTransition(opacity: anim, child: child),
+                      ),
+                      child:
+                          (ctrl.activeGenerating &&
+                              !(_hasInput || _attachments.isNotEmpty))
+                          ? Tooltip(
+                              key: const ValueKey('btn_stop'),
+                              message: 'Stop generation',
+                              child: FilledButton(
+                                onPressed: ctrl.cancelActiveCascade,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: scheme.error,
+                                  foregroundColor: scheme.onError,
+                                  shape: const CircleBorder(),
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(36, 36),
+                                  maximumSize: const Size(36, 36),
+                                ),
+                                child: const Icon(Icons.stop_rounded, size: 18),
+                              ),
+                            )
+                          : Tooltip(
+                              key: ValueKey(
+                                ctrl.activeGenerating
+                                    ? 'btn_queue'
+                                    : 'btn_send',
+                              ),
+                              message: ctrl.activeGenerating
+                                  ? (ctrl.settings.queuedMessageDelivery ==
+                                            'immediate'
+                                        ? 'Send immediately (Enter)'
+                                        : 'Queue message (Enter)')
+                                  : (ctrl.settings.sendKeyMode == 'ctrl_enter'
+                                        ? 'Send (Ctrl+Enter)'
+                                        : 'Send (Enter)'),
+                              child: FilledButton(
+                                onPressed:
+                                    ctrl.serverStatus.isRunning &&
+                                        !ctrl.creatingConversation
+                                    ? () => _submit()
+                                    : null,
+                                style: FilledButton.styleFrom(
+                                  shape: const CircleBorder(),
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(36, 36),
+                                  maximumSize: const Size(36, 36),
+                                ),
+                                child: Icon(
+                                  ctrl.activeGenerating
+                                      ? Icons.arrow_upward_rounded
+                                      : Icons.arrow_forward_rounded,
+                                  size: 18,
+                                ),
+                              ),
                             ),
-                            child: const Icon(Icons.stop_rounded, size: 18),
-                          ),
-                        )
-                      : Tooltip(
-                          key: ValueKey(
-                            ctrl.activeGenerating ? 'btn_queue' : 'btn_send',
-                          ),
-                          message: ctrl.activeGenerating
-                              ? (ctrl.settings.queuedMessageDelivery == 'immediate'
-                                  ? 'Send immediately (Enter)'
-                                  : 'Queue message (Enter)')
-                              : (ctrl.settings.sendKeyMode == 'ctrl_enter'
-                                  ? 'Send (Ctrl+Enter)'
-                                  : 'Send (Enter)'),
-                          child: FilledButton(
-                            onPressed: ctrl.serverStatus.isRunning
-                                ? () => _submit()
-                                : null,
-                            style: FilledButton.styleFrom(
-                              shape: const CircleBorder(),
-                              padding: EdgeInsets.zero,
-                              minimumSize: const Size(36, 36),
-                              maximumSize: const Size(36, 36),
-                            ),
-                            child: Icon(
-                              ctrl.activeGenerating
-                                  ? Icons.arrow_upward_rounded
-                                  : Icons.arrow_forward_rounded,
-                              size: 18,
-                            ),
-                          ),
-                        ),
-                ),
-              ],
+                    ),
+                  ],
+                );
+              },
             ),
           ],
         ),
@@ -2591,7 +2660,10 @@ class _ChatPageState extends State<ChatPage> {
     final draftProj = ctrl.draftProject;
     final branch = ctrl.vcsState.currentRef;
 
-    return Row(
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         EnvironmentPickerButton(
           isCloud: ctrl.isCloudMode,
@@ -2599,7 +2671,6 @@ class _ChatPageState extends State<ChatPage> {
           cloudUnavailableReason: ctrl.cloudUnavailableReason,
           onSelected: ctrl.setExecutionMode,
         ),
-        const SizedBox(width: 4),
         ProjectPickerButton(
           projects: ctrl.visibleProjects,
           selected: draftProj,
@@ -2607,7 +2678,6 @@ class _ChatPageState extends State<ChatPage> {
           onCreateNewProject: _createProjectFromPicker,
         ),
         if (draftProj != null && branch.isNotEmpty) ...[
-          const SizedBox(width: 6),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2623,9 +2693,8 @@ class _ChatPageState extends State<ChatPage> {
                   branch,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ),
             ],
