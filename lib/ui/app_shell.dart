@@ -491,24 +491,30 @@ class _AgyAppShellState extends State<AgyAppShell> {
 
     Widget panelSwitcher({required bool inspectorSelected}) {
       if (!_auxPanelsShareSlot) return const SizedBox.shrink();
+      Widget tab(String label, {required bool inspector}) {
+        final selected = inspector == inspectorSelected;
+        return Expanded(
+          child: Semantics(
+            selected: selected,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                backgroundColor: selected ? scheme.secondaryContainer : null,
+                foregroundColor: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+              ),
+              onPressed: () {
+                if (selected) return;
+                setState(() => _inspectorPreferredSplitId = inspector ? splitId : null);
+              },
+              child: Text(label),
+            ),
+          ),
+        );
+      }
+
       return Row(
         children: [
-          Expanded(
-            child: TextButton(
-              onPressed: inspectorSelected
-                  ? () => setState(() => _inspectorPreferredSplitId = null)
-                  : null,
-              child: const Text('Split view'),
-            ),
-          ),
-          Expanded(
-            child: TextButton(
-              onPressed: inspectorSelected
-                  ? null
-                  : () => setState(() => _inspectorPreferredSplitId = splitId),
-              child: const Text('Inspector'),
-            ),
-          ),
+          tab('Split view', inspector: false),
+          tab('Inspector', inspector: true),
         ],
       );
     }

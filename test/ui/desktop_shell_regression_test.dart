@@ -232,8 +232,17 @@ void main() {
 
         if (size.width < 1270) {
           expect(find.byType(SplitChatPane), findsNothing);
+          bool selected(String label) => tester
+              .widgetList<Semantics>(
+                find.ancestor(of: find.text(label), matching: find.byType(Semantics)),
+              )
+              .any((node) => node.properties.selected == true);
+          expect(selected('Inspector'), isTrue);
+          expect(selected('Split view'), isFalse);
           await tester.tap(find.text('Split view'));
           await _pump(tester);
+          expect(selected('Split view'), isTrue);
+          expect(selected('Inspector'), isFalse);
           final split = _field(_splitHint);
           await tester.enterText(split, 'draft for the side conversation');
           expectSendVisible();
