@@ -75,8 +75,17 @@ class _Controller extends AgyController {
   final serverFiles = <String, String>{};
   final writes = <String>[];
   Completer<void>? releaseWrite;
+  Completer<void>? holdCommit;
+  bool failCommit = false;
+  bool throwFromGitCommit = false;
   Future<({List<int>? original, List<int>? modified})?>? lastGitDiff;
   List<Map<String, dynamic>> diffs = [];
+
+  @override
+  Future<bool> gitCommit(String message) async {
+    if (throwFromGitCommit) throw StateError('unexpected commit throw');
+    return super.gitCommit(message);
+  }
 
   @override
   Future<List<({String name, bool isCurrent})>> gitListBranches() async => [];
@@ -128,6 +137,10 @@ class _Controller extends AgyController {
         }
       case 'GetTrajectoryFileDiffs':
         return {'diffs': diffs};
+      case 'GitCommit':
+        await holdCommit?.future;
+        if (failCommit) throw StateError('commit rejected');
+        return {};
     }
     return {};
   }
@@ -581,6 +594,166 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test(
+    '_runWorkingTreeGit ignores stale completions and preserves newer workspace busy ownership after switching workspaces',
+    () async {
+      _initGit(a, 'A');
+      _initGit(b, 'B');
+      final bFile = _file(b)..writeAsStringSync('B edited');
+      final pullA = Completer<({bool ok, String output})>();
+      final pullB = Completer<({bool ok, String output})>();
+      var calls = 0;
+      controller.debugGitRunner = (_, _) =>
+          calls++ == 0 ? pullA.future : pullB.future;
+
+      final firstPull = controller.gitPull();
+      expect(controller.gitWorkingTreeBusy, isTrue);
+
+      await controller.openWorkspace(b.path);
+      expect(controller.gitWorkingTreeBusy, isFalse);
+      await controller.openFile(bFile.path);
+
+      final secondPull = controller.gitPull();
+      expect(controller.gitWorkingTreeBusy, isTrue);
+
+      pullA.complete((ok: true, output: 'pulled a'));
+      expect((await firstPull).ok, isFalse);
+      expect(controller.gitWorkingTreeBusy, isTrue);
+      expect(controller.openedFileContent, 'B edited');
+
+      pullB.complete((ok: true, output: 'pulled b'));
+      expect((await secondPull).ok, isTrue);
+      expect(controller.gitWorkingTreeBusy, isFalse);
+    },
+  );
+
+  test(
+    'gitChangeDiff refuses files reached through a symlinked parent directory',
+    () async {
+      _initGit(a, 'HEAD\n');
+      final outside = Directory('${root.path}/outside')..createSync();
+      File('${outside.path}/secret.txt').writeAsStringSync('secret-contents');
+      Link('${a.path}/linked-dir').createSync(outside.path);
+      backend.publishVcs(backend.watches.last.id, a);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      final diff = await controller.gitChangeDiff(
+        controller.vcsState,
+        const VcsChangeItem(path: 'linked-dir/secret.txt', status: 'M'),
+      );
+      expect(diff, isNull);
+    },
+    skip: Platform.isWindows,
+  );
+
+  testWidgets(
+    '_showQuickCommitDialog resets committing state and reports errors when gitCommit fails or throws',
+    (tester) async {
+      final doc = _file(a)..writeAsStringSync('new\n');
+      controller.diffs = [
+        {
+          'uri': doc.uri.toString(),
+          'originalContent': 'old\n',
+          'modifiedContent': 'new\n',
+        },
+      ];
+      await tester.runAsync(() async {
+        await controller.selectConversation('review');
+        await controller.refreshActiveDiffs();
+      });
+      await pumpPanel(tester, InspectorTab.diffs);
+      await tester.pump();
+
+      await tester.tap(find.text('Commit'));
+      await tester.pump();
+      expect(find.text('Commit Changes'), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Enter commit message…'),
+        'fix: handle commit errors',
+      );
+      controller.failCommit = true;
+      controller.holdCommit = Completer<void>();
+
+      final dialogCommit = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(FilledButton),
+      );
+      final dialogCancel = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(TextButton, 'Cancel'),
+      );
+      await tester.tap(dialogCommit);
+      await tester.pump();
+      expect(tester.widget<TextButton>(dialogCancel).onPressed, isNull);
+
+      controller.holdCommit!.complete();
+      await tester.pump();
+      expect(find.text('Commit Changes'), findsOneWidget);
+      expect(tester.widget<TextButton>(dialogCancel).onPressed, isNotNull);
+      expect(find.textContaining('commit rejected'), findsOneWidget);
+
+      controller.holdCommit = null;
+      controller.failCommit = false;
+      controller.throwFromGitCommit = true;
+      await tester.tap(dialogCommit);
+      await tester.pump();
+      expect(find.text('Commit Changes'), findsOneWidget);
+      expect(tester.widget<TextButton>(dialogCancel).onPressed, isNotNull);
+      expect(find.textContaining('unexpected commit throw'), findsOneWidget);
+
+      controller.throwFromGitCommit = false;
+      await tester.tap(dialogCommit);
+      await tester.pump();
+      expect(find.text('Commit Changes'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'InspectorPanel syncs _editorCtrl across opened file switches via controller listener outside build()',
+    (tester) async {
+      final first = _file(a, 'first.dart')..writeAsStringSync('first content');
+      final second = _file(a, 'second.py')..writeAsStringSync('second content');
+      await tester.runAsync(() => controller.openFile(first.path));
+      await pumpPanel(tester, InspectorTab.files);
+      await tester.tap(find.text('Edit'));
+      await tester.pump();
+
+      TextField editorField() => tester.widget<TextField>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.controller is CodeEditingController,
+        ),
+      );
+
+      expect(editorField().controller!.text, 'first content');
+      expect(
+        (editorField().controller as CodeEditingController).language,
+        'dart',
+      );
+
+      await tester.runAsync(() => controller.openFile(second.path));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(editorField().controller!.text, 'second content');
+      expect(
+        (editorField().controller as CodeEditingController).language,
+        'python',
+      );
+
+      first.writeAsStringSync('reloaded first');
+      await tester.runAsync(() => controller.openFile(first.path));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(editorField().controller!.text, 'reloaded first');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => controller.openFile(second.path));
+      expect(tester.takeException(), isNull);
     },
   );
 }

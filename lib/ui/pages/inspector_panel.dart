@@ -152,6 +152,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
   @override
   void initState() {
     super.initState();
+    widget.controller.addListener(_onControllerChanged);
+    _syncOpenedFileIntoEditor(notify: false);
     if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     if (widget.focusDiffUri != null) {
       _selectedDiffUri = widget.focusDiffUri;
@@ -164,6 +166,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
   @override
   void didUpdateWidget(covariant InspectorPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+      _syncOpenedFileIntoEditor(notify: false);
+    }
     if (widget.activeTab != oldWidget.activeTab && oldWidget.activeTab == InspectorTab.files) {
       _resetWorkspaceSearch();
     }
@@ -184,6 +191,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
@@ -193,6 +201,36 @@ class _InspectorPanelState extends State<InspectorPanel> {
     _commitCtrl.dispose();
     _diffScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    _syncOpenedFileIntoEditor();
+  }
+
+  void _syncOpenedFileIntoEditor({bool notify = true}) {
+    final ctrl = widget.controller;
+    final uri = ctrl.openedFileUri;
+    if (_lastSyncedFileUri == uri &&
+        (ctrl.openedFileDirty || _editorCtrl.text == ctrl.openedFileContent)) {
+      return;
+    }
+    if (uri == null) _openFileTabs.remove(_lastSyncedFileUri);
+    _lastSyncedFileUri = uri;
+    _editorCtrl.language = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
+    _editorCtrl.text = ctrl.openedFileContent;
+    if (uri != null && uri.isNotEmpty && !_openFileTabs.contains(uri)) {
+      _openFileTabs.add(uri);
+      if (_openFileTabs.length > 12) {
+        final clean = _openFileTabs.indexWhere(
+          (tab) => tab != uri && !ctrl.isFileDirty(tab),
+        );
+        if (clean >= 0) _openFileTabs.removeAt(clean);
+      }
+    }
+    if (notify && mounted) {
+      setState(() {});
+    }
   }
 
   void _scrollToDiffFile(String uri) {
@@ -359,21 +397,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _acceptedDiffsByUri.clear();
       _diffCache.clear();
       _reviewListKey = GlobalKey();
-    }
-    if (_lastSyncedFileUri != ctrl.openedFileUri ||
-        (!ctrl.openedFileDirty && _editorCtrl.text != ctrl.openedFileContent)) {
-      if (ctrl.openedFileUri == null) _openFileTabs.remove(_lastSyncedFileUri);
-      _lastSyncedFileUri = ctrl.openedFileUri;
-      final uri = ctrl.openedFileUri;
-      _editorCtrl.language = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
-      _editorCtrl.text = ctrl.openedFileContent;
-      if (uri != null && uri.isNotEmpty && !_openFileTabs.contains(uri)) {
-        _openFileTabs.add(uri);
-        if (_openFileTabs.length > 12) {
-          final clean = _openFileTabs.indexWhere((tab) => tab != uri && !ctrl.isFileDirty(tab));
-          if (clean >= 0) _openFileTabs.removeAt(clean);
-        }
-      }
     }
 
     final (tabIcon, tabLabel) = switch (widget.activeTab) {
@@ -2667,6 +2690,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final msgCtrl = TextEditingController(text: _commitCtrl.text);
     var generating = false;
     var committing = false;
+    String? commitError;
     final generation = ctrl.workspaceGeneration;
     await showManagedDialog<void>(
       context: context,
@@ -2700,18 +2724,25 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   Align(
                     alignment: Alignment.centerLeft,
                     child: TextButton.icon(
-                      onPressed: generating
+                      onPressed: generating || committing
                           ? null
                           : () async {
                               setDialogState(() => generating = true);
-                              final generated = await ctrl.generateCommitMessage();
-                              if (!dialogCtx.mounted) return;
-                              setDialogState(() {
-                                generating = false;
-                                if (generated != null && generated.isNotEmpty) {
-                                  msgCtrl.text = generated;
+                              String? generated;
+                              try {
+                                generated = await ctrl.generateCommitMessage();
+                              } catch (_) {
+                              } finally {
+                                if (dialogCtx.mounted) {
+                                  setDialogState(() {
+                                    generating = false;
+                                    if (generated != null &&
+                                        generated.isNotEmpty) {
+                                      msgCtrl.text = generated;
+                                    }
+                                  });
                                 }
-                              });
+                              }
                             },
                       icon: generating
                           ? const SizedBox(
@@ -2723,6 +2754,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
                       label: const Text('Generate message'),
                     ),
                   ),
+                  if (commitError != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      commitError!,
+                      style: Theme.of(dialogCtx)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: scheme.error),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -2741,11 +2782,33 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         }
                         final text = msgCtrl.text.trim();
                         if (text.isEmpty) return;
-                        setDialogState(() => committing = true);
-                        await ctrl.gitCommit(text);
+                        setDialogState(() {
+                          committing = true;
+                          commitError = null;
+                        });
+                        var ok = false;
+                        String? err;
+                        try {
+                          ok = await ctrl.gitCommit(text);
+                          if (!ok) {
+                            err = ctrl.lastError ?? 'Commit failed';
+                          }
+                        } catch (e) {
+                          err = e.toString();
+                        } finally {
+                          if (dialogCtx.mounted) {
+                            setDialogState(() {
+                              committing = false;
+                              commitError = ok ? null : err;
+                            });
+                          }
+                        }
+                        if (!ok || !mounted || !dialogCtx.mounted) return;
                         _commitCtrl.clear();
-                        await ctrl.refreshActiveDiffs();
-                        if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                        Navigator.of(dialogCtx).pop();
+                        try {
+                          await ctrl.refreshActiveDiffs();
+                        } catch (_) {}
                       },
                 child: committing
                     ? const SizedBox(
@@ -3758,13 +3821,38 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 children: [
                   Expanded(
                     child: FilledButton(
-                      onPressed: ctrl.serverStatus.isRunning
+                      onPressed: ctrl.serverStatus.isRunning && !_gitBusy
                           ? () async {
                               if (!isCurrent()) return;
-                              await ctrl.gitCommit(_commitCtrl.text);
+                              setState(() => _gitBusy = true);
+                              var ok = false;
+                              String? err;
+                              try {
+                                ok = await ctrl.gitCommit(_commitCtrl.text);
+                                if (!ok) {
+                                  err = ctrl.lastError ?? 'Commit failed';
+                                }
+                              } catch (e) {
+                                err = e.toString();
+                              } finally {
+                                if (mounted) {
+                                  setState(() => _gitBusy = false);
+                                }
+                              }
                               if (!isCurrent()) return;
-                              _commitCtrl.clear();
-                              await _refreshGitMeta(ctrl);
+                              if (ok) {
+                                _commitCtrl.clear();
+                                await _refreshGitMeta(ctrl);
+                              } else if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Commit failed: ${err ?? 'unknown error'}',
+                                    ),
+                                    duration: const Duration(seconds: 3),
+                                  ),
+                                );
+                              }
                             }
                           : null,
                       child: const Text('Commit'),
@@ -3772,13 +3860,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   ),
                   const SizedBox(width: 8),
                   FilledButton.tonal(
-                    onPressed: ctrl.serverStatus.isRunning
+                    onPressed: ctrl.serverStatus.isRunning && !_gitBusy
                         ? () async {
                             if (!isCurrent()) return;
-                            final msg = await ctrl.generateCommitMessage();
-                            if (isCurrent() && msg != null && msg.isNotEmpty) {
-                              _commitCtrl.text = msg;
-                            }
+                            try {
+                              final msg = await ctrl.generateCommitMessage();
+                              if (isCurrent() && msg != null && msg.isNotEmpty) {
+                                _commitCtrl.text = msg;
+                              }
+                            } catch (_) {}
                           }
                         : null,
                     child: const Icon(Icons.auto_awesome_rounded, size: 18),
@@ -3864,7 +3954,31 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         visualDensity: VisualDensity.compact,
                         iconSize: 16,
                         tooltip: 'Unstage',
-                        onPressed: () => ctrl.gitUnstage(c.path, snapshot: vcs),
+                        onPressed: _gitBusy
+                            ? null
+                            : () async {
+                                if (!isCurrent()) return;
+                                var ok = false;
+                                String? err;
+                                try {
+                                  ok = await ctrl.gitUnstage(
+                                    c.path,
+                                    snapshot: vcs,
+                                  );
+                                  if (!ok) err = ctrl.lastError;
+                                } catch (e) {
+                                  err = e.toString();
+                                }
+                                if (!isCurrent()) return;
+                                if (!ok && err != null && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Unstage failed: $err'),
+                                      duration: const Duration(seconds: 3),
+                                    ),
+                                  );
+                                }
+                              },
                         icon: const Icon(Icons.remove_rounded),
                       ),
                     ],
@@ -3932,7 +4046,31 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         visualDensity: VisualDensity.compact,
                         iconSize: 16,
                         tooltip: 'Stage',
-                        onPressed: () => ctrl.gitStage(c.path, snapshot: vcs),
+                        onPressed: _gitBusy
+                            ? null
+                            : () async {
+                                if (!isCurrent()) return;
+                                var ok = false;
+                                String? err;
+                                try {
+                                  ok = await ctrl.gitStage(
+                                    c.path,
+                                    snapshot: vcs,
+                                  );
+                                  if (!ok) err = ctrl.lastError;
+                                } catch (e) {
+                                  err = e.toString();
+                                }
+                                if (!isCurrent()) return;
+                                if (!ok && err != null && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Stage failed: $err'),
+                                      duration: const Duration(seconds: 3),
+                                    ),
+                                  );
+                                }
+                              },
                         icon: const Icon(Icons.add_rounded),
                       ),
                     ],

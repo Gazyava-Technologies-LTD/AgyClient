@@ -250,6 +250,10 @@ class AgyController extends ChangeNotifier {
   final _savingFiles = <String>{};
   final _savingTargets = <String>{};
   bool _gitWorkingTreeBusy = false;
+  int _gitWorkingTreeOp = 0;
+  @visibleForTesting
+  Future<({bool ok, String output})> Function(List<String> args, String repo)?
+      debugGitRunner;
   int _workingTreeRevision = 0;
   int _fileRevision = 0;
   int _openRequest = 0;
@@ -1363,6 +1367,7 @@ class AgyController extends ChangeNotifier {
     _loadingConversation = false;
     _busy = false;
     _refreshingQuota = false;
+    _gitWorkingTreeOp++;
     _gitWorkingTreeBusy = false;
     for (final entry in _streamedSummaries.entries.toList()) {
       _streamedSummaries[entry.key] = _idleConversationSummary(entry.value);
@@ -4503,6 +4508,8 @@ class AgyController extends ChangeNotifier {
 
   void _resetWorkspaceWatch() {
     _workspaceGeneration++;
+    _gitWorkingTreeOp++;
+    _gitWorkingTreeBusy = false;
     final stream = _vcsStreamId;
     _vcsStreamId = null;
     _vcsWorkspaceUri = null;
@@ -4895,37 +4902,78 @@ class AgyController extends ChangeNotifier {
       _vcsWorkspaceUri != null &&
       _vcsWorkspaceUri == _settings.activeWorkspaceUri;
 
-  Future<void> gitStage(String path, {VcsState? snapshot}) async {
+  Future<bool> gitStage(String path, {VcsState? snapshot}) async {
     final ws = _settings.activeWorkspaceUri;
     if (ws == null || !_serverStatus.isRunning ||
         (snapshot != null && _gitRootForSnapshot(snapshot) == null)) {
-      return;
+      return false;
     }
-    await rpc('GitStage', {
-      'workspaceUri': ws,
-      'paths': [path],
-    });
+    final context = _serverContext;
+    final generation = _workspaceGeneration;
+    try {
+      await rpc('GitStage', {
+        'workspaceUri': ws,
+        'paths': [path],
+      });
+      return !_disposed &&
+          context == _serverContext &&
+          generation == _workspaceGeneration;
+    } catch (e) {
+      if (!_disposed && context == _serverContext) {
+        _lastError = e.toString();
+        notifyListeners();
+      }
+      return false;
+    }
   }
 
-  Future<void> gitUnstage(String path, {VcsState? snapshot}) async {
+  Future<bool> gitUnstage(String path, {VcsState? snapshot}) async {
     final ws = _settings.activeWorkspaceUri;
     if (ws == null || !_serverStatus.isRunning ||
         (snapshot != null && _gitRootForSnapshot(snapshot) == null)) {
-      return;
+      return false;
     }
-    await rpc('GitUnstage', {
-      'workspaceUri': ws,
-      'paths': [path],
-    });
+    final context = _serverContext;
+    final generation = _workspaceGeneration;
+    try {
+      await rpc('GitUnstage', {
+        'workspaceUri': ws,
+        'paths': [path],
+      });
+      return !_disposed &&
+          context == _serverContext &&
+          generation == _workspaceGeneration;
+    } catch (e) {
+      if (!_disposed && context == _serverContext) {
+        _lastError = e.toString();
+        notifyListeners();
+      }
+      return false;
+    }
   }
 
-  Future<void> gitCommit(String message) async {
+  Future<bool> gitCommit(String message) async {
     final ws = _settings.activeWorkspaceUri;
-    if (ws == null || message.trim().isEmpty || !_serverStatus.isRunning) return;
-    await rpc('GitCommit', {
-      'workspaceUri': ws,
-      'message': message.trim(),
-    });
+    final trimmed = message.trim();
+    if (ws == null || trimmed.isEmpty || !_serverStatus.isRunning) return false;
+    final context = _serverContext;
+    final generation = _workspaceGeneration;
+    _lastError = null;
+    try {
+      await rpc('GitCommit', {
+        'workspaceUri': ws,
+        'message': trimmed,
+      });
+      return !_disposed &&
+          context == _serverContext &&
+          generation == _workspaceGeneration;
+    } catch (e) {
+      if (!_disposed && context == _serverContext) {
+        _lastError = e.toString();
+        notifyListeners();
+      }
+      return false;
+    }
   }
 
   Future<String?> generateCommitMessage() async {
@@ -5031,20 +5079,28 @@ class AgyController extends ChangeNotifier {
     }
     final context = _serverContext;
     final workspaceGeneration = _workspaceGeneration;
+    final op = ++_gitWorkingTreeOp;
     _gitWorkingTreeBusy = true;
     notifyListeners();
     try {
-      final result = await _runGit(args, repo: repo);
-      if (!_disposed &&
+      final result = debugGitRunner != null
+          ? await debugGitRunner!(args, repo)
+          : await _runGit(args, repo: repo);
+      final stillValid = !_disposed &&
           context == _serverContext &&
-          workspaceGeneration == _workspaceGeneration) {
-        _workingTreeRevision++;
-        _refreshFileAfterGit(repo);
-        await refreshActiveDiffs();
+          workspaceGeneration == _workspaceGeneration &&
+          op == _gitWorkingTreeOp;
+      if (!stillValid) {
+        return (ok: false, output: 'The Git repository changed');
       }
+      _workingTreeRevision++;
+      _refreshFileAfterGit(repo);
+      await refreshActiveDiffs();
       return result;
     } finally {
-      if (context == _serverContext) {
+      if (op == _gitWorkingTreeOp &&
+          context == _serverContext &&
+          workspaceGeneration == _workspaceGeneration) {
         _gitWorkingTreeBusy = false;
       }
       if (!_disposed) notifyListeners();
@@ -5161,6 +5217,24 @@ class AgyController extends ChangeNotifier {
     return null;
   }
 
+  bool _hasSymlinkedAncestorWithin(String root, String filePath) {
+    var dir = p.dirname(filePath);
+    while (!p.equals(dir, root)) {
+      if (!p.isWithin(root, dir)) return true;
+      final dirType = FileSystemEntity.typeSync(dir, followLinks: false);
+      if (dirType == FileSystemEntityType.link ||
+          FileSystemEntity.isLinkSync(dir)) {
+        return true;
+      }
+      if (dirType != FileSystemEntityType.directory &&
+          dirType != FileSystemEntityType.notFound) {
+        return true;
+      }
+      dir = p.dirname(dir);
+    }
+    return false;
+  }
+
   Future<({List<int>? original, List<int>? modified})?> gitChangeDiff(
     VcsState snapshot,
     VcsChangeItem change,
@@ -5170,12 +5244,19 @@ class AgyController extends ChangeNotifier {
     final generation = _workspaceGeneration;
     final rel = change.path;
     final path = p.normalize(p.join(repo, rel));
-    if (p.isAbsolute(rel) || p.split(rel).contains('..') || !p.isWithin(repo, path)) {
+    if (p.isAbsolute(rel) ||
+        p.split(rel).contains('..') ||
+        !p.isWithin(repo, path) ||
+        _hasSymlinkedAncestorWithin(repo, path)) {
       return null;
     }
     final index = await _gitBlob(repo, '', rel);
     final original = change.staged ? await _gitBlob(repo, 'HEAD', rel) : index;
-    if (_disposed || _workspaceGeneration != generation) return null;
+    if (_disposed ||
+        _workspaceGeneration != generation ||
+        _hasSymlinkedAncestorWithin(repo, path)) {
+      return null;
+    }
     final type = FileSystemEntity.typeSync(path, followLinks: false);
     final modified = change.staged
         ? index
