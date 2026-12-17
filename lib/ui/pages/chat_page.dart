@@ -301,13 +301,20 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
 
-    final isCtrlOrMeta = HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isMetaPressed;
+    final isKeyDown = event is KeyDownEvent;
+    final isEnterKey = event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    final keyboard = HardwareKeyboard.instance;
+    final isCtrlOrMeta = keyboard.isControlPressed || keyboard.isMetaPressed;
+    final isPlainEnter =
+        isKeyDown && isEnterKey && !isCtrlOrMeta && !keyboard.isShiftPressed;
 
     // Native Ctrl+V / Cmd+V paste for screenshots (CF_DIB / PNG) & Explorer files (CF_HDROP).
-    if (isCtrlOrMeta && event.logicalKey == LogicalKeyboardKey.keyV) {
+    if (isKeyDown && isCtrlOrMeta && event.logicalKey == LogicalKeyboardKey.keyV) {
       final clip = widget.controller.readClipboardMediaSync();
       final kind = clip['kind']?.toString() ?? 'none';
       if (kind == 'image') {
@@ -356,12 +363,12 @@ class _ChatPageState extends State<ChatPage> {
         });
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
         setState(() => _mentionDismissed = true);
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.tab ||
-          (event.logicalKey == LogicalKeyboardKey.enter && !isCtrlOrMeta)) {
+      if (isKeyDown &&
+          (event.logicalKey == LogicalKeyboardKey.tab || isPlainEnter)) {
         final chosen = mentionMatches[
             _mentionSelectedIndex.clamp(0, mentionMatches.length - 1)];
         _applyMention(chosen);
@@ -385,26 +392,27 @@ class _ChatPageState extends State<ChatPage> {
         });
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
         setState(() => _slashDismissed = true);
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.tab) {
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.tab) {
         final chosen = slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
         _applySlashCommand(chosen);
         return KeyEventResult.handled;
       }
-    }
-
-    if (isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
-      if (slashMatches.isNotEmpty && !isCtrlOrMeta) {
+      if (isPlainEnter) {
         final chosen =
             slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
-        if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase()) {
+        if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase() ||
+            !isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
           _applySlashCommand(chosen);
           return KeyEventResult.handled;
         }
       }
+    }
+
+    if (isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
       _submit();
       return KeyEventResult.handled;
     }

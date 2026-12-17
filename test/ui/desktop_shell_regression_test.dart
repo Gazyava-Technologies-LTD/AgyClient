@@ -24,10 +24,18 @@ const _splitHint = 'Reply in split view…';
 Finder _field(String hint) => find.widgetWithText(TextField, hint);
 
 class _DesktopController extends AgyController {
-  _DesktopController({this.existingChat = true})
-    : super(backend: FakeNativeBackend(nativeLoaded: false));
+  _DesktopController({
+    this.existingChat = true,
+    this.sendKeyMode = 'enter',
+  }) : super(
+         backend: FakeNativeBackend(
+           nativeLoaded: false,
+           initialSettings: ClientSettings(sendKeyMode: sendKeyMode),
+         ),
+       );
 
   final bool existingChat;
+  final String sendKeyMode;
   final sent = <(String?, String, List<PendingAttachment>)>[];
   final deleted = <String>[];
   final renamed = <(String, String?)>[];
@@ -37,6 +45,8 @@ class _DesktopController extends AgyController {
   int stops = 0;
   String? paletteResult;
 
+  @override
+  ClientSettings get settings => ClientSettings(sendKeyMode: sendKeyMode);
   @override
   String? get activeCascadeId => existingChat ? 'main' : null;
   @override
@@ -147,12 +157,16 @@ Future<_DesktopController> _open(
   Size size = const Size(1340, 860),
   double textScale = 1,
   bool existingChat = true,
+  String sendKeyMode = 'enter',
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final ctrl = _DesktopController(existingChat: existingChat)..startServer();
+  final ctrl = _DesktopController(
+    existingChat: existingChat,
+    sendKeyMode: sendKeyMode,
+  )..startServer();
   addTearDown(ctrl.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -405,6 +419,153 @@ void main() {
       await tester.tap(find.text('Delete').hitTestable());
       await _pump(tester);
       expect(ctrl.deleted, ['main']);
+    },
+  );
+
+  testWidgets(
+    'Enter and NumpadEnter complete slash commands and @ mentions in ctrl_enter mode',
+    (tester) async {
+      final ctrl = await _open(tester, sendKeyMode: 'ctrl_enter');
+      String composerText() =>
+          tester.widget<TextField>(_field(_draftHint)).controller!.text;
+
+      await tester.enterText(_field(_draftHint), '/pl');
+      await _pump(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _pump(tester);
+      expect(composerText(), '/plan ');
+      expect(ctrl.sent, isEmpty);
+
+      await tester.enterText(_field(_draftHint), '/go');
+      await _pump(tester);
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.numpadEnter,
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+      );
+      await _pump(tester);
+      expect(composerText(), '/goal ');
+      expect(ctrl.sent, isEmpty);
+
+      await tester.enterText(_field(_draftHint), '/plan');
+      await _pump(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _pump(tester);
+      expect(composerText(), '/plan ');
+      expect(ctrl.sent, isEmpty);
+
+      await tester.enterText(_field(_draftHint), '@te');
+      await _pump(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await _pump(tester);
+      expect(composerText(), '@terminal ');
+      expect(ctrl.sent, isEmpty);
+
+      await tester.enterText(_field(_draftHint), '@gi');
+      await _pump(tester);
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.numpadEnter,
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+      );
+      await _pump(tester);
+      expect(composerText(), '@git ');
+      expect(ctrl.sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'repeating ArrowDown and ArrowUp updates selection in slash and @ menus',
+    (tester) async {
+      final ctrl = await _open(tester);
+      String composerText() =>
+          tester.widget<TextField>(_field(_draftHint)).controller!.text;
+      Color? rowColor(String label) {
+        final container = tester.widget<Container>(
+          find.ancestor(
+            of: find.descendant(
+              of: find.byType(ChatPage),
+              matching: find.text(label),
+            ),
+            matching: find.byWidgetPredicate(
+              (w) => w is Container && w.color != null,
+            ),
+          ).first,
+        );
+        return container.color;
+      }
+
+      await tester.enterText(_field(_draftHint), '/');
+      await _pump(tester);
+      expect(rowColor('btw'), isNot(Colors.transparent));
+      expect(rowColor('goal'), Colors.transparent);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(rowColor('goal'), isNot(Colors.transparent));
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(rowColor('plan'), isNot(Colors.transparent));
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(rowColor('compact'), isNot(Colors.transparent));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(rowColor('plan'), isNot(Colors.transparent));
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(rowColor('goal'), isNot(Colors.transparent));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.numpadEnter,
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+      );
+      await _pump(tester);
+      expect(composerText(), '/goal ');
+      expect(ctrl.sent, isEmpty);
+
+      await tester.enterText(_field(_draftHint), '@');
+      await _pump(tester);
+      expect(rowColor('terminal'), isNot(Colors.transparent));
+      expect(rowColor('git'), Colors.transparent);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(rowColor('git'), isNot(Colors.transparent));
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(rowColor('symbol'), isNot(Colors.transparent));
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(rowColor('main.dart'), isNot(Colors.transparent));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(rowColor('symbol'), isNot(Colors.transparent));
+
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(rowColor('git'), isNot(Colors.transparent));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.numpadEnter,
+        physicalKey: PhysicalKeyboardKey.numpadEnter,
+      );
+      await _pump(tester);
+      expect(composerText(), '@git ');
+      expect(ctrl.sent, isEmpty);
     },
   );
 }
