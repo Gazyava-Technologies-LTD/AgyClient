@@ -137,7 +137,8 @@ class AgyController extends ChangeNotifier {
   bool _dirtyWhileInTray = false;
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   int _rpcSeq = 0;
-  final Map<String, Completer<Map<String, dynamic>>> _pendingRpcs = {};
+  final Map<String, ({Completer<Map<String, dynamic>> completer, Timer timer})>
+      _pendingRpcs = {};
 
   // Server & settings
   ServerStatus _serverStatus = const ServerStatus();
@@ -425,6 +426,7 @@ class AgyController extends ChangeNotifier {
   String? get splitCascadeId => _splitCascadeId;
   bool get splitIsSideQuestion => _splitIsSideQuestion;
   bool get splitIsRunning {
+    if (!_serverStatus.isRunning) return false;
     final id = _splitCascadeId;
     if (id == null) return false;
     final run = _stateFor(id);
@@ -486,20 +488,22 @@ class AgyController extends ChangeNotifier {
 
   /// True while the foreground turn is running or waiting for the user.
   bool get activeGenerating =>
-      _messageQueues[_activeCascadeId]?.pendingTurns.isNotEmpty == true ||
-      activeRunStatus.contains('RUNNING') ||
-      _activeWaitingForInteraction ||
-      (!_activeFullyIdle &&
-          activeBackgroundTaskCount == 0 &&
-          !activeHasRunningSubagents);
+      _serverStatus.isRunning &&
+      (_messageQueues[_activeCascadeId]?.pendingTurns.isNotEmpty == true ||
+          activeRunStatus.contains('RUNNING') ||
+          _activeWaitingForInteraction ||
+          (!_activeFullyIdle &&
+              activeBackgroundTaskCount == 0 &&
+              !activeHasRunningSubagents));
 
   /// True when the conversation is busy (generating, running background tasks, or subagents).
   bool get activeIsRunning =>
-      _messageQueues[_activeCascadeId]?.pendingTurns.isNotEmpty == true ||
-      !_activeFullyIdle ||
-      activeRunStatus.contains('RUNNING') ||
-      activeBackgroundTaskCount > 0 ||
-      activeHasRunningSubagents;
+      _serverStatus.isRunning &&
+      (_messageQueues[_activeCascadeId]?.pendingTurns.isNotEmpty == true ||
+          !_activeFullyIdle ||
+          activeRunStatus.contains('RUNNING') ||
+          activeBackgroundTaskCount > 0 ||
+          activeHasRunningSubagents);
   bool _isCloudConversation(String id) {
     if (_sessionCloudConversations.containsKey(id)) return true;
     final streamed = _streamedSummaries[id];
@@ -1306,6 +1310,70 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  static ConversationSummary _idleConversationSummary(ConversationSummary s) {
+    if (!s.notFullyIdle &&
+        !s.isRunning &&
+        !s.isWaitingForUser &&
+        s.backgroundTaskCount == 0 &&
+        !s.hasRunningSubagents) {
+      return s;
+    }
+    return ConversationSummary(
+      cascadeId: s.cascadeId,
+      trajectoryId: s.trajectoryId,
+      title: s.title,
+      snippet: s.snippet,
+      workspaceName: s.workspaceName,
+      stepCount: s.stepCount,
+      status: (s.isRunning || s.isWaitingForUser)
+          ? 'CASCADE_RUN_STATUS_IDLE'
+          : s.status,
+      lastModifiedTime: s.lastModifiedTime,
+      createdTime: s.createdTime,
+      workspaceUris: s.workspaceUris,
+      notFullyIdle: false,
+      waitingStepCount: 0,
+      backgroundTaskCount: 0,
+      hasRunningSubagents: false,
+      pinned: s.pinned,
+      starred: s.starred,
+      archived: s.archived,
+      isCloud: s.isCloud,
+      projectId: s.projectId,
+    );
+  }
+
+  void _clearTransientRunState() {
+    _followupTimer?.cancel();
+    _followupTimer = null;
+    _cloudSyncTimer?.cancel();
+    _cloudSyncTimer = null;
+    _conversationRunStates.clear();
+    _activeExecutionStatus = '';
+    _activeOpenElsewhere = false;
+    _openElsewhereDismissed = false;
+    _loadingConversation = false;
+    _busy = false;
+    _refreshingQuota = false;
+    _gitWorkingTreeBusy = false;
+    for (final entry in _streamedSummaries.entries.toList()) {
+      _streamedSummaries[entry.key] = _idleConversationSummary(entry.value);
+    }
+    if (_conversations.isNotEmpty) {
+      _conversations = [
+        for (final conv in _conversations) _idleConversationSummary(conv),
+      ];
+    }
+    for (final entry in _messageQueues.entries.toList()) {
+      final queue = entry.value;
+      queue.pendingTurns.clear();
+      queue.ready = false;
+      if (queue.inFlight == 0 && queue.messages.isEmpty) {
+        _messageQueues.remove(entry.key);
+      }
+    }
+  }
+
   void startServer({String? binaryPath}) {
     _lastError = null;
     final active = activeAccount;
@@ -1324,9 +1392,11 @@ class AgyController extends ChangeNotifier {
       _invalidateBackendUpdateCheck();
       _startingProfileId = active.id;
       _serverProfileId = null;
+      _clearTransientRunState();
       _clearPendingRpcs('Server restarted');
       _resetTerminals();
       _applyServerStatus(_backend.getServerStatus());
+      _scheduleNextPoll();
     } catch (e) {
       _switchingBackendPath = null;
       _lastError = e.toString();
@@ -1345,9 +1415,11 @@ class AgyController extends ChangeNotifier {
       _invalidateBackendUpdateCheck();
       _startingProfileId = null;
       _serverProfileId = null;
-      _applyServerStatus(status);
+      _clearTransientRunState();
       _resetTerminals();
       _clearPendingRpcs('Server stopped');
+      _applyServerStatus(status);
+      _scheduleNextPoll();
     } catch (e) {
       _lastError = e.toString();
     }
@@ -1358,16 +1430,23 @@ class AgyController extends ChangeNotifier {
     final previous = _serverStatus;
     final serverChanged = previous.isRunning &&
         (!status.isRunning || previous.pid != status.pid || previous.port != status.port);
-    if (serverChanged) {
+    final startupFailed = !status.isRunning && previous.isStarting;
+    if (serverChanged || startupFailed) {
       _serverContext++;
       _loginAttempt++;
       _loginInProgress = false;
       _loginUrl = null;
-      _busy = false;
-      _refreshingQuota = false;
       _clearWatches();
       _resetTerminals();
       _resetWorkspaceWatch();
+      _clearTransientRunState();
+      _clearPendingRpcs(
+        status.lastError?.isNotEmpty == true
+            ? status.lastError!
+            : (status.isRunning ? 'Server restarted' : 'Server stopped'),
+      );
+    } else if (!status.isRunning) {
+      _clearTransientRunState();
     }
     final newlyRunning = status.isRunning &&
         (!previous.isRunning || serverChanged || _serverProfileId == null ||
@@ -1397,6 +1476,11 @@ class AgyController extends ChangeNotifier {
             ? 'Switched language_server binary.'
             : 'Switched language_server to v$version.');
       }
+    }
+    if (serverChanged ||
+        previous.isRunning != status.isRunning ||
+        previous.isStarting != status.isStarting) {
+      _scheduleNextPoll();
     }
     if (newlyRunning) unawaited(_bootstrapAfterConnect());
   }
@@ -1467,25 +1551,30 @@ class AgyController extends ChangeNotifier {
     String service = kLanguageServerService,
     Duration timeout = const Duration(seconds: 60),
   ]) {
+    if (_disposed) {
+      return Future.error(StateError('Controller disposed'));
+    }
     final rid = 'req_${++_rpcSeq}';
     final completer = Completer<Map<String, dynamic>>();
-    _pendingRpcs[rid] = completer;
+    final timer = Timer(timeout, () {
+      final pending = _pendingRpcs.remove(rid);
+      if (pending != null && !pending.completer.isCompleted) {
+        pending.completer.completeError(
+          TimeoutException('RPC $method timed out'),
+        );
+      }
+    });
+    _pendingRpcs[rid] = (completer: completer, timer: timer);
 
     try {
       _backend.rpcAsync(rid, service, method, body);
     } catch (e) {
       _pendingRpcs.remove(rid);
+      timer.cancel();
       completer.completeError(e);
-      return completer.future;
     }
 
-    return completer.future.timeout(
-      timeout,
-      onTimeout: () {
-        _pendingRpcs.remove(rid);
-        throw TimeoutException('RPC $method timed out');
-      },
-    );
+    return completer.future;
   }
 
   void _scheduleNextPoll() {
@@ -1557,15 +1646,27 @@ class AgyController extends ChangeNotifier {
   void _retryWatch(String id) {
     final subscribe = _watches[id];
     if (subscribe == null || _reconnectTimers.containsKey(id)) return;
+    final context = _serverContext;
     final delay = _retryDelays[id] ?? 1500;
     _retryDelays[id] = (delay * 2).clamp(1500, 30000);
     _reconnectTimers[id] = Timer(Duration(milliseconds: delay), () {
       _reconnectTimers.remove(id);
-      if (_disposed || !_serverStatus.isRunning || _watches[id] != subscribe) return;
+      if (_disposed ||
+          context != _serverContext ||
+          !_serverStatus.isRunning ||
+          _watches[id] != subscribe) {
+        return;
+      }
       try {
         subscribe();
         final cid = _activeCascadeId;
-        if (id == 'agent_state' && cid != null) unawaited(_syncActiveTrajectory(cid));
+        if (id == 'agent_state' && cid != null) {
+          unawaited(_syncActiveTrajectory(cid));
+        }
+        final splitId = _splitCascadeId;
+        if (id == 'agent_state_split' && splitId != null) {
+          unawaited(_syncSplitTrajectory(splitId));
+        }
       } catch (error) {
         _appendLog('[stream] $id reconnect failed: $error');
         _retryWatch(id);
@@ -1587,17 +1688,21 @@ class AgyController extends ChangeNotifier {
 
         case 'rpcResult':
           final rid = ev.raw['requestId']?.toString() ?? '';
-          final completer = _pendingRpcs.remove(rid);
-          if (completer != null && !completer.isCompleted) {
-            if (ev.raw['ok'] == true) {
-              final data = ev.raw['data'];
-              completer.complete(
-                data is Map<String, dynamic> ? data : <String, dynamic>{'value': data},
-              );
-            } else {
-              completer.completeError(
-                StateError(ev.raw['error']?.toString() ?? 'RPC failed'),
-              );
+          final pending = _pendingRpcs.remove(rid);
+          if (pending != null) {
+            pending.timer.cancel();
+            final completer = pending.completer;
+            if (!completer.isCompleted) {
+              if (ev.raw['ok'] == true) {
+                final data = ev.raw['data'];
+                completer.complete(
+                  data is Map<String, dynamic> ? data : <String, dynamic>{'value': data},
+                );
+              } else {
+                completer.completeError(
+                  StateError(ev.raw['error']?.toString() ?? 'RPC failed'),
+                );
+              }
             }
           }
 
@@ -1698,6 +1803,7 @@ class AgyController extends ChangeNotifier {
       final split = _splitCascadeId;
       if (split != null && !_watches.containsKey('agent_state_split')) {
         _watchConversation(split, split: true);
+        unawaited(_syncSplitTrajectory(split));
       }
 
       // Start live subscriptions for summaries (local + Cloud), MCP, and plugins.
@@ -1720,7 +1826,9 @@ class AgyController extends ChangeNotifier {
       // Follow-up refresh after cold-start background hydration in language_server.
       _followupTimer?.cancel();
       _followupTimer = Timer(const Duration(seconds: 3), () {
-        if (!_disposed && _serverStatus.isRunning) {
+        if (!_disposed &&
+            context == _serverContext &&
+            _serverStatus.isRunning) {
           unawaited(refreshConversations());
           unawaited(refreshMcpServers());
           unawaited(refreshCustomizations());
@@ -1894,8 +2002,10 @@ class AgyController extends ChangeNotifier {
     _autoLoginProfileId = loginFrom == null ? null : next.activeAccountId;
 
     _followupTimer?.cancel();
+    _followupTimer = null;
     _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
+    _cloudSyncTimer = null;
     _stopWatch('summaries_local');
     _stopWatch('summaries_cloud');
     _stopWatch('mcp_states');
@@ -1907,10 +2017,19 @@ class AgyController extends ChangeNotifier {
     _loginUrl = null;
     _loginInProgress = false;
     _models = const [];
+    _modelModes = const [];
     _quotaGroups = const [];
     _quotaRaw = const {};
     _refreshingQuota = false;
+    _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
+    _localPermissionPreset = null;
+    _permissionSettingsRaw = const {};
+    _remoteControlInfo = const RemoteControlInfo();
+    _cloudEnvironments = const [];
+    _cloudUnavailableReason = null;
     _projects = const [];
+    _conversationRefreshRequest++;
+    _projectSelectionRequest++;
     _conversations = const [];
     _streamedSummaries.clear();
     _sessionCloudConversations.clear();
@@ -1918,6 +2037,7 @@ class AgyController extends ChangeNotifier {
     _activeSelectionRevision++;
     _startingConversations.clear();
     _optimisticSplitStep = null;
+    _splitSelectedModel = null;
     _messageQueues.clear();
     _knownSteps.clear();
     _agentStateEpochs.clear();
@@ -1929,6 +2049,7 @@ class AgyController extends ChangeNotifier {
     _activeCascadeId = null;
     _conversationRunStates.clear();
     _loadingConversation = false;
+    _busy = false;
     _sideQuestions.clear();
     closeSplitConversation(notify: false);
     _activeOpenElsewhere = false;
@@ -1941,7 +2062,17 @@ class AgyController extends ChangeNotifier {
     _activeDiffs = const [];
     _activeContextUsage = null;
     _activeExecutionStatus = '';
-    _localPermissionPreset = null;
+    _lastWaitingStepIndex = -1;
+    _slashCommands = const [];
+    _trackedWorkspaces = const [];
+    _mcpServers = const [];
+    _skills = const [];
+    _rules = const [];
+    _workflows = const [];
+    _customizationTokenBase = const CustomizationTokenBase();
+    _plugins = const [];
+    _triggers = const [];
+    _sidecars = const [];
 
     startServer();
   }
@@ -2308,10 +2439,13 @@ class AgyController extends ChangeNotifier {
     }
     notifyListeners();
     if (saveAsGlobal && _serverStatus.isRunning) {
+      final context = _serverContext;
       try {
         await rpc('UpdatePermissionSettings', {'preset': preset});
+        if (_disposed || context != _serverContext) return;
         await refreshServerSettings();
       } catch (e) {
+        if (_disposed || context != _serverContext) return;
         _lastError = e.toString();
         notifyListeners();
       }
@@ -2667,8 +2801,12 @@ class AgyController extends ChangeNotifier {
   void _ensureCloudSyncTimer(String cascadeId) {
     _cloudSyncTimer?.cancel();
     if (_disposed || !_serverStatus.isRunning) return;
+    final context = _serverContext;
     _cloudSyncTimer = Timer.periodic(const Duration(seconds: 5), (timer) {
-      if (_disposed || _activeCascadeId != cascadeId || !_serverStatus.isRunning) {
+      if (_disposed ||
+          context != _serverContext ||
+          _activeCascadeId != cascadeId ||
+          !_serverStatus.isRunning) {
         timer.cancel();
         return;
       }
@@ -2683,6 +2821,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> _syncActiveTrajectory(String cascadeId) async {
     if (_disposed || !_serverStatus.isRunning || _activeCascadeId != cascadeId) return;
+    final context = _serverContext;
     final revision = _activeSelectionRevision;
     final previous = Map<int, ChatStep>.of(_activeSteps);
     try {
@@ -2692,7 +2831,11 @@ class AgyController extends ChangeNotifier {
         kLanguageServerService,
         const Duration(seconds: 15),
       );
-      if (_disposed || _activeSelectionRevision != revision) return;
+      if (_disposed ||
+          context != _serverContext ||
+          _activeSelectionRevision != revision) {
+        return;
+      }
       final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
       var changed = false;
       var newUserStep = false;
@@ -2753,11 +2896,93 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _syncSplitTrajectory(String cascadeId) async {
+    if (_disposed || !_serverStatus.isRunning || _splitCascadeId != cascadeId) return;
+    final context = _serverContext;
+    final revision = _splitSelectionRevision;
+    final previous = Map<int, ChatStep>.of(_splitSteps);
+    try {
+      final stepsResp = await rpc(
+        'GetCascadeTrajectorySteps',
+        {'cascadeId': cascadeId},
+        kLanguageServerService,
+        const Duration(seconds: 15),
+      );
+      if (_disposed ||
+          context != _serverContext ||
+          _splitSelectionRevision != revision) {
+        return;
+      }
+      final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
+      var changed = false;
+      var newUserStep = false;
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic> && identical(_splitSteps[i], previous[i])) {
+          var step = ChatStep.fromJson(i, item);
+          if (step.kind == ChatStepKind.userInput &&
+              _splitSteps[i]?.kind != ChatStepKind.userInput) {
+            newUserStep = true;
+            step = _confirmUserStep(step, split: true);
+          }
+          _splitSteps[i] = step;
+          changed = true;
+        }
+      }
+      if (_splitSteps.isNotEmpty || rawSteps.isEmpty) {
+        _recordKnownSteps(cascadeId, _splitSteps);
+      }
+      final turnObserved = _hasObservedPendingTurn(cascadeId, _splitSteps.values) ||
+          (newUserStep && previous.isNotEmpty);
+      if (_activeCascadeId != cascadeId) {
+        final summary = _streamedSummaries[cascadeId] ??
+            _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
+        final lastStep = _splitSteps.isNotEmpty
+            ? _splitSteps[_splitSteps.keys.reduce((a, b) => a > b ? a : b)]
+            : null;
+        final summaryCoversLastStep =
+            lastStep?.kind != ChatStepKind.userInput ||
+            (summary != null && summary.stepCount >= _splitSteps.length);
+        if (summary != null &&
+            !summary.notFullyIdle &&
+            !summary.isRunning &&
+            !summary.isWaitingForUser &&
+            summaryCoversLastStep &&
+            (_isConversationGenerating(cascadeId) ||
+                _messageQueues[cascadeId]?.ready == false) &&
+            lastStep?.isRunning != true &&
+            lastStep?.waitingForInteraction != true) {
+          _conversationRunStates[cascadeId] = (status: summary.status, idle: true);
+          _updateQueueReadiness(
+            cascadeId,
+            ready: true,
+            turnObserved: turnObserved,
+          );
+          changed = true;
+        } else if (turnObserved) {
+          _updateQueueReadiness(
+            cascadeId,
+            ready: false,
+            turnObserved: true,
+          );
+        }
+      } else if (turnObserved) {
+        _updateQueueReadiness(
+          cascadeId,
+          ready: false,
+          turnObserved: true,
+        );
+      }
+      if (changed) notifyListeners();
+    } catch (_) {}
+  }
+
   Future<void> openSplitConversation(
     String cascadeId, {
     bool isSideQuestion = false,
   }) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     final revision = ++_splitSelectionRevision;
     _optimisticSplitStep = null;
     _splitCascadeId = cascadeId;
@@ -2771,9 +2996,16 @@ class AgyController extends ChangeNotifier {
     try {
       final rawSteps = await _readTrajectoryHistory(
         cascadeId,
-        isCurrent: () => !_disposed && _splitSelectionRevision == revision,
+        isCurrent: () =>
+            !_disposed &&
+            context == _serverContext &&
+            _splitSelectionRevision == revision,
       );
-      if (_disposed || _splitSelectionRevision != revision) return;
+      if (_disposed ||
+          context != _serverContext ||
+          _splitSelectionRevision != revision) {
+        return;
+      }
       final observedTurn = _mergeTrajectoryHistory(
         _splitSteps,
         rawSteps,
@@ -2812,9 +3044,14 @@ class AgyController extends ChangeNotifier {
   Future<void> cancelSplitRun() async {
     final cid = _splitCascadeId;
     if (cid == null || !_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('CancelCascadeInvocation', {'cascadeId': cid});
-    } catch (_) {}
+    } catch (e) {
+      if (_disposed || context != _serverContext) return;
+      _lastError = e.toString();
+      notifyListeners();
+    }
   }
 
   Map<String, dynamic> _buildMessageRequest({
@@ -2921,6 +3158,7 @@ class AgyController extends ChangeNotifier {
   Future<bool> askSideQuestion(String question) async {
     final trimmed = question.trim();
     if (!_serverStatus.isRunning) return false;
+    final context = _serverContext;
     final selection = _splitSelectionRevision;
     final account = _conversationAccountRevision;
     try {
@@ -2933,7 +3171,11 @@ class AgyController extends ChangeNotifier {
             _settings.activeWorkspaceUri!.isNotEmpty)
           'workspaceUris': [_settings.activeWorkspaceUri!],
       });
-      if (_disposed || _conversationAccountRevision != account) return false;
+      if (_disposed ||
+          context != _serverContext ||
+          _conversationAccountRevision != account) {
+        return false;
+      }
       final newId = resp['cascadeId']?.toString();
       if (newId == null || newId.isEmpty) throw StateError('No side question was created');
       final label = trimmed.isNotEmpty
@@ -2947,13 +3189,18 @@ class AgyController extends ChangeNotifier {
         notifyListeners();
       }
       if (!_disposed &&
+          context == _serverContext &&
           _conversationAccountRevision == account &&
           _sideQuestions.any((e) => e.cascadeId == newId)) {
         await _sendSplitMessageForId(newId, trimmed, selModel);
       }
       return true;
     } catch (e) {
-      if (_disposed || _conversationAccountRevision != account) return false;
+      if (_disposed ||
+          context != _serverContext ||
+          _conversationAccountRevision != account) {
+        return false;
+      }
       _lastError = e.toString();
       notifyListeners();
       return false;
@@ -3031,10 +3278,14 @@ class AgyController extends ChangeNotifier {
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
+    final context = _serverContext;
     final startEpoch = _agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId);
 
-    bool isCurrent() => !_disposed && _activeSelectionRevision == revision;
+    bool isCurrent() =>
+        !_disposed &&
+        context == _serverContext &&
+        _activeSelectionRevision == revision;
     var observedTurn = false;
     try {
       final rawSteps = await _readTrajectoryHistory(cascadeId, isCurrent: isCurrent);
@@ -3075,6 +3326,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> _loadGeneratorMetadata(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     final revision = _activeSelectionRevision;
     try {
       final resp = await rpc(
@@ -3083,7 +3335,11 @@ class AgyController extends ChangeNotifier {
         kLanguageServerService,
         const Duration(seconds: 15),
       );
-      if (_disposed || _activeSelectionRevision != revision) return;
+      if (_disposed ||
+          context != _serverContext ||
+          _activeSelectionRevision != revision) {
+        return;
+      }
       final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
       _ingestGeneratorMetadatas(list);
       notifyListeners();
@@ -3428,6 +3684,7 @@ class AgyController extends ChangeNotifier {
 
   Future<String?> createNewConversation({String? workspaceUri}) async {
     if (!_serverStatus.isRunning) return null;
+    final context = _serverContext;
     final selection = _activeSelectionRevision;
     final account = _conversationAccountRevision;
     try {
@@ -3466,7 +3723,11 @@ class AgyController extends ChangeNotifier {
         },
       };
       final resp = await rpc('StartCascade', body);
-      if (_disposed || account != _conversationAccountRevision) return null;
+      if (_disposed ||
+          context != _serverContext ||
+          account != _conversationAccountRevision) {
+        return null;
+      }
       final id = resp['cascadeId']?.toString();
       if (id != null && id.isNotEmpty) {
         if (isCloud) {
@@ -3484,14 +3745,22 @@ class AgyController extends ChangeNotifier {
           );
         }
         await refreshConversations();
-        if (_disposed || account != _conversationAccountRevision) return null;
+        if (_disposed ||
+            context != _serverContext ||
+            account != _conversationAccountRevision) {
+          return null;
+        }
         if (_activeSelectionRevision == selection) {
           unawaited(selectConversation(id));
         }
       }
       return id;
     } catch (e) {
-      if (_disposed || account != _conversationAccountRevision) return null;
+      if (_disposed ||
+          context != _serverContext ||
+          account != _conversationAccountRevision) {
+        return null;
+      }
       _lastError = e.toString();
       notifyListeners();
       return null;
@@ -3506,6 +3775,7 @@ class AgyController extends ChangeNotifier {
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || !_serverStatus.isRunning) return;
 
+    final context = _serverContext;
     final sourceDraft = captureChatDraft();
     final selectedId = _activeCascadeId;
     final wasActivelyGenerating = selectedId != null && activeGenerating;
@@ -3526,7 +3796,11 @@ class AgyController extends ChangeNotifier {
           notifyListeners();
         }
       }
-      if (_disposed || sourceDraft._accountRevision != _conversationAccountRevision) return;
+      if (_disposed ||
+          context != _serverContext ||
+          sourceDraft._accountRevision != _conversationAccountRevision) {
+        return;
+      }
       if (cascadeId == null) {
         if (_isCurrentDraft(sourceDraft)) {
           final current = _draftTexts[sourceDraft._key] ?? '';
@@ -3680,6 +3954,7 @@ class AgyController extends ChangeNotifier {
     if (_activeCascadeId == cascadeId) _optimisticUserStep = optimistic;
     if (_splitCascadeId == cascadeId) _optimisticSplitStep = optimistic;
 
+    final context = _serverContext;
     try {
       if (_activeCascadeId == cascadeId && activeIsCloud) {
         _ensureCloudSyncTimer(cascadeId);
@@ -3697,6 +3972,7 @@ class AgyController extends ChangeNotifier {
       _scheduleNextPoll();
       final rpcResp = await response;
       if (!_disposed &&
+          context == _serverContext &&
           identical(_messageQueues[cascadeId], queue)) {
         if (queue.pendingTurns.contains(turn) &&
             _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {
@@ -3710,7 +3986,11 @@ class AgyController extends ChangeNotifier {
       }
       return null;
     } catch (e) {
-      if (_disposed || !identical(_messageQueues[cascadeId], queue)) return e;
+      if (_disposed ||
+          context != _serverContext ||
+          !identical(_messageQueues[cascadeId], queue)) {
+        return e;
+      }
       if (queue.pendingTurns.remove(turn) && queue.pendingTurns.isEmpty) {
         queue.ready = queue.readyBeforeSend;
       }
@@ -3725,6 +4005,7 @@ class AgyController extends ChangeNotifier {
   Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) async {
     final id = _activeCascadeId;
     if (id == null || !_serverStatus.isRunning || stepIndex < 0) return false;
+    final context = _serverContext;
     final selection = _activeSelectionRevision;
     try {
       await rpc('RevertToCascadeStep', {
@@ -3732,7 +4013,11 @@ class AgyController extends ChangeNotifier {
         'stepIndex': stepIndex,
         'conversationOnly': conversationOnly,
       });
-      if (_disposed || _activeSelectionRevision != selection) return false;
+      if (_disposed ||
+          context != _serverContext ||
+          _activeSelectionRevision != selection) {
+        return false;
+      }
       final reloads = <Future<void>>[selectConversation(id)];
       if (_splitCascadeId == id) {
         reloads.add(
@@ -3740,9 +4025,15 @@ class AgyController extends ChangeNotifier {
         );
       }
       await Future.wait(reloads);
-      return !_disposed && _activeSelectionRevision == selection + 1;
+      return !_disposed &&
+          context == _serverContext &&
+          _activeSelectionRevision == selection + 1;
     } catch (e) {
-      if (_disposed || _activeSelectionRevision != selection) return false;
+      if (_disposed ||
+          context != _serverContext ||
+          _activeSelectionRevision != selection) {
+        return false;
+      }
       _lastError = e.toString();
       notifyListeners();
       return false;
@@ -3767,6 +4058,7 @@ class AgyController extends ChangeNotifier {
     bool? archived,
   }) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('UpdateConversationAnnotations', {
         'cascadeId': cascadeId,
@@ -3778,8 +4070,10 @@ class AgyController extends ChangeNotifier {
           'archived': ?archived,
         },
       });
+      if (_disposed || context != _serverContext) return;
       await refreshConversations();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -3804,9 +4098,11 @@ class AgyController extends ChangeNotifier {
   Future<void> cancelActiveCascade() async {
     final id = _activeCascadeId;
     if (id == null || !_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('CancelCascadeInvocation', {'cascadeId': id});
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -3814,10 +4110,15 @@ class AgyController extends ChangeNotifier {
 
   Future<void> deleteConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     final account = _conversationAccountRevision;
     try {
       await rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
-      if (_disposed || account != _conversationAccountRevision) return;
+      if (_disposed ||
+          context != _serverContext ||
+          account != _conversationAccountRevision) {
+        return;
+      }
       _streamedSummaries.remove(cascadeId);
       _sessionCloudConversations.remove(cascadeId);
       _messageQueues.remove(cascadeId);
@@ -3833,6 +4134,11 @@ class AgyController extends ChangeNotifier {
       notifyListeners();
       await refreshConversations();
     } catch (e) {
+      if (_disposed ||
+          context != _serverContext ||
+          account != _conversationAccountRevision) {
+        return;
+      }
       _lastError = e.toString();
       notifyListeners();
     }
@@ -3846,19 +4152,31 @@ class AgyController extends ChangeNotifier {
 
   Future<void> forkConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     final selection = _activeSelectionRevision;
     final account = _conversationAccountRevision;
     try {
       final resp = await rpc('ForkConversation', {'cascadeId': cascadeId});
       final newId = resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
-      if (_disposed || _conversationAccountRevision != account) return;
+      if (_disposed ||
+          context != _serverContext ||
+          _conversationAccountRevision != account) {
+        return;
+      }
       await refreshConversations();
-      if (!_disposed && _activeSelectionRevision == selection &&
-          newId != null && newId.isNotEmpty) {
+      if (!_disposed &&
+          context == _serverContext &&
+          _activeSelectionRevision == selection &&
+          newId != null &&
+          newId.isNotEmpty) {
         await selectConversation(newId);
       }
     } catch (e) {
-      if (_disposed || _conversationAccountRevision != account) return;
+      if (_disposed ||
+          context != _serverContext ||
+          _conversationAccountRevision != account) {
+        return;
+      }
       _lastError = e.toString();
       notifyListeners();
     }
@@ -3872,10 +4190,13 @@ class AgyController extends ChangeNotifier {
 
   Future<String?> exportConversationMarkdown(String cascadeId) async {
     if (!_serverStatus.isRunning) return null;
+    final context = _serverContext;
     try {
       final resp = await rpc('ConvertTrajectoryToMarkdown', {'cascadeId': cascadeId});
+      if (_disposed || context != _serverContext) return null;
       return resp['markdown']?.toString();
     } catch (e) {
+      if (_disposed || context != _serverContext) return null;
       _lastError = e.toString();
       notifyListeners();
       return null;
@@ -3888,6 +4209,7 @@ class AgyController extends ChangeNotifier {
   }) async {
     final id = _activeCascadeId;
     if (id == null || !_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('HandleCascadeUserInteraction', {
         'cascadeId': id,
@@ -3898,6 +4220,7 @@ class AgyController extends ChangeNotifier {
         },
       });
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -3906,10 +4229,16 @@ class AgyController extends ChangeNotifier {
   Future<void> refreshActiveDiffs() async {
     final id = _activeCascadeId;
     if (id == null || !_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final request = ++_diffRequest;
       final resp = await rpc('GetTrajectoryFileDiffs', {'conversationId': id});
-      if (_disposed || _activeCascadeId != id || request != _diffRequest) return;
+      if (_disposed ||
+          context != _serverContext ||
+          _activeCascadeId != id ||
+          request != _diffRequest) {
+        return;
+      }
       final raw = resp['diffs'] as List<dynamic>? ?? const [];
       _activeDiffs = raw
           .whereType<Map<String, dynamic>>()
@@ -4136,8 +4465,10 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshWorkspaces() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final resp = await rpc('GetWorkspaceInfos');
+      if (_disposed || context != _serverContext) return;
       final infos = resp['workspaceInfos'] as List<dynamic>? ?? const [];
       final uris = <String>[];
       for (final info in infos) {
@@ -4153,6 +4484,7 @@ class AgyController extends ChangeNotifier {
 
       try {
         final cmds = await rpc('GetSlashCommands');
+        if (_disposed || context != _serverContext) return;
         final rawCmds = cmds['commands'] as List<dynamic>? ?? const [];
         _slashCommands = rawCmds
             .whereType<Map<String, dynamic>>()
@@ -4160,6 +4492,7 @@ class AgyController extends ChangeNotifier {
             .where((c) => c.name.length > 1)
             .toList();
       } catch (_) {}
+      if (_disposed || context != _serverContext) return;
       notifyListeners();
     } catch (_) {}
   }
@@ -4176,6 +4509,7 @@ class AgyController extends ChangeNotifier {
   Future<void> openWorkspace(String fsPathOrUri) async {
     final uri = pathToFileUri(fsPathOrUri);
     _resetWorkspaceWatch();
+    final context = _serverContext;
     final generation = _workspaceGeneration;
     _directoryRequest++;
     if (_settings.activeWorkspaceUri != uri) _openRequest++;
@@ -4194,12 +4528,16 @@ class AgyController extends ChangeNotifier {
       _trackedWorkspaces = [uri, ..._trackedWorkspaces];
     }
 
-    if (!_disposed && generation == _workspaceGeneration && _serverStatus.isRunning) {
+    if (!_disposed &&
+        context == _serverContext &&
+        generation == _workspaceGeneration &&
+        _serverStatus.isRunning) {
       unawaited(
         rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((_) => <String, dynamic>{}),
       );
       await loadDirectory(uri);
       if (_disposed ||
+          context != _serverContext ||
           generation != _workspaceGeneration ||
           _settings.activeWorkspaceUri != uri ||
           !_serverStatus.isRunning) {
@@ -4220,13 +4558,16 @@ class AgyController extends ChangeNotifier {
 
   Future<void> loadDirectory(String dirUri) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     final request = ++_directoryRequest;
     final generation = _workspaceGeneration;
     if (_currentDirUri != dirUri) _dirEntries = const [];
     _currentDirUri = dirUri;
     notifyListeners();
     bool isCurrent() => !_disposed &&
-        request == _directoryRequest && generation == _workspaceGeneration;
+        context == _serverContext &&
+        request == _directoryRequest &&
+        generation == _workspaceGeneration;
     try {
       final resp = await rpc('ReadDir', {
         'uri': dirUri,
@@ -4310,6 +4651,8 @@ class AgyController extends ChangeNotifier {
       return;
     }
 
+    final serverContext = _serverContext;
+    var usedServer = false;
     try {
       final edit = _fileEdits[key];
       List<int>? base;
@@ -4323,6 +4666,7 @@ class AgyController extends ChangeNotifier {
         target = edit.target ?? target;
         remote = edit.remote;
       } else if (_serverStatus.isRunning) {
+        usedServer = true;
         base = await _readServerFile(normalizedUri);
         remote = base != null && sizeBytes == null && !File(fsPath).existsSync();
         text = base == null ? '' : utf8.decode(base, allowMalformed: true);
@@ -4331,7 +4675,11 @@ class AgyController extends ChangeNotifier {
         base = await localFile.exists() ? await localFile.readAsBytes() : null;
         text = base == null ? '' : utf8.decode(base, allowMalformed: true);
       }
-      if (_disposed || request != _openRequest) return;
+      if (_disposed ||
+          request != _openRequest ||
+          (usedServer && serverContext != _serverContext)) {
+        return;
+      }
       if (workingTreeRevision != _workingTreeRevision) {
         return await openFile(fileUri, recordHistory: false);
       }
@@ -4359,7 +4707,11 @@ class AgyController extends ChangeNotifier {
       _openedFileSizeBytes = sizeBytes ?? text.length;
       notifyListeners();
     } catch (e) {
-      if (_disposed || request != _openRequest) return;
+      if (_disposed ||
+          request != _openRequest ||
+          (usedServer && serverContext != _serverContext)) {
+        return;
+      }
       _lastError = e.toString();
       notifyListeners();
     }
@@ -4502,6 +4854,7 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> searchFilesInWorkspace(String query) async {
+    final context = _serverContext;
     final requestId = ++_fileSearchRequestId;
     final ws = _settings.activeWorkspaceUri;
     final trimmedQuery = query.trim();
@@ -4523,6 +4876,7 @@ class AgyController extends ChangeNotifier {
           .toList();
     } catch (_) {}
     if (_disposed ||
+        context != _serverContext ||
         requestId != _fileSearchRequestId ||
         ws != _settings.activeWorkspaceUri) {
       return;
@@ -4573,10 +4927,13 @@ class AgyController extends ChangeNotifier {
   Future<String?> generateCommitMessage() async {
     final ws = _settings.activeWorkspaceUri;
     if (ws == null || !_serverStatus.isRunning) return null;
+    final context = _serverContext;
     try {
       final resp = await rpc('GenerateCommitMessage', {'workspaceUri': ws});
+      if (_disposed || context != _serverContext) return null;
       return resp['message']?.toString() ?? resp['commitMessage']?.toString();
     } catch (e) {
+      if (_disposed || context != _serverContext) return null;
       _lastError = e.toString();
       notifyListeners();
       return null;
@@ -4668,18 +5025,24 @@ class AgyController extends ChangeNotifier {
     if (_gitWorkingTreeBusy || _savingFiles.isNotEmpty) {
       return (ok: false, output: 'Wait for the current file or Git operation to finish');
     }
+    final context = _serverContext;
+    final workspaceGeneration = _workspaceGeneration;
     _gitWorkingTreeBusy = true;
     notifyListeners();
     try {
       final result = await _runGit(args, repo: repo);
-      if (!_disposed) {
+      if (!_disposed &&
+          context == _serverContext &&
+          workspaceGeneration == _workspaceGeneration) {
         _workingTreeRevision++;
         _refreshFileAfterGit(repo);
         await refreshActiveDiffs();
       }
       return result;
     } finally {
-      _gitWorkingTreeBusy = false;
+      if (context == _serverContext) {
+        _gitWorkingTreeBusy = false;
+      }
       if (!_disposed) notifyListeners();
     }
   }
@@ -5032,8 +5395,10 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshMcpServers() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final resp = await rpc('GetMcpServerStates');
+      if (_disposed || context != _serverContext) return;
       final states = resp['states'] as List<dynamic>? ?? const [];
       _mcpServers = states
           .whereType<Map<String, dynamic>>()
@@ -5045,10 +5410,13 @@ class AgyController extends ChangeNotifier {
 
   Future<void> reloadMcpServers() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('RefreshMcpServers');
+      if (_disposed || context != _serverContext) return;
       await refreshMcpServers();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -5056,6 +5424,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> startMcpOAuthSignIn(McpServerItem server) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       if (server.authUrl.isNotEmpty) {
         await _launchExternalUrl(server.authUrl);
@@ -5064,12 +5433,15 @@ class AgyController extends ChangeNotifier {
       final resp = await rpc('StartMcpOAuthSignIn', {
         'serverName': server.name,
       });
+      if (_disposed || context != _serverContext) return;
       final url = (resp['authUrl'] ?? resp['url'] ?? '').toString().trim();
       if (url.isNotEmpty) {
         await _launchExternalUrl(url);
+        if (_disposed || context != _serverContext) return;
       }
       await refreshMcpServers();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -5077,13 +5449,16 @@ class AgyController extends ChangeNotifier {
 
   Future<void> toggleMcpServer(String serverName, bool enable) async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       await rpc('ToggleMcpServer', {
         'serverName': serverName,
         'enable': enable,
       });
+      if (_disposed || context != _serverContext) return;
       await refreshMcpServers();
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -5091,38 +5466,49 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshCustomizations() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final sResp = await rpc('GetAllSkills');
+      if (_disposed || context != _serverContext) return;
       _skills = (sResp['skills'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map((e) => CustomizationItem.fromWorkflowSpec('skill', e))
           .toList();
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     try {
       final rResp = await rpc('GetAllRules');
+      if (_disposed || context != _serverContext) return;
       _rules = (rResp['memories'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(CustomizationItem.fromRule)
           .toList();
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     try {
       final wResp = await rpc('GetAllWorkflows');
+      if (_disposed || context != _serverContext) return;
       _workflows = (wResp['workflows'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map((e) => CustomizationItem.fromWorkflowSpec('workflow', e))
           .toList();
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     try {
       final tResp = await rpc('GetTokenBase', const <String, dynamic>{});
+      if (_disposed || context != _serverContext) return;
       _customizationTokenBase = CustomizationTokenBase.fromJson(tResp);
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     notifyListeners();
   }
 
   Future<void> refreshPlugins() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final resp = await rpc('GetAllPlugins');
+      if (_disposed || context != _serverContext) return;
       _plugins = (resp['plugins'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(PluginItem.fromJson)
@@ -5133,23 +5519,29 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshTriggersAndSidecars() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final tResp = await rpc('ListTriggers');
+      if (_disposed || context != _serverContext) return;
       _triggers = (tResp['triggers'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     try {
       final sResp = await rpc('GetSidecars');
+      if (_disposed || context != _serverContext) return;
       _sidecars = (sResp['sidecars'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     notifyListeners();
   }
 
   Future<void> refreshCloudEnvironments() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     try {
       final resp = await rpc(
         'ListEnvironments',
@@ -5157,6 +5549,7 @@ class AgyController extends ChangeNotifier {
         kLanguageServerService,
         const Duration(seconds: 10),
       );
+      if (_disposed || context != _serverContext) return;
       final list = (resp['environments'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(CloudEnvironmentInfo.fromJson)
@@ -5167,6 +5560,7 @@ class AgyController extends ChangeNotifier {
           ? 'No active Cloud sandbox (Capsule) environments returned for this account.'
           : null;
     } catch (e) {
+      if (_disposed || context != _serverContext) return;
       _cloudEnvironments = const [];
       final msg = e.toString().toLowerCase();
       if (msg.contains('unimplemented')) {
@@ -5181,14 +5575,18 @@ class AgyController extends ChangeNotifier {
 
   Future<void> refreshServerSettings() async {
     if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
     unawaited(loadGeminiUserSettings());
     try {
-      _permissionSettingsRaw = await rpc('GetPermissionSettings');
+      final ps = await rpc('GetPermissionSettings');
+      if (_disposed || context != _serverContext) return;
+      _permissionSettingsRaw = ps;
       final gp = _permissionSettingsRaw['globalPreset']?.toString() ?? '';
       if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
         _globalPermissionPreset = gp;
       }
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     try {
       final rc = await rpc(
         'GetRemoteControlInfo',
@@ -5196,8 +5594,10 @@ class AgyController extends ChangeNotifier {
         kLanguageServerService,
         const Duration(seconds: 8),
       );
+      if (_disposed || context != _serverContext) return;
       _remoteControlInfo = RemoteControlInfo.fromJson(rc);
     } catch (_) {}
+    if (_disposed || context != _serverContext) return;
     unawaited(refreshCloudEnvironments());
     notifyListeners();
   }
@@ -5207,6 +5607,7 @@ class AgyController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _handleStreamMessage(String streamId, Map<String, dynamic> payload) {
+    if (_disposed || !_serverStatus.isRunning) return;
     if (streamId == 'agent_state_split') {
       final update = payload['update'] as Map<String, dynamic>?;
       final splitId = _splitCascadeId;
@@ -5593,9 +5994,10 @@ class AgyController extends ChangeNotifier {
   }
 
   void _clearPendingRpcs(String reason) {
-    for (final c in _pendingRpcs.values) {
-      if (!c.isCompleted) {
-        c.completeError(StateError(reason));
+    for (final pending in _pendingRpcs.values) {
+      pending.timer.cancel();
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(StateError(reason));
       }
     }
     _pendingRpcs.clear();
