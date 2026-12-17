@@ -149,11 +149,8 @@ pub unsafe extern "C" fn agy_core_rpc_async(
     let svc = read_c_str(service);
     let m = read_c_str(method);
     let body = read_c_str(body_json);
-    match get_service() {
-        Ok(s) => {
-            s.rpc_async(rid, svc, m, body);
-            ok_json(true)
-        }
+    match get_service().and_then(|s| s.rpc_async(rid, svc, m, body).map_err(|e| e.to_string())) {
+        Ok(()) => ok_json(true),
         Err(e) => err_json(e),
     }
 }

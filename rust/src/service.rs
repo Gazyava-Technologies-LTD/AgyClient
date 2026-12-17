@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
-use tokio::sync::{watch, Notify};
+use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 use crate::config::{
@@ -21,13 +21,18 @@ use crate::server::{
 };
 
 const MAX_EVENT_QUEUE: usize = 1024;
+const MAX_PENDING_RPCS: usize = 32;
 const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
 // Let each subscription queue at least one full frame while reserving space for others.
 const MAX_STREAM_BYTES_PER_ID: usize = MAX_CONNECT_FRAME_BYTES;
 const MAX_STREAM_BYTES: usize = MAX_STREAM_BYTES_PER_ID * 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum CoreEvent {
     ServerStatus {
         status: ServerStatus,
@@ -81,6 +86,7 @@ struct StreamBacklog {
 struct QueuedEvent {
     event: CoreEvent,
     stream_bytes: usize,
+    rpc_slot: Option<OwnedSemaphorePermit>,
 }
 
 #[derive(Default)]
@@ -142,8 +148,17 @@ impl EventQueue {
         self.events.push_back(QueuedEvent {
             event,
             stream_bytes,
+            rpc_slot: None,
         });
         None
+    }
+
+    fn push_rpc_result(&mut self, event: CoreEvent, slot: OwnedSemaphorePermit) {
+        self.events.push_back(QueuedEvent {
+            event,
+            stream_bytes: 0,
+            rpc_slot: Some(slot),
+        });
     }
 
     fn discard_previous_server_events(&mut self) {
@@ -162,6 +177,7 @@ impl EventQueue {
         for QueuedEvent {
             event,
             stream_bytes,
+            rpc_slot: _rpc_slot,
         } in self.events.drain(..count)
         {
             match &event {
@@ -243,6 +259,7 @@ pub struct AgyService {
     logs: Arc<Mutex<VecDeque<String>>>,
     events: Arc<Mutex<EventQueue>>,
     streams: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
+    rpc_slots: Arc<Semaphore>,
 }
 
 impl AgyService {
@@ -263,6 +280,7 @@ impl AgyService {
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             events: Arc::new(Mutex::new(EventQueue::default())),
             streams: Arc::new(Mutex::new(HashMap::new())),
+            rpc_slots: Arc::new(Semaphore::new(MAX_PENDING_RPCS)),
         })
     }
 
@@ -272,10 +290,6 @@ impl AgyService {
                 tracing::error!("stream event sent without backpressure");
             }
         }
-    }
-
-    fn push_event(&self, event: CoreEvent) {
-        Self::push_event_into(&self.events, event);
     }
 
     async fn push_stream_event_into(
@@ -438,14 +452,23 @@ impl AgyService {
     }
 
     pub fn rpc_unary(&self, service: &str, method: &str, body_json: &str) -> CoreResult<Value> {
+        let _slot = self.reserve_rpc(body_json)?;
         let client = self.current_client()?;
         let body: Value = if body_json.trim().is_empty() {
             json!({})
         } else {
             serde_json::from_str(body_json)?
         };
-        self.rt
-            .block_on(client.call_unary(service, method, &body))
+        self.rt.block_on(client.call_unary(service, method, &body))
+    }
+
+    fn reserve_rpc(&self, body_json: &str) -> CoreResult<OwnedSemaphorePermit> {
+        crate::connect::check_rpc_body_size(body_json.len(), "request")?;
+        self.rpc_slots.clone().try_acquire_owned().map_err(|_| {
+            CoreError::Transport(
+                "too many pending RPCs; try again after polling events".to_string(),
+            )
+        })
     }
 
     pub fn rpc_async(
@@ -454,62 +477,51 @@ impl AgyService {
         service: String,
         method: String,
         body_json: String,
-    ) {
-        let client = match self.current_client() {
-            Ok(c) => c,
-            Err(e) => {
-                self.push_event(CoreEvent::RpcResult {
-                    request_id,
-                    ok: false,
-                    data: None,
-                    error: Some(e.to_string()),
-                });
-                return;
-            }
-        };
-        let body: Value = if body_json.trim().is_empty() {
-            json!({})
-        } else {
-            match serde_json::from_str(&body_json) {
-                Ok(v) => v,
-                Err(e) => {
-                    self.push_event(CoreEvent::RpcResult {
-                        request_id,
-                        ok: false,
-                        data: None,
-                        error: Some(format!("invalid json body: {e}")),
-                    });
-                    return;
-                }
-            }
-        };
+    ) -> CoreResult<()> {
+        let slot = self.reserve_rpc(&body_json)?;
+        let client = self.current_client();
         let events = Arc::clone(&self.events);
-        self.rt.spawn(async move {
-            match client.call_unary(&service, &method, &body).await {
-                Ok(val) => {
-                    Self::push_event_into(
-                        &events,
-                        CoreEvent::RpcResult {
-                            request_id,
-                            ok: true,
-                            data: Some(val),
-                            error: None,
-                        },
-                    );
-                }
-                Err(e) => {
-                    Self::push_event_into(
-                        &events,
-                        CoreEvent::RpcResult {
-                            request_id,
-                            ok: false,
-                            data: None,
-                            error: Some(e.to_string()),
-                        },
-                    );
-                }
+        let complete = move |result: CoreResult<Value>| {
+            let (data, error) = match result {
+                Ok(value) => (Some(value), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            if let Ok(mut queue) = events.lock() {
+                queue.push_rpc_result(
+                    CoreEvent::RpcResult {
+                        request_id,
+                        ok: data.is_some(),
+                        data,
+                        error,
+                    },
+                    slot,
+                );
             }
+        };
+
+        let client = match client {
+            Ok(client) => client,
+            Err(error) => {
+                complete(Err(error));
+                return Ok(());
+            }
+        };
+        self.rt.spawn(async move {
+            let result = async {
+                let body = if body_json.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&body_json).map_err(|error| {
+                        CoreError::InvalidInput(format!("invalid json body: {error}"))
+                    })?
+                };
+                drop(body_json);
+                client.call_unary(&service, &method, &body).await
+            }
+            .await;
+            complete(result);
         });
+        Ok(())
     }
 
     pub fn start_server_async(&self, opts: StartServerOptions) {
@@ -1067,12 +1079,14 @@ mod tests {
                 .any(|line| line.ends_with("/stopped/queued"))
                 .then_some(())
         });
-        service.rpc_async(
-            "request".to_string(),
-            String::new(),
-            String::new(),
-            String::new(),
-        );
+        service
+            .rpc_async(
+                "request".to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+            .unwrap();
 
         service.stop_server().unwrap();
         std::fs::write(path.with_extension("emit"), "").unwrap();
@@ -1138,19 +1152,28 @@ mod tests {
     #[test]
     fn log_burst_preserves_rpc_result_and_status() {
         let service = AgyService::new().unwrap();
-        service.push_event(CoreEvent::RpcResult {
-            request_id: "req_1".to_string(),
-            ok: true,
-            data: Some(json!({"saved": true})),
-            error: None,
-        });
-        service.push_event(CoreEvent::ServerStatus {
-            status: ServerStatus::default(),
-        });
+        AgyService::push_event_into(
+            &service.events,
+            CoreEvent::RpcResult {
+                request_id: "req_1".to_string(),
+                ok: true,
+                data: Some(json!({"saved": true})),
+                error: None,
+            },
+        );
+        AgyService::push_event_into(
+            &service.events,
+            CoreEvent::ServerStatus {
+                status: ServerStatus::default(),
+            },
+        );
         for index in 0..MAX_EVENT_QUEUE + 10 {
-            service.push_event(CoreEvent::LogLine {
-                line: index.to_string(),
-            });
+            AgyService::push_event_into(
+                &service.events,
+                CoreEvent::LogLine {
+                    line: index.to_string(),
+                },
+            );
         }
 
         let mut batch = service.poll_events().into_iter();
@@ -1169,6 +1192,25 @@ mod tests {
             logs += batch.len();
         }
         assert_eq!(logs, MAX_EVENT_QUEUE);
+    }
+
+    #[test]
+    fn rpc_slots_remain_reserved_for_undelivered_results() {
+        let service = AgyService::new().unwrap();
+        let enqueue = |id: usize| {
+            service.rpc_async(id.to_string(), String::new(), String::new(), String::new())
+        };
+        for id in 0..MAX_PENDING_RPCS {
+            enqueue(id).unwrap();
+        }
+        let error = enqueue(MAX_PENDING_RPCS).unwrap_err();
+        assert!(error.to_string().contains("too many pending RPCs"));
+        assert_eq!(service.poll_events().len(), MAX_PENDING_RPCS);
+        enqueue(MAX_PENDING_RPCS).unwrap();
+        assert!(matches!(
+            service.poll_events().as_slice(),
+            [CoreEvent::RpcResult { ok: false, .. }]
+        ));
     }
 
     #[cfg(unix)]
