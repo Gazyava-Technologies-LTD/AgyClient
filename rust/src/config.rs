@@ -252,13 +252,13 @@ pub fn save_settings(
     }
 
     let (mut document, mut settings) = settings_document(&path)?;
-    let before = serde_json::to_value(before).map_err(invalid_settings)?;
-    let after = serde_json::to_value(after).map_err(invalid_settings)?;
-    let changes = after
+    let before_value = serde_json::to_value(before).map_err(invalid_settings)?;
+    let after_value = serde_json::to_value(after).map_err(invalid_settings)?;
+    let changes = after_value
         .as_object()
         .expect("settings serialize as an object")
         .iter()
-        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .filter(|(key, value)| before_value.get(*key) != Some(*value))
         .collect::<Vec<_>>();
     if changes.is_empty() {
         return Ok(settings);
@@ -268,20 +268,14 @@ pub fn save_settings(
         let merged = match key.as_str() {
             "accounts" => merge_accounts(
                 document.get(key),
-                before[key].as_array().expect("accounts serialize as an array"),
+                before_value[key].as_array().expect("accounts serialize as an array"),
                 value.as_array().expect("accounts serialize as an array"),
             ),
-            "recentWorkspaces" => {
-                let mut recent = after[key].as_array().cloned().unwrap_or_default();
-                for uri in &settings.recent_workspaces {
-                    let uri = Value::String(uri.clone());
-                    if !recent.contains(&uri) {
-                        recent.push(uri);
-                    }
-                }
-                recent.truncate(12);
-                Value::Array(recent)
-            }
+            "recentWorkspaces" => merge_recent_workspaces(
+                &settings.recent_workspaces,
+                &before.recent_workspaces,
+                &after.recent_workspaces,
+            ),
             _ => value.clone(),
         };
         document.insert(key.clone(), merged);
@@ -301,6 +295,58 @@ pub fn save_settings(
     temporary.as_file().sync_all()?;
     temporary.persist(&path).map_err(|error| error.error)?;
     Ok(settings)
+}
+
+const MAX_RECENT_WORKSPACES: usize = 12;
+
+fn merge_recent_workspaces(disk: &[String], before: &[String], after: &[String]) -> Value {
+    let mut kept_after = Vec::with_capacity(after.len());
+    for uri in after {
+        if (!before.contains(uri) || disk.contains(uri)) && !kept_after.contains(uri) {
+            kept_after.push(uri.clone());
+        }
+    }
+
+    let first_shared_disk_idx = disk.iter().position(|uri| kept_after.contains(uri));
+    let mut front_from_disk = Vec::new();
+    let mut trailing_from_disk = Vec::new();
+    for (idx, uri) in disk.iter().enumerate() {
+        if before.contains(uri)
+            || kept_after.contains(uri)
+            || front_from_disk.contains(uri)
+            || trailing_from_disk.contains(uri)
+        {
+            continue;
+        }
+        if first_shared_disk_idx.is_some_and(|shared| idx < shared) {
+            front_from_disk.push(uri.clone());
+        } else {
+            trailing_from_disk.push(uri.clone());
+        }
+    }
+
+    let insert_at = kept_after
+        .iter()
+        .position(|uri| before.contains(uri))
+        .unwrap_or(kept_after.len());
+
+    let mut merged = Vec::with_capacity(
+        kept_after.len() + front_from_disk.len() + trailing_from_disk.len(),
+    );
+    merged.extend_from_slice(&kept_after[..insert_at]);
+    merged.extend(front_from_disk);
+    merged.extend_from_slice(&kept_after[insert_at..]);
+    merged.extend(trailing_from_disk);
+
+    while merged.len() > MAX_RECENT_WORKSPACES {
+        if let Some(evict_idx) = merged.iter().rposition(|uri| before.contains(uri)) {
+            merged.remove(evict_idx);
+        } else {
+            merged.pop();
+        }
+    }
+
+    Value::Array(merged.into_iter().map(Value::String).collect())
 }
 
 fn merge_accounts(current: Option<&Value>, before: &[Value], after: &[Value]) -> Value {

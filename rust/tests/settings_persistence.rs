@@ -69,3 +69,154 @@ fn invalid_settings_survive_a_failed_save_byte_for_byte() {
         assert_eq!(fs::read_to_string(&path).unwrap(), previous);
     }
 }
+
+#[test]
+fn deleting_a_recent_workspace_keeps_it_deleted_on_save_and_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = settings_file_path(Some(directory.path()));
+    fs::write(
+        &path,
+        r#"{"recentWorkspaces":["file:///a","file:///b","file:///c"]}"#,
+    )
+    .unwrap();
+
+    let before = ClientSettings {
+        recent_workspaces: vec![
+            "file:///a".to_string(),
+            "file:///b".to_string(),
+            "file:///c".to_string(),
+        ],
+        ..ClientSettings::default()
+    };
+    let after = ClientSettings {
+        recent_workspaces: vec!["file:///a".to_string(), "file:///c".to_string()],
+        ..before.clone()
+    };
+
+    let saved = save_settings(Some(directory.path()), &before, &after).unwrap();
+    assert_eq!(saved.recent_workspaces, vec!["file:///a", "file:///c"]);
+    let reloaded = load_settings(Some(directory.path())).unwrap();
+    assert_eq!(reloaded.recent_workspaces, vec!["file:///a", "file:///c"]);
+
+    // Deleting a stale item while another writer concurrently prepended a new workspace
+    // must keep the deleted item removed while preserving the concurrent disk addition.
+    fs::write(
+        &path,
+        r#"{"recentWorkspaces":["file:///d","file:///a","file:///c"]}"#,
+    )
+    .unwrap();
+    let stale_before = reloaded;
+    let delete_a = ClientSettings {
+        recent_workspaces: vec!["file:///c".to_string()],
+        ..stale_before.clone()
+    };
+    let saved = save_settings(Some(directory.path()), &stale_before, &delete_a).unwrap();
+    assert_eq!(saved.recent_workspaces, vec!["file:///d", "file:///c"]);
+    let reloaded = load_settings(Some(directory.path())).unwrap();
+    assert_eq!(reloaded.recent_workspaces, vec!["file:///d", "file:///c"]);
+}
+
+#[test]
+fn clearing_all_recent_workspaces_keeps_list_empty() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = settings_file_path(Some(directory.path()));
+    fs::write(&path, r#"{"recentWorkspaces":["file:///a","file:///b"]}"#).unwrap();
+
+    let before = ClientSettings {
+        recent_workspaces: vec!["file:///a".to_string(), "file:///b".to_string()],
+        ..ClientSettings::default()
+    };
+    let after = ClientSettings {
+        recent_workspaces: Vec::new(),
+        ..before.clone()
+    };
+
+    let saved = save_settings(Some(directory.path()), &before, &after).unwrap();
+    assert!(saved.recent_workspaces.is_empty());
+    let reloaded = load_settings(Some(directory.path())).unwrap();
+    assert!(reloaded.recent_workspaces.is_empty());
+    let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["recentWorkspaces"], serde_json::json!([]));
+}
+
+#[test]
+fn concurrent_recent_workspace_addition_is_preserved_alongside_local_addition() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = settings_file_path(Some(directory.path()));
+
+    // Basic concurrent addition alongside a local addition.
+    fs::write(
+        &path,
+        r#"{"recentWorkspaces":["file:///other","file:///shared"]}"#,
+    )
+    .unwrap();
+    let before = ClientSettings {
+        recent_workspaces: vec!["file:///shared".to_string()],
+        ..ClientSettings::default()
+    };
+    let after = ClientSettings {
+        recent_workspaces: vec!["file:///local".to_string(), "file:///shared".to_string()],
+        ..before.clone()
+    };
+    let saved = save_settings(Some(directory.path()), &before, &after).unwrap();
+    assert_eq!(
+        saved.recent_workspaces,
+        vec!["file:///local", "file:///other", "file:///shared"]
+    );
+    assert_eq!(
+        load_settings(Some(directory.path())).unwrap().recent_workspaces,
+        saved.recent_workspaces
+    );
+
+    // At the 12-item cap, concurrent disk addition (whether prepended or appended)
+    // must not be dropped when merging with a 12-item local addition.
+    let initial: Vec<String> = (0..12).map(|i| format!("file:///w{i}")).collect();
+    let mut disk_prepended = vec!["file:///new_from_other".to_string()];
+    disk_prepended.extend(initial.iter().take(11).cloned());
+    let mut local_prepended = vec!["file:///new_local".to_string()];
+    local_prepended.extend(initial.iter().take(11).cloned());
+
+    fs::write(
+        &path,
+        serde_json::json!({ "recentWorkspaces": disk_prepended }).to_string(),
+    )
+    .unwrap();
+    let full_before = ClientSettings {
+        recent_workspaces: initial.clone(),
+        ..ClientSettings::default()
+    };
+    let full_after = ClientSettings {
+        recent_workspaces: local_prepended.clone(),
+        ..full_before.clone()
+    };
+    let saved_full = save_settings(Some(directory.path()), &full_before, &full_after).unwrap();
+    assert_eq!(saved_full.recent_workspaces.len(), 12);
+    assert_eq!(
+        &saved_full.recent_workspaces[..2],
+        ["file:///new_local", "file:///new_from_other"]
+    );
+    assert_eq!(
+        load_settings(Some(directory.path())).unwrap().recent_workspaces,
+        saved_full.recent_workspaces
+    );
+
+    let mut disk_appended: Vec<String> = initial.iter().take(11).cloned().collect();
+    disk_appended.push("file:///new_from_other_tail".to_string());
+    fs::write(
+        &path,
+        serde_json::json!({ "recentWorkspaces": disk_appended }).to_string(),
+    )
+    .unwrap();
+    let saved_tail = save_settings(Some(directory.path()), &full_before, &full_after).unwrap();
+    assert_eq!(saved_tail.recent_workspaces.len(), 12);
+    assert!(saved_tail
+        .recent_workspaces
+        .contains(&"file:///new_local".to_string()));
+    assert!(saved_tail
+        .recent_workspaces
+        .contains(&"file:///new_from_other_tail".to_string()));
+    assert_eq!(
+        load_settings(Some(directory.path())).unwrap().recent_workspaces,
+        saved_tail.recent_workspaces
+    );
+}
