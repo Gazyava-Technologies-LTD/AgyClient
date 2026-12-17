@@ -52,7 +52,18 @@ class QueuedChatMessage {
 class _ConversationMessageQueue {
   final List<QueuedChatMessage> messages = [];
   bool ready = false;
-  bool awaitingTurn = false;
+  final Set<Object> pendingTurns = {};
+  bool readyBeforeSend = false;
+  int inFlight = 0;
+}
+
+class ChatDraftTarget {
+  const ChatDraftTarget._(this._cascadeId, this._key, this._revision, this._accountRevision);
+
+  final String? _cascadeId;
+  final String _key;
+  final int _revision;
+  final int _accountRevision;
 }
 
 class AgyController extends ChangeNotifier {
@@ -131,15 +142,18 @@ class AgyController extends ChangeNotifier {
   String? _activeCascadeId;
   String? _splitCascadeId;
   bool _splitIsSideQuestion = false;
-  String _splitRunStatus = '';
+  int _splitSelectionRevision = 0;
+  int _activeSelectionRevision = 0;
+  int _conversationAccountRevision = 0;
+  final Set<String> _startingConversations = {};
+  ChatStep? _optimisticSplitStep;
   ModelOption? _splitSelectedModel;
   final List<({String cascadeId, String title})> _sideQuestions = [];
   final SplayTreeMap<int, ChatStep> _splitSteps = SplayTreeMap<int, ChatStep>();
   bool _loadingConversation = false;
   final Map<String, _ConversationMessageQueue> _messageQueues = {};
   final SplayTreeMap<int, ChatStep> _activeSteps = SplayTreeMap<int, ChatStep>();
-  int? _optimisticUserStepIdx;
-  List<PendingAttachment> _optimisticUserMedia = const [];
+  ChatStep? _optimisticUserStep;
   List<ChatStep>? _activeStepsCache;
   List<ChatStep>? _splitStepsCache;
   List<ProjectItem>? _visibleProjectsCache;
@@ -147,9 +161,10 @@ class AgyController extends ChangeNotifier {
   final Map<String, ({int maxStep, StepTokenUsage usage})> _genCallUsage = {};
   final Map<String, String> _draftTexts = {};
   final Map<String, List<PendingAttachment>> _draftAttachments = {};
+  final Map<String, int> _draftRevisions = {};
+  final ChangeNotifier _draftChanges = ChangeNotifier();
   int _newDraftRevision = 0;
-  String _activeRunStatus = '';
-  bool _activeFullyIdle = true;
+  final Map<String, ({String status, bool idle})> _conversationRunStates = {};
   bool _activeOpenElsewhere = false;
   bool _openElsewhereDismissed = false;
   ContextUsage? _activeContextUsage;
@@ -354,24 +369,39 @@ class AgyController extends ChangeNotifier {
   String? get activeCascadeId => _activeCascadeId;
   String? get splitCascadeId => _splitCascadeId;
   bool get splitIsSideQuestion => _splitIsSideQuestion;
-  bool get splitIsRunning =>
-      _splitRunStatus.contains('RUNNING') ||
-      _splitSteps.values.any((s) => s.isRunning);
+  bool get splitIsRunning {
+    final id = _splitCascadeId;
+    if (id == null) return false;
+    final run = _stateFor(id);
+    return _messageQueues[id]?.pendingTurns.isNotEmpty == true ||
+        !run.idle ||
+        (run.status.isEmpty && _splitSteps.values.lastOrNull?.isRunning == true);
+  }
   ModelOption? get splitSelectedModel => _splitSelectedModel ?? selectedModelOption;
   List<({String cascadeId, String title})> get sideQuestions =>
       List.unmodifiable(_sideQuestions);
   List<ChatStep> get splitSteps =>
-      _splitStepsCache ??= _splitSteps.values.toList(growable: false);
+      _splitStepsCache ??= [
+        ..._splitSteps.values,
+        ?_optimisticSplitStep,
+      ];
 
   void selectSplitModel(ModelOption model) {
     _splitSelectedModel = model;
     notifyListeners();
   }
   bool get loadingConversation => _loadingConversation;
-  List<QueuedChatMessage> get queuedMessages =>
-      List.unmodifiable(_messageQueues[_activeCascadeId]?.messages ?? const []);
+  List<QueuedChatMessage> get queuedMessages => _messagesFor(_activeCascadeId);
+  List<QueuedChatMessage> get splitQueuedMessages => _messagesFor(_splitCascadeId);
+  List<QueuedChatMessage> _messagesFor(String? id) =>
+      List.unmodifiable(_messageQueues[id]?.messages ?? const []);
+  bool get creatingConversation =>
+      _activeCascadeId == null && _startingConversations.contains(_draftKey(null));
   List<ChatStep> get activeSteps =>
-      _activeStepsCache ??= _activeSteps.values.toList(growable: false);
+      _activeStepsCache ??= [
+        ..._activeSteps.values,
+        ?_optimisticUserStep,
+      ];
 
   @override
   void notifyListeners() {
@@ -382,7 +412,8 @@ class AgyController extends ChangeNotifier {
     super.notifyListeners();
   }
 
-  String get activeRunStatus => _activeRunStatus;
+  String get activeRunStatus => _stateFor(_activeCascadeId).status;
+  bool get _activeFullyIdle => _stateFor(_activeCascadeId).idle;
   ConversationSummary? get activeConversationSummary {
     final id = _activeCascadeId;
     if (id == null) return null;
@@ -396,12 +427,12 @@ class AgyController extends ChangeNotifier {
       activeConversationSummary?.hasRunningSubagents ?? false;
 
   bool get _activeWaitingForInteraction =>
-      _activeRunStatus.contains('WAITING') ||
-      _activeSteps[_activeSteps.lastKey()]?.waitingForInteraction == true;
+      activeRunStatus.contains('WAITING');
 
   /// True while the foreground turn is running or waiting for the user.
   bool get activeGenerating =>
-      _activeRunStatus.contains('RUNNING') ||
+      _messageQueues[_activeCascadeId]?.pendingTurns.isNotEmpty == true ||
+      activeRunStatus.contains('RUNNING') ||
       _activeWaitingForInteraction ||
       (!_activeFullyIdle &&
           activeBackgroundTaskCount == 0 &&
@@ -409,8 +440,9 @@ class AgyController extends ChangeNotifier {
 
   /// True when the conversation is busy (generating, running background tasks, or subagents).
   bool get activeIsRunning =>
+      _messageQueues[_activeCascadeId]?.pendingTurns.isNotEmpty == true ||
       !_activeFullyIdle ||
-      _activeRunStatus.contains('RUNNING') ||
+      activeRunStatus.contains('RUNNING') ||
       activeBackgroundTaskCount > 0 ||
       activeHasRunningSubagents;
   bool get activeIsCloud {
@@ -526,45 +558,94 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  String _draftKey(String? cascadeId) => cascadeId ?? '__new__';
+  String _draftKey(String? cascadeId) =>
+      cascadeId == null ? 'new/${_draftProject?.id ?? ''}' : 'chat/$cascadeId';
 
   int get newDraftRevision => _newDraftRevision;
+  Listenable get draftChanges => _draftChanges;
 
   String getDraftText(String? cascadeId) => _draftTexts[_draftKey(cascadeId)] ?? '';
 
-  void setDraftText(String? cascadeId, String text) {
-    final key = _draftKey(cascadeId);
+  void setDraftText(String? cascadeId, String text) =>
+      _writeDraftText(_draftKey(cascadeId), text);
+
+  void _writeDraftText(String key, String text) {
+    if (_disposed || (_draftTexts[key] ?? '') == text) return;
     if (text.isEmpty) {
       _draftTexts.remove(key);
     } else {
-      _draftTexts.remove(key);
       _draftTexts[key] = text;
-      while (_draftTexts.length > 10) {
-        _draftTexts.remove(_draftTexts.keys.first);
-      }
     }
+    _draftChanges.notifyListeners();
   }
 
   List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
       List<PendingAttachment>.from(_draftAttachments[_draftKey(cascadeId)] ?? const []);
 
-  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) {
-    final key = _draftKey(cascadeId);
+  void setDraftAttachments(String? cascadeId, List<PendingAttachment> items) =>
+      _writeDraftAttachments(_draftKey(cascadeId), items);
+
+  void _writeDraftAttachments(String key, List<PendingAttachment> items) {
+    if (_disposed ||
+        listEquals(_draftAttachments[key] ?? const <PendingAttachment>[], items)) {
+      return;
+    }
     if (items.isEmpty) {
       _draftAttachments.remove(key);
     } else {
-      _draftAttachments.remove(key);
-      _draftAttachments[key] = List<PendingAttachment>.from(items);
-      while (_draftAttachments.length > 10) {
-        _draftAttachments.remove(_draftAttachments.keys.first);
-      }
+      _draftAttachments[key] = List.of(items);
     }
+    _draftChanges.notifyListeners();
   }
 
   void clearDraft(String? cascadeId) {
     final key = _draftKey(cascadeId);
-    _draftTexts.remove(key);
-    _draftAttachments.remove(key);
+    _draftRevisions[key] = (_draftRevisions[key] ?? 0) + 1;
+    final text = _draftTexts.remove(key);
+    final attachments = _draftAttachments.remove(key);
+    if (!_disposed && (text != null || attachments != null)) {
+      _draftChanges.notifyListeners();
+    }
+  }
+
+  ChatDraftTarget captureChatDraft() {
+    final id = activeCascadeId;
+    final key = _draftKey(id);
+    return ChatDraftTarget._(
+      id,
+      key,
+      _draftRevisions[key] ?? 0,
+      _conversationAccountRevision,
+    );
+  }
+
+  bool _isCurrentDraft(ChatDraftTarget target) =>
+      !_disposed &&
+      _conversationAccountRevision == target._accountRevision &&
+      (_draftRevisions[target._key] ?? 0) == target._revision;
+
+  void addChatDraftAttachments(ChatDraftTarget target, List<PendingAttachment> items) {
+    if (items.isEmpty || !_isCurrentDraft(target)) return;
+    final combined = [...?_draftAttachments[target._key], ...items];
+    if (target._key == _draftKey(target._cascadeId)) {
+      setDraftAttachments(target._cascadeId, combined);
+    } else {
+      _writeDraftAttachments(target._key, combined);
+    }
+  }
+
+  bool appendToChatDraft(String snippet, {ChatDraftTarget? target}) {
+    final draft = target ?? captureChatDraft();
+    if (snippet.isEmpty || !_isCurrentDraft(draft)) return false;
+    final current = _draftTexts[draft._key] ?? '';
+    final separator = current.isEmpty ||
+            current.endsWith(' ') ||
+            current.endsWith('\n') ||
+            snippet.startsWith('\n')
+        ? ''
+        : '\n';
+    _writeDraftText(draft._key, '$current$separator$snippet');
+    return true;
   }
 
   String get activeExecutionStatus => _activeExecutionStatus;
@@ -1741,18 +1822,25 @@ class AgyController extends ChangeNotifier {
     _conversations = const [];
     _streamedSummaries.clear();
     _sessionCloudConversations.clear();
+    _conversationAccountRevision++;
+    _activeSelectionRevision++;
+    _startingConversations.clear();
+    _optimisticSplitStep = null;
     _messageQueues.clear();
+    _draftRevisions.clear();
     _draftTexts.clear();
     _draftAttachments.clear();
     _draftProject = null;
     _newDraftRevision++;
     _activeCascadeId = null;
+    _conversationRunStates.clear();
     _loadingConversation = false;
     _sideQuestions.clear();
-    closeSplitConversation();
+    closeSplitConversation(notify: false);
     _activeOpenElsewhere = false;
     _openElsewhereDismissed = false;
     _activeSteps.clear();
+    _optimisticUserStep = null;
     _stepTokenUsage.clear();
     _genCallUsage.clear();
     _diffRequest++;
@@ -2006,6 +2094,10 @@ class AgyController extends ChangeNotifier {
   }
 
   void setDraftProject(ProjectItem? proj) {
+    if (_draftProject?.id != proj?.id) {
+      _newDraftRevision++;
+      if (_activeCascadeId == null) _activeSelectionRevision++;
+    }
     _draftProject = proj;
     if (proj != null && proj.workspaceUris.isNotEmpty) {
       unawaited(openWorkspace(proj.workspaceUris.first));
@@ -2379,6 +2471,8 @@ class AgyController extends ChangeNotifier {
 
   Future<void> _syncActiveTrajectory(String cascadeId) async {
     if (_disposed || !_serverStatus.isRunning || _activeCascadeId != cascadeId) return;
+    final revision = _activeSelectionRevision;
+    final previous = Map<int, ChatStep>.of(_activeSteps);
     try {
       final stepsResp = await rpc(
         'GetCascadeTrajectorySteps',
@@ -2386,18 +2480,18 @@ class AgyController extends ChangeNotifier {
         kLanguageServerService,
         const Duration(seconds: 15),
       );
-      if (_disposed || _activeCascadeId != cascadeId) return;
+      if (_disposed || _activeSelectionRevision != revision) return;
       final rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
       var changed = false;
       var newUserStep = false;
       for (var i = 0; i < rawSteps.length; i++) {
         final item = rawSteps[i];
-        if (item is Map<String, dynamic>) {
-          final step = ChatStep.fromJson(i, item);
+        if (item is Map<String, dynamic> && identical(_activeSteps[i], previous[i])) {
+          var step = ChatStep.fromJson(i, item);
           if (step.kind == ChatStepKind.userInput &&
-              (_activeSteps[i]?.kind != ChatStepKind.userInput ||
-                  i == _optimisticUserStepIdx)) {
+              _activeSteps[i]?.kind != ChatStepKind.userInput) {
             newUserStep = true;
+            step = _confirmUserStep(step);
           }
           _activeSteps[i] = step;
           changed = true;
@@ -2416,8 +2510,7 @@ class AgyController extends ChangeNotifier {
             : null;
         if (lastStep?.isRunning != true &&
             lastStep?.waitingForInteraction != true) {
-          _activeFullyIdle = true;
-          _activeRunStatus = summary.status;
+          _conversationRunStates[cascadeId] = (status: summary.status, idle: true);
           _activeExecutionStatus = '';
           _updateQueueReadiness(
             cascadeId,
@@ -2439,6 +2532,8 @@ class AgyController extends ChangeNotifier {
     bool isSideQuestion = false,
   }) async {
     if (!_serverStatus.isRunning) return;
+    final revision = ++_splitSelectionRevision;
+    _optimisticSplitStep = null;
     _splitCascadeId = cascadeId;
     _splitIsSideQuestion = isSideQuestion;
     _splitSteps.clear();
@@ -2455,38 +2550,24 @@ class AgyController extends ChangeNotifier {
     );
 
     try {
-      var stepsResp = await rpc('GetCascadeTrajectorySteps', {
-        'cascadeId': cascadeId,
-      });
-      if (_disposed || _splitCascadeId != cascadeId) return;
-      var rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-      if (rawSteps.isEmpty) {
-        try {
-          await rpc('LoadTrajectory', {'cascadeId': cascadeId});
-          stepsResp = await rpc('GetCascadeTrajectorySteps', {
-            'cascadeId': cascadeId,
-          });
-          rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-        } catch (_) {}
-      }
-      if (_disposed || _splitCascadeId != cascadeId) return;
-      for (var i = 0; i < rawSteps.length; i++) {
-        final item = rawSteps[i];
-        if (item is Map<String, dynamic>) {
-          _splitSteps[i] = ChatStep.fromJson(i, item);
-        }
-      }
+      final rawSteps = await _readTrajectoryHistory(
+        cascadeId,
+        isCurrent: () => !_disposed && _splitSelectionRevision == revision,
+      );
+      if (_disposed || _splitSelectionRevision != revision) return;
+      _mergeTrajectoryHistory(_splitSteps, rawSteps);
       notifyListeners();
     } catch (_) {}
   }
 
-  void closeSplitConversation() {
+  void closeSplitConversation({bool notify = true}) {
+    _splitSelectionRevision++;
+    _optimisticSplitStep = null;
     _stopWatch('agent_state_split');
     _splitCascadeId = null;
     _splitIsSideQuestion = false;
-    _splitRunStatus = '';
     _splitSteps.clear();
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   Future<void> cancelSplitRun() async {
@@ -2499,29 +2580,22 @@ class AgyController extends ChangeNotifier {
 
   Future<void> sendSplitMessage(String text) async {
     final cid = _splitCascadeId;
-    final trimmed = text.trim();
-    if (cid == null || trimmed.isEmpty || !_serverStatus.isRunning) return;
-    final model = splitSelectedModel;
-    final optIdx = _splitSteps.isEmpty ? 0 : _splitSteps.lastKey()! + 1;
-    _splitSteps[optIdx] = ChatStep(
-      index: optIdx,
-      kind: ChatStepKind.userInput,
-      rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      text: trimmed,
-      title: 'You',
-      startedAt: DateTime.now(),
-      completedAt: DateTime.now(),
-    );
-    _splitRunStatus = 'CASCADE_RUN_STATUS_RUNNING';
-    notifyListeners();
-    try {
-      await rpc('SendUserCascadeMessage', {
-        'cascadeId': cid,
+    if (cid == null) return;
+    await _sendSplitMessageForId(cid, text.trim(), splitSelectedModel);
+  }
+
+  Future<void> _sendSplitMessageForId(
+    String cascadeId,
+    String text,
+    ModelOption? model,
+  ) async {
+    if (text.isEmpty || !_serverStatus.isRunning) return;
+    await _sendDirectMessage(
+      cascadeId,
+      text,
+      const [],
+      {
         'deliveryStrategy': 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION',
-        'items': [
-          {'text': trimmed},
-        ],
         'cascadeConfig': {
           'plannerConfig': {
             if (model != null) 'requestedModel': model.toModelOrAliasJson(),
@@ -2532,19 +2606,17 @@ class AgyController extends ChangeNotifier {
             },
           },
         },
-      });
-    } catch (e) {
-      _splitRunStatus = '';
-      _lastError = e.toString();
-      notifyListeners();
-    }
+      },
+    );
   }
 
-  /// Runs a `/btw` side question in a separate Split View pane without
-  /// cluttering the main conversation.
-  Future<void> askSideQuestion(String question) async {
+  /// Runs a `/btw` side question without changing the address of the send
+  /// if the user picks a different split conversation during hydration.
+  Future<bool> askSideQuestion(String question) async {
     final trimmed = question.trim();
-    if (!_serverStatus.isRunning) return;
+    if (!_serverStatus.isRunning) return false;
+    final selection = _splitSelectionRevision;
+    final account = _conversationAccountRevision;
     try {
       final selModel = splitSelectedModel;
       final resp = await rpc('StartCascade', {
@@ -2555,39 +2627,91 @@ class AgyController extends ChangeNotifier {
             _settings.activeWorkspaceUri!.isNotEmpty)
           'workspaceUris': [_settings.activeWorkspaceUri!],
       });
+      if (_disposed || _conversationAccountRevision != account) return false;
       final newId = resp['cascadeId']?.toString();
-      if (newId == null || newId.isEmpty) return;
+      if (newId == null || newId.isEmpty) throw StateError('No side question was created');
       final label = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
           : 'Side Question';
       _sideQuestions.removeWhere((e) => e.cascadeId == newId);
       _sideQuestions.insert(0, (cascadeId: newId, title: label));
-      await openSplitConversation(newId, isSideQuestion: true);
-      if (trimmed.isNotEmpty) {
-        await sendSplitMessage(trimmed);
+      if (_splitSelectionRevision == selection) {
+        await openSplitConversation(newId, isSideQuestion: true);
+      } else {
+        notifyListeners();
       }
+      if (!_disposed &&
+          _conversationAccountRevision == account &&
+          _sideQuestions.any((e) => e.cascadeId == newId)) {
+        await _sendSplitMessageForId(newId, trimmed, selModel);
+      }
+      return true;
     } catch (e) {
+      if (_disposed || _conversationAccountRevision != account) return false;
       _lastError = e.toString();
       notifyListeners();
+      return false;
+    }
+  }
+
+  ConversationSummary? _summaryFor(String cascadeId) =>
+      _streamedSummaries[cascadeId] ??
+      _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
+
+  ({String status, bool idle}) _stateFor(String? cascadeId) {
+    if (cascadeId == null) return (status: '', idle: true);
+    final state = _conversationRunStates[cascadeId];
+    if (state != null) return state;
+    final summary = _summaryFor(cascadeId);
+    return (
+      status: summary?.status ?? '',
+      idle: summary == null ||
+          !(summary.notFullyIdle || summary.isRunning || summary.isWaitingForUser),
+    );
+  }
+
+  Future<List<dynamic>> _readTrajectoryHistory(
+    String cascadeId, {
+    required bool Function() isCurrent,
+  }) async {
+    final params = {'cascadeId': cascadeId};
+    var response = await rpc('GetCascadeTrajectorySteps', params);
+    var steps = response['steps'] as List<dynamic>? ?? const [];
+    if (steps.isEmpty && isCurrent()) {
+      try {
+        await rpc('LoadTrajectory', params);
+        if (!isCurrent()) return const [];
+        response = await rpc('GetCascadeTrajectorySteps', params);
+        steps = response['steps'] as List<dynamic>? ?? const [];
+      } catch (_) {}
+    }
+    return steps;
+  }
+
+  void _mergeTrajectoryHistory(
+    SplayTreeMap<int, ChatStep> steps,
+    List<dynamic> rawSteps,
+  ) {
+    for (var index = 0; index < rawSteps.length; index++) {
+      final item = rawSteps[index];
+      if (item is Map<String, dynamic>) {
+        steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
+      }
     }
   }
 
   Future<void> selectConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
     _cloudSyncTimer?.cancel();
+    final revision = ++_activeSelectionRevision;
     _activeCascadeId = cascadeId;
     _loadingConversation = true;
     _activeSteps.clear();
-    _optimisticUserStepIdx = null;
-    _optimisticUserMedia = const [];
+    _optimisticUserStep = null;
     _stepTokenUsage.clear();
     _genCallUsage.clear();
     _diffRequest++;
     _activeDiffs = const [];
-    final prevSummary = _streamedSummaries[cascadeId] ??
-        _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
-    _activeRunStatus = prevSummary?.status ?? '';
-    _activeFullyIdle = prevSummary == null ? true : !prevSummary.notFullyIdle;
     _activeOpenElsewhere = false;
     _openElsewhereDismissed = false;
     _activeContextUsage = null;
@@ -2607,38 +2731,17 @@ class AgyController extends ChangeNotifier {
       },
     );
 
-    // Hydrate historical conversation via LoadTrajectory if not yet in LS memory.
+    bool isCurrent() => !_disposed && _activeSelectionRevision == revision;
     try {
-      var stepsResp = await rpc('GetCascadeTrajectorySteps', {
-        'cascadeId': cascadeId,
-      });
-      if (_disposed || _activeCascadeId != cascadeId) return;
-      var rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-      if (rawSteps.isEmpty) {
-        try {
-          await rpc('LoadTrajectory', {'cascadeId': cascadeId});
-          if (_disposed || _activeCascadeId != cascadeId) return;
-          stepsResp = await rpc('GetCascadeTrajectorySteps', {
-            'cascadeId': cascadeId,
-          });
-          if (_disposed || _activeCascadeId != cascadeId) return;
-          rawSteps = stepsResp['steps'] as List<dynamic>? ?? const [];
-        } catch (_) {}
-      }
-      for (var i = 0; i < rawSteps.length; i++) {
-        final item = rawSteps[i];
-        if (item is Map<String, dynamic>) {
-          _activeSteps[i] = ChatStep.fromJson(i, item);
-        }
-      }
+      final rawSteps = await _readTrajectoryHistory(cascadeId, isCurrent: isCurrent);
+      if (!isCurrent()) return;
+      _mergeTrajectoryHistory(_activeSteps, rawSteps);
     } catch (_) {
     } finally {
-      if (!_disposed && _activeCascadeId == cascadeId) {
-        _loadingConversation = false;
-      }
+      if (isCurrent()) _loadingConversation = false;
     }
 
-    if (_disposed || _activeCascadeId != cascadeId) return;
+    if (!isCurrent()) return;
     unawaited(refreshActiveDiffs());
     unawaited(_loadGeneratorMetadata(cascadeId));
     if (activeIsCloud) {
@@ -2649,6 +2752,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> _loadGeneratorMetadata(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    final revision = _activeSelectionRevision;
     try {
       final resp = await rpc(
         'GetCascadeTrajectoryGeneratorMetadata',
@@ -2656,7 +2760,7 @@ class AgyController extends ChangeNotifier {
         kLanguageServerService,
         const Duration(seconds: 15),
       );
-      if (_activeCascadeId != cascadeId) return;
+      if (_disposed || _activeSelectionRevision != revision) return;
       final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
       _ingestGeneratorMetadatas(list);
       notifyListeners();
@@ -2701,27 +2805,30 @@ class AgyController extends ChangeNotifier {
   }
 
   void dismissQueuedMessage(QueuedChatMessage message) {
-    final id = _activeCascadeId;
+    final id = message._cascadeId;
     final queue = _messageQueues[id];
-    if (id == null || queue == null || message.sending ||
-        !queue.messages.remove(message)) {
-      return;
-    }
-    if (queue.messages.isEmpty) _messageQueues.remove(id);
+    if (queue == null || message.sending || !queue.messages.remove(message)) return;
+    _pruneMessageQueue(id, queue);
     notifyListeners();
     unawaited(_dispatchQueuedMessage(id));
   }
 
   void retryQueuedMessage(QueuedChatMessage message) {
-    final id = _activeCascadeId;
+    final id = message._cascadeId;
     final queue = _messageQueues[id];
-    if (id == null || queue == null || message.error == null ||
-        !queue.messages.contains(message)) {
-      return;
-    }
+    if (queue == null || message.error == null || !queue.messages.contains(message)) return;
     message._error = null;
     notifyListeners();
     unawaited(_dispatchQueuedMessage(id));
+  }
+
+  void _pruneMessageQueue(String id, _ConversationMessageQueue queue) {
+    if (queue.ready &&
+        queue.pendingTurns.isEmpty &&
+        queue.inFlight == 0 &&
+        queue.messages.isEmpty) {
+      _messageQueues.remove(id);
+    }
   }
 
   void _updateQueueReadiness(
@@ -2731,10 +2838,11 @@ class AgyController extends ChangeNotifier {
   }) {
     final queue = _messageQueues[id];
     if (queue == null) return;
-    if (turnObserved) queue.awaitingTurn = false;
-    if (ready && queue.awaitingTurn) return;
+    if (turnObserved) queue.pendingTurns.clear();
+    if (ready && queue.pendingTurns.isNotEmpty) return;
     queue.ready = ready;
     if (ready) {
+      _pruneMessageQueue(id, queue);
       // Apply every event in the current backend batch before sending.
       scheduleMicrotask(() => unawaited(_dispatchQueuedMessage(id)));
     }
@@ -2748,26 +2856,22 @@ class AgyController extends ChangeNotifier {
         message.error != null) {
       return;
     }
-    queue.ready = false;
-    queue.awaitingTurn = true;
     message._sending = true;
     final error = await _transmitMessage(
       id,
       message.text,
       message.attachments,
       message._request,
+      queue,
     );
     if (_disposed || !identical(_messageQueues[id], queue)) return;
     message._sending = false;
     if (error == null) {
-      queue.messages.removeAt(0);
-      if (queue.messages.isEmpty) _messageQueues.remove(id);
+      queue.messages.remove(message);
     } else {
       message._error = error.toString();
-      // Retry is explicit because a timed-out request may have reached the server.
-      if (queue.awaitingTurn) queue.ready = true;
-      queue.awaitingTurn = false;
     }
+    _pruneMessageQueue(id, queue);
     notifyListeners();
     if (error == null) unawaited(_dispatchQueuedMessage(id));
   }
@@ -2784,34 +2888,38 @@ class AgyController extends ChangeNotifier {
     await selectConversation(cid);
   }
 
-  void startNewDraft({ProjectItem? project}) {
+  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
     _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
-    clearDraft(null);
+    final currentKey = _draftKey(null);
+    final hasUnsentDraft = _draftTexts.containsKey(currentKey) ||
+        _draftAttachments.containsKey(currentKey) ||
+        _startingConversations.contains(currentKey);
+    _activeSelectionRevision++;
     _newDraftRevision++;
     _activeCascadeId = null;
     _loadingConversation = false;
-    _draftProject = project;
+    _draftProject = project ?? (preserveDraft && hasUnsentDraft ? _draftProject : null);
     _localPermissionPreset = null;
     _activeSteps.clear();
-    _optimisticUserStepIdx = null;
-    _optimisticUserMedia = const [];
+    _optimisticUserStep = null;
     _stepTokenUsage.clear();
     _genCallUsage.clear();
     _diffRequest++;
     _activeDiffs = const [];
-    _activeRunStatus = '';
-    _activeFullyIdle = true;
     _activeOpenElsewhere = false;
     _openElsewhereDismissed = false;
     _activeContextUsage = null;
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
+    if (!preserveDraft) clearDraft(null);
     notifyListeners();
   }
 
   Future<String?> createNewConversation({String? workspaceUri}) async {
     if (!_serverStatus.isRunning) return null;
+    final selection = _activeSelectionRevision;
+    final account = _conversationAccountRevision;
     try {
       final isCloud = _settings.executionMode == 'cloud';
       final CloudEnvironmentInfo? selectedCapsule =
@@ -2848,6 +2956,7 @@ class AgyController extends ChangeNotifier {
         },
       };
       final resp = await rpc('StartCascade', body);
+      if (_disposed || account != _conversationAccountRevision) return null;
       final id = resp['cascadeId']?.toString();
       if (id != null && id.isNotEmpty) {
         if (isCloud) {
@@ -2865,10 +2974,14 @@ class AgyController extends ChangeNotifier {
           );
         }
         await refreshConversations();
-        await selectConversation(id);
+        if (_disposed || account != _conversationAccountRevision) return null;
+        if (_activeSelectionRevision == selection) {
+          unawaited(selectConversation(id));
+        }
       }
       return id;
     } catch (e) {
+      if (_disposed || account != _conversationAccountRevision) return null;
       _lastError = e.toString();
       notifyListeners();
       return null;
@@ -2883,35 +2996,10 @@ class AgyController extends ChangeNotifier {
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || !_serverStatus.isRunning) return;
 
-    final wasActivelyGenerating = _activeCascadeId != null && activeGenerating;
-    var cascadeId = _activeCascadeId;
-    cascadeId ??= await createNewConversation();
-    if (cascadeId == null) return;
-
-    final activeConv = _conversations
-        .where((c) => c.cascadeId == cascadeId)
-        .firstOrNull;
-    final isCloudConv =
-        activeConv?.isCloud == true ||
-        _sessionCloudConversations.containsKey(cascadeId) ||
-        (_activeCascadeId == null && isCloudMode);
-    if (isCloudConv && trimmed.isNotEmpty) {
-      final cached = _sessionCloudConversations[cascadeId];
-      if (cached != null && cached.title == 'Cloud Conversation') {
-        final shortTitle = trimmed.length > 48
-            ? '${trimmed.substring(0, 48)}…'
-            : trimmed;
-        _sessionCloudConversations[cascadeId] = ConversationSummary(
-          cascadeId: cached.cascadeId,
-          trajectoryId: cached.trajectoryId,
-          title: shortTitle,
-          snippet: trimmed,
-          lastModifiedTime: DateTime.now(),
-          createdTime: cached.createdTime,
-          isCloud: true,
-        );
-      }
-    }
+    final sourceDraft = captureChatDraft();
+    final selectedId = _activeCascadeId;
+    final wasActivelyGenerating = selectedId != null && activeGenerating;
+    final isCloudConv = activeIsCloud;
     final model = selectedModelOption;
     final plannerConfig = <String, dynamic>{
       if (model != null) 'requestedModel': model.toModelOrAliasJson(),
@@ -2932,6 +3020,48 @@ class AgyController extends ChangeNotifier {
       'cascadeConfig': {'plannerConfig': plannerConfig},
     };
     final staged = List<PendingAttachment>.unmodifiable(attachments);
+
+    var cascadeId = selectedId;
+    if (cascadeId == null) {
+      if (!_startingConversations.add(sourceDraft._key)) return;
+      notifyListeners();
+      try {
+        cascadeId = await createNewConversation();
+      } finally {
+        if (sourceDraft._accountRevision == _conversationAccountRevision) {
+          _startingConversations.remove(sourceDraft._key);
+          notifyListeners();
+        }
+      }
+      if (_disposed || sourceDraft._accountRevision != _conversationAccountRevision) return;
+      if (cascadeId == null) {
+        if (_isCurrentDraft(sourceDraft)) {
+          final current = _draftTexts[sourceDraft._key] ?? '';
+          _writeDraftText(
+            sourceDraft._key,
+            [trimmed, current].where((text) => text.isNotEmpty).join('\n'),
+          );
+          addChatDraftAttachments(sourceDraft, staged);
+        }
+        return;
+      }
+    }
+
+    final cached = _sessionCloudConversations[cascadeId];
+    if (trimmed.isNotEmpty && cached?.title == 'Cloud Conversation') {
+      final shortTitle = trimmed.length > 48
+          ? '${trimmed.substring(0, 48)}…'
+          : trimmed;
+      _sessionCloudConversations[cascadeId] = ConversationSummary(
+        cascadeId: cached!.cascadeId,
+        trajectoryId: cached.trajectoryId,
+        title: shortTitle,
+        snippet: trimmed,
+        lastModifiedTime: DateTime.now(),
+        createdTime: cached.createdTime,
+        isCloud: true,
+      );
+    }
     if (!forceImmediate && _settings.queuedMessageDelivery != 'immediate' &&
         (wasActivelyGenerating || _messageQueues.containsKey(cascadeId))) {
       final queue = _messageQueues.putIfAbsent(cascadeId, _ConversationMessageQueue.new);
@@ -2941,7 +3071,107 @@ class AgyController extends ChangeNotifier {
       return;
     }
 
-    await _transmitMessage(cascadeId, trimmed, staged, request);
+    await _sendDirectMessage(
+      cascadeId,
+      trimmed,
+      staged,
+      request,
+      recoveryDraft: selectedId == null ? null : sourceDraft,
+    );
+  }
+
+  Future<void> _sendDirectMessage(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments,
+    Map<String, dynamic> request, {
+    ChatDraftTarget? recoveryDraft,
+  }) async {
+    final queue = _messageQueues.putIfAbsent(
+      cascadeId,
+      () => _ConversationMessageQueue()
+        ..ready = !(cascadeId == _activeCascadeId && activeGenerating) &&
+            !(cascadeId == _splitCascadeId && splitIsRunning),
+    );
+    final error = await _transmitMessage(cascadeId, text, attachments, request, queue);
+    if (_disposed || !identical(_messageQueues[cascadeId], queue)) return;
+    if (error != null) {
+      if (cascadeId == _activeCascadeId) _lastError = error.toString();
+      if (recoveryDraft != null &&
+          cascadeId == _activeCascadeId &&
+          queue.messages.isEmpty &&
+          _isCurrentDraft(recoveryDraft) &&
+          !_draftTexts.containsKey(recoveryDraft._key) &&
+          !_draftAttachments.containsKey(recoveryDraft._key)) {
+        setDraftText(cascadeId, text);
+        setDraftAttachments(cascadeId, attachments);
+      } else {
+        final afterSending = queue.messages.firstOrNull?.sending == true ? 1 : 0;
+        queue.messages.insert(
+          afterSending,
+          QueuedChatMessage._(cascadeId, text, attachments, request)
+            .._error = error.toString(),
+        );
+      }
+    }
+    _pruneMessageQueue(cascadeId, queue);
+    notifyListeners();
+    if (error == null) unawaited(_dispatchQueuedMessage(cascadeId));
+  }
+
+  ChatStep _optimisticMessage(
+    String text,
+    List<PendingAttachment> attachments,
+  ) {
+    final now = DateTime.now();
+    return ChatStep(
+      index: -1,
+      kind: ChatStepKind.userInput,
+      rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      text: text,
+      title: 'You',
+      startedAt: now,
+      completedAt: now,
+      mediaBase64: attachments,
+    );
+  }
+
+  ChatStep _confirmUserStep(ChatStep step, {bool split = false}) {
+    final optimistic = split ? _optimisticSplitStep : _optimisticUserStep;
+    if (optimistic == null || optimistic.text.trim() != step.text.trim()) {
+      return step;
+    }
+    if (split) {
+      _optimisticSplitStep = null;
+    } else {
+      _optimisticUserStep = null;
+    }
+    if (step.mediaBase64.isNotEmpty || optimistic.mediaBase64.isEmpty) return step;
+    return ChatStep(
+      index: step.index,
+      kind: step.kind,
+      rawType: step.rawType,
+      status: step.status,
+      text: step.text,
+      thinking: step.thinking,
+      thinkingDuration: step.thinkingDuration,
+      startedAt: step.startedAt,
+      completedAt: step.completedAt,
+      title: step.title,
+      subtitle: step.subtitle,
+      fileUri: step.fileUri,
+      codeOrOutput: step.codeOrOutput,
+      exitCode: step.exitCode,
+      messageId: step.messageId,
+      modelLabel: step.modelLabel,
+      isArtifact: step.isArtifact,
+      waitingForInteraction: step.waitingForInteraction,
+      requestedInteraction: step.requestedInteraction,
+      mediaBase64: optimistic.mediaBase64,
+      checklistItems: step.checklistItems,
+      raw: step.raw,
+    );
   }
 
   Future<Object?> _transmitMessage(
@@ -2949,32 +3179,16 @@ class AgyController extends ChangeNotifier {
     String text,
     List<PendingAttachment> attachments,
     Map<String, dynamic> request,
+    _ConversationMessageQueue queue,
   ) async {
-    ChatStep? optimisticStep;
-    final wasFullyIdle = _activeFullyIdle;
-    final queue = _messageQueues[cascadeId];
-    if (queue != null) queue.ready = false;
-    if (_activeCascadeId == cascadeId) {
-      if (_optimisticUserStepIdx != null) {
-        _activeSteps.remove(_optimisticUserStepIdx);
-      }
-      final index = _activeSteps.isEmpty ? 0 : _activeSteps.lastKey()! + 1;
-      _optimisticUserStepIdx = index;
-      _optimisticUserMedia = attachments;
-      optimisticStep = ChatStep(
-        index: index,
-        kind: ChatStepKind.userInput,
-        rawType: 'CORTEX_STEP_TYPE_USER_INPUT',
-        status: 'CORTEX_STEP_STATUS_DONE',
-        text: text,
-        title: 'You',
-        startedAt: DateTime.now(),
-        completedAt: DateTime.now(),
-        mediaBase64: attachments,
-      );
-      _activeSteps[index] = optimisticStep;
-      _activeFullyIdle = false;
-    }
+    final turn = Object();
+    if (queue.pendingTurns.isEmpty) queue.readyBeforeSend = queue.ready;
+    queue.ready = false;
+    queue.pendingTurns.add(turn);
+    queue.inFlight++;
+    final optimistic = _optimisticMessage(text, attachments);
+    if (_activeCascadeId == cascadeId) _optimisticUserStep = optimistic;
+    if (_splitCascadeId == cascadeId) _optimisticSplitStep = optimistic;
 
     try {
       if (_activeCascadeId == cascadeId && activeIsCloud) {
@@ -2992,39 +3206,42 @@ class AgyController extends ChangeNotifier {
       notifyListeners();
       _scheduleNextPoll();
       await response;
-      if (!_disposed) unawaited(refreshConversations());
+      if (!_disposed &&
+          identical(_messageQueues[cascadeId], queue)) {
+        unawaited(refreshConversations());
+      }
       return null;
     } catch (e) {
-      if (_disposed) return e;
-      if (_activeCascadeId == cascadeId && optimisticStep != null &&
-          identical(_activeSteps[optimisticStep.index], optimisticStep)) {
-        _activeSteps.remove(optimisticStep.index);
-        _optimisticUserStepIdx = null;
-        _optimisticUserMedia = const [];
-        _activeFullyIdle = wasFullyIdle;
-        if (queue == null && wasFullyIdle && e is! TimeoutException) {
-          _updateQueueReadiness(cascadeId, ready: true);
-        }
+      if (_disposed || !identical(_messageQueues[cascadeId], queue)) return e;
+      if (queue.pendingTurns.remove(turn) && queue.pendingTurns.isEmpty) {
+        queue.ready = queue.readyBeforeSend;
       }
-      _lastError = e.toString();
-      notifyListeners();
+      if (identical(_optimisticUserStep, optimistic)) _optimisticUserStep = null;
+      if (identical(_optimisticSplitStep, optimistic)) _optimisticSplitStep = null;
       return e;
+    } finally {
+      queue.inFlight--;
     }
   }
 
-  Future<void> revertToStep(int stepIndex, {bool conversationOnly = false}) async {
+  Future<bool> revertToStep(int stepIndex, {bool conversationOnly = false}) async {
     final id = _activeCascadeId;
-    if (id == null || !_serverStatus.isRunning) return;
+    if (id == null || !_serverStatus.isRunning || stepIndex < 0) return false;
+    final selection = _activeSelectionRevision;
     try {
       await rpc('RevertToCascadeStep', {
         'cascadeId': id,
         'stepIndex': stepIndex,
         'conversationOnly': conversationOnly,
       });
+      if (_disposed || _activeSelectionRevision != selection) return false;
       await selectConversation(id);
+      return !_disposed && _activeSelectionRevision == selection + 1;
     } catch (e) {
+      if (_disposed || _activeSelectionRevision != selection) return false;
       _lastError = e.toString();
       notifyListeners();
+      return false;
     }
   }
 
@@ -3093,19 +3310,20 @@ class AgyController extends ChangeNotifier {
 
   Future<void> deleteConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    final account = _conversationAccountRevision;
     try {
       await rpc('DeleteCascadeTrajectory', {'cascadeId': cascadeId});
+      if (_disposed || account != _conversationAccountRevision) return;
       _streamedSummaries.remove(cascadeId);
       _sessionCloudConversations.remove(cascadeId);
       _messageQueues.remove(cascadeId);
+      _conversationRunStates.remove(cascadeId);
       clearDraft(cascadeId);
-      if (_activeCascadeId == cascadeId) {
-        _stopWatch('agent_state');
-        _activeCascadeId = null;
-        _activeSteps.clear();
-        _diffRequest++;
-        _activeDiffs = const [];
-      }
+      _sideQuestions.removeWhere((q) => q.cascadeId == cascadeId);
+      _conversations = _conversations.where((c) => c.cascadeId != cascadeId).toList();
+      if (_splitCascadeId == cascadeId) closeSplitConversation();
+      if (_activeCascadeId == cascadeId) startNewDraft(preserveDraft: true);
+      notifyListeners();
       await refreshConversations();
     } catch (e) {
       _lastError = e.toString();
@@ -3121,14 +3339,19 @@ class AgyController extends ChangeNotifier {
 
   Future<void> forkConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    final selection = _activeSelectionRevision;
+    final account = _conversationAccountRevision;
     try {
       final resp = await rpc('ForkConversation', {'cascadeId': cascadeId});
       final newId = resp['cascadeId']?.toString() ?? resp['newCascadeId']?.toString();
+      if (_disposed || _conversationAccountRevision != account) return;
       await refreshConversations();
-      if (newId != null && newId.isNotEmpty) {
+      if (!_disposed && _activeSelectionRevision == selection &&
+          newId != null && newId.isNotEmpty) {
         await selectConversation(newId);
       }
     } catch (e) {
+      if (_disposed || _conversationAccountRevision != account) return;
       _lastError = e.toString();
       notifyListeners();
     }
@@ -4369,30 +4592,41 @@ class AgyController extends ChangeNotifier {
   void _handleStreamMessage(String streamId, Map<String, dynamic> payload) {
     if (streamId == 'agent_state_split') {
       final update = payload['update'] as Map<String, dynamic>?;
-      if (update == null) return;
+      final splitId = _splitCascadeId;
+      if (update == null || splitId == null) return;
       final cid = update['conversationId']?.toString();
-      if (cid != null && _splitCascadeId != null && cid != _splitCascadeId) {
-        return;
-      }
+      if (cid != null && cid != splitId) return;
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
-      if (mainUpd?['status'] != null) {
-        _splitRunStatus = mainUpd!['status'].toString();
-      } else if (update['status'] != null) {
-        _splitRunStatus = update['status'].toString();
-      }
+      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
+      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final stepsUpd = mainUpd?['stepsUpdate'] as Map<String, dynamic>?;
+      var newUserStep = false;
+      var waitingStep = false;
       if (stepsUpd != null) {
-        final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
-            .map((e) => (e as num).toInt())
-            .toList();
+        final indices = stepsUpd['indices'] as List<dynamic>? ?? const [];
         final steps = stepsUpd['steps'] as List<dynamic>? ?? const [];
         for (var i = 0; i < steps.length; i++) {
           final stepMap = steps[i];
-          if (stepMap is Map<String, dynamic>) {
-            final stepIdx = i < indices.length ? indices[i] : i;
-            _splitSteps[stepIdx] = ChatStep.fromJson(stepIdx, stepMap);
+          if (stepMap is! Map<String, dynamic>) continue;
+          final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
+          var step = ChatStep.fromJson(stepIdx, stepMap);
+          if (step.kind == ChatStepKind.userInput &&
+              _splitSteps[stepIdx]?.kind != ChatStepKind.userInput) {
+            newUserStep = true;
+            step = _confirmUserStep(step, split: true);
           }
+          _splitSteps[stepIdx] = step;
+          waitingStep |= step.waitingForInteraction;
         }
+      }
+      final state = _runState(runStatus, fullyIdle, waitingStep: waitingStep);
+      if (_activeCascadeId != splitId && (state != null || newUserStep)) {
+        if (state != null) _conversationRunStates[splitId] = state;
+        _updateQueueReadiness(
+          splitId,
+          ready: state?.idle == true,
+          turnObserved: newUserStep || state?.idle == false,
+        );
       }
       return;
     }
@@ -4408,7 +4642,6 @@ class AgyController extends ChangeNotifier {
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
-      if (runStatus != null) _activeRunStatus = runStatus;
       final nextOpenElsewhere = parseOpenElsewhereUpdate(
         update,
         current: _activeOpenElsewhere,
@@ -4441,6 +4674,7 @@ class AgyController extends ChangeNotifier {
       }
 
       var newUserStep = false;
+      var waitingStep = false;
       if (mainUpd != null) {
         final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
         if (stepsUpd != null) {
@@ -4454,47 +4688,12 @@ class AgyController extends ChangeNotifier {
               final stepIdx = i < indices.length ? indices[i] : i;
               var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
               if (parsedStep.kind == ChatStepKind.userInput &&
-                  (_activeSteps[stepIdx]?.kind != ChatStepKind.userInput ||
-                      stepIdx == _optimisticUserStepIdx)) {
+                  _activeSteps[stepIdx]?.kind != ChatStepKind.userInput) {
                 newUserStep = true;
-              }
-              if (parsedStep.kind == ChatStepKind.userInput &&
-                  _optimisticUserStepIdx != null) {
-                final optIdx = _optimisticUserStepIdx!;
-                if (optIdx != stepIdx) {
-                  _activeSteps.remove(optIdx);
-                }
-                if (parsedStep.mediaBase64.isEmpty &&
-                    _optimisticUserMedia.isNotEmpty) {
-                  parsedStep = ChatStep(
-                    index: parsedStep.index,
-                    kind: parsedStep.kind,
-                    rawType: parsedStep.rawType,
-                    status: parsedStep.status,
-                    text: parsedStep.text,
-                    thinking: parsedStep.thinking,
-                    thinkingDuration: parsedStep.thinkingDuration,
-                    startedAt: parsedStep.startedAt,
-                    completedAt: parsedStep.completedAt,
-                    title: parsedStep.title,
-                    subtitle: parsedStep.subtitle,
-                    fileUri: parsedStep.fileUri,
-                    codeOrOutput: parsedStep.codeOrOutput,
-                    exitCode: parsedStep.exitCode,
-                    messageId: parsedStep.messageId,
-                    modelLabel: parsedStep.modelLabel,
-                    isArtifact: parsedStep.isArtifact,
-                    waitingForInteraction: parsedStep.waitingForInteraction,
-                    requestedInteraction: parsedStep.requestedInteraction,
-                    mediaBase64: _optimisticUserMedia,
-                    checklistItems: parsedStep.checklistItems,
-                    raw: parsedStep.raw,
-                  );
-                }
-                _optimisticUserStepIdx = null;
-                _optimisticUserMedia = const [];
+                parsedStep = _confirmUserStep(parsedStep);
               }
               _activeSteps[stepIdx] = parsedStep;
+              waitingStep |= parsedStep.waitingForInteraction;
               if (_loadingConversation) {
                 _loadingConversation = false;
               }
@@ -4530,34 +4729,28 @@ class AgyController extends ChangeNotifier {
             .where((d) => !d.isNoop)
             .toList();
       }
-      if (fullyIdle is bool || runStatus != null || mainUpd?['stepsUpdate'] != null) {
-        final busy = _activeWaitingForInteraction ||
-            runStatus?.contains('RUNNING') == true ||
-            fullyIdle == false;
-        final ended = !busy &&
-            (fullyIdle == true ||
-                (runStatus != null && _isTerminalRunStatus(runStatus)));
-        if (ended) {
-          final wasBusy = !_activeFullyIdle;
-          _activeFullyIdle = true;
+      final state = _runState(runStatus, fullyIdle, waitingStep: waitingStep);
+      if (state != null) {
+        final wasBusy = !_activeFullyIdle ||
+            _messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
+        _conversationRunStates[activeId] = state;
+        if (state.idle) {
           _activeExecutionStatus = '';
-          if (wasBusy) {
+          if (wasBusy && !(_messageQueues[activeId]?.pendingTurns.isNotEmpty == true)) {
             unawaited(refreshConversations());
             _triggerNotification(
               isPermission: false,
               message: 'Agent completed response',
             );
           }
-        } else if (busy) {
-          _activeFullyIdle = false;
         }
-        if (busy || ended || runStatus != null || newUserStep) {
-          _updateQueueReadiness(
-            activeId,
-            ready: ended,
-            turnObserved: busy || newUserStep,
-          );
-        }
+      }
+      if (state != null || newUserStep) {
+        _updateQueueReadiness(
+          activeId,
+          ready: state?.idle == true,
+          turnObserved: newUserStep || state?.idle == false,
+        );
       }
       return;
     }
@@ -4572,17 +4765,21 @@ class AgyController extends ChangeNotifier {
         updates.forEach((id, val) {
           if (val is Map<String, dynamic>) {
             final parsed = ConversationSummary.fromMapEntry(id, val);
-            if (id != _activeCascadeId &&
-                (val.containsKey('status') || val.containsKey('notFullyIdle'))) {
-              final busy = parsed.isRunning || parsed.isWaitingForUser;
-              _updateQueueReadiness(
-                id,
-                ready: !busy &&
-                    (val['notFullyIdle'] == false ||
-                        _isTerminalRunStatus(parsed.status)),
-                turnObserved: busy ||
-                    parsed.stepCount > (_streamedSummaries[id]?.stepCount ?? 0),
+            if (id != _activeCascadeId && id != _splitCascadeId) {
+              final notIdle = val['notFullyIdle'];
+              final state = _runState(
+                val.containsKey('status') ? parsed.status : null,
+                notIdle is bool ? !notIdle : null,
               );
+              if (state != null) _conversationRunStates[id] = state;
+              final newStep = parsed.stepCount > (_summaryFor(id)?.stepCount ?? 0);
+              if (state != null || newStep) {
+                _updateQueueReadiness(
+                  id,
+                  ready: state?.idle == true,
+                  turnObserved: state?.idle == false || newStep,
+                );
+              }
             }
             if (parsed.isHiddenFromSidebar) {
               if (_streamedSummaries.remove(id) != null) {
@@ -4771,6 +4968,28 @@ class AgyController extends ChangeNotifier {
     _pendingRpcs.clear();
   }
 
+  static ({String status, bool idle})? _runState(
+    String? status,
+    Object? fullyIdle, {
+    bool waitingStep = false,
+  }) {
+    if (status?.contains('WAITING') == true) {
+      return (status: 'CASCADE_RUN_STATUS_WAITING', idle: false);
+    }
+    if (status?.contains('RUNNING') == true) {
+      return (status: status!, idle: false);
+    }
+    if (fullyIdle == false) {
+      return (status: 'CASCADE_RUN_STATUS_RUNNING', idle: false);
+    }
+    final terminal = status != null && _isTerminalRunStatus(status);
+    if (fullyIdle == true || terminal) {
+      return (status: terminal ? status : 'CASCADE_RUN_STATUS_IDLE', idle: true);
+    }
+    if (waitingStep) return (status: 'CASCADE_RUN_STATUS_WAITING', idle: false);
+    return null;
+  }
+
   static bool _isTerminalRunStatus(String status) {
     final upper = status.toUpperCase();
     return upper.contains('IDLE') ||
@@ -4784,12 +5003,13 @@ class AgyController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _settingsSyncTimer?.cancel();
     _clearWatches();
     _pollTimer?.cancel();
+    _settingsSyncTimer?.cancel();
     _followupTimer?.cancel();
     _cloudSyncTimer?.cancel();
     _noticeTimer?.cancel();
+    _draftChanges.dispose();
     _clearPendingRpcs('Controller disposed');
     _backend.shutdown();
     super.dispose();

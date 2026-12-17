@@ -1,9 +1,9 @@
-import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import 'chat_composer_shortcuts.dart';
 import 'chat_step_card.dart';
 import 'model_picker_popover.dart';
 import 'work_steps_group.dart';
@@ -28,44 +28,139 @@ class _SplitChatPaneState extends State<SplitChatPane> {
   final TextEditingController _inputCtrl = TextEditingController();
   late final FocusNode _inputFocusNode;
   bool _hasInput = false;
+  String? _cascadeId;
+  bool _syncingDraft = false;
 
   @override
   void initState() {
     super.initState();
     _inputFocusNode = FocusNode(onKeyEvent: _handleKeyEvent);
-    _inputCtrl.addListener(() {
-      final has = _inputCtrl.text.trim().isNotEmpty;
-      if (has != _hasInput) {
-        setState(() => _hasInput = has);
-      }
-    });
+    _inputCtrl.addListener(_onInputChanged);
+    _listenToDraft(widget.controller);
+    _syncDraft();
+  }
+
+  @override
+  void didUpdateWidget(covariant SplitChatPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    _stopListeningToDraft(oldWidget.controller);
+    _listenToDraft(widget.controller);
+    _syncDraft();
+  }
+
+  void _listenToDraft(AgyController ctrl) {
+    ctrl.addListener(_syncDraft);
+    ctrl.draftChanges.addListener(_syncDraft);
+  }
+
+  void _stopListeningToDraft(AgyController ctrl) {
+    ctrl.removeListener(_syncDraft);
+    ctrl.draftChanges.removeListener(_syncDraft);
+  }
+
+  void _syncDraft() {
+    final ctrl = widget.controller;
+    final id = ctrl.splitCascadeId;
+    final changedConversation = id != _cascadeId;
+    _cascadeId = id;
+    final text = id == null ? '' : ctrl.getDraftText(id);
+    if (text == _inputCtrl.text) return;
+    final selection = _inputCtrl.selection;
+    final keepSelection =
+        !changedConversation &&
+        text.startsWith(_inputCtrl.text) &&
+        selection.isValid &&
+        selection.end <= text.length;
+    _syncingDraft = true;
+    try {
+      _inputCtrl.value = TextEditingValue(
+        text: text,
+        selection: keepSelection
+            ? selection
+            : TextSelection.collapsed(offset: text.length),
+      );
+    } finally {
+      _syncingDraft = false;
+    }
+  }
+
+  void _onInputChanged() {
+    final ctrl = widget.controller;
+    final id = _cascadeId;
+    if (!_syncingDraft && id != null && id == ctrl.splitCascadeId) {
+      ctrl.setDraftText(id, _inputCtrl.text);
+    }
+    final hasInput = _inputCtrl.text.trim().isNotEmpty;
+    if (hasInput != _hasInput) setState(() => _hasInput = hasInput);
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-    if (event.logicalKey == LogicalKeyboardKey.enter ||
-        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-      final shift = HardwareKeyboard.instance.isShiftPressed;
-      if (!shift) {
-        _send();
-        return KeyEventResult.handled;
-      }
+    if (!isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
+      return KeyEventResult.ignored;
     }
-    return KeyEventResult.ignored;
+    _send();
+    return KeyEventResult.handled;
   }
 
   @override
   void dispose() {
+    _stopListeningToDraft(widget.controller);
     _inputCtrl.dispose();
     _inputFocusNode.dispose();
     super.dispose();
   }
 
   void _send() {
+    final ctrl = widget.controller;
+    final id = _cascadeId;
     final text = _inputCtrl.text.trim();
-    if (text.isEmpty) return;
-    _inputCtrl.clear();
-    widget.controller.sendSplitMessage(text);
+    if (id == null ||
+        id != ctrl.splitCascadeId ||
+        text.isEmpty ||
+        !ctrl.serverStatus.isRunning) {
+      return;
+    }
+    ctrl.setDraftText(id, '');
+    ctrl.sendSplitMessage(text);
+  }
+
+  Widget _buildQueuedMessage(
+    BuildContext context,
+    AgyController ctrl,
+    QueuedChatMessage message,
+  ) {
+    final error = message.error;
+    final style = Theme.of(context).textTheme.bodySmall;
+    final status = error == null
+        ? (message.sending ? 'Sending…' : 'Queued')
+        : 'Send failed';
+    return ListTile(
+      key: ObjectKey(message),
+      dense: true,
+      title: Text(status, style: style),
+      subtitle: Tooltip(
+        message: error ?? status,
+        child: Text(message.text, maxLines: 2, overflow: TextOverflow.ellipsis),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (error != null)
+            IconButton(
+              tooltip: 'Retry sending',
+              onPressed: () => ctrl.retryQueuedMessage(message),
+              icon: const Icon(Icons.refresh_rounded, size: 16),
+            ),
+          if (!message.sending)
+            IconButton(
+              tooltip: 'Dismiss message',
+              onPressed: () => ctrl.dismissQueuedMessage(message),
+              icon: const Icon(Icons.close_rounded, size: 16),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -74,12 +169,16 @@ class _SplitChatPaneState extends State<SplitChatPane> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final cid = ctrl.splitCascadeId;
-    final conv = ctrl.conversations.where((c) => c.cascadeId == cid).firstOrNull;
-    final sideEntry = ctrl.sideQuestions.where((e) => e.cascadeId == cid).firstOrNull;
+    final conv = ctrl.conversations
+        .where((c) => c.cascadeId == cid)
+        .firstOrNull;
+    final sideEntry = ctrl.sideQuestions
+        .where((e) => e.cascadeId == cid)
+        .firstOrNull;
     final title = ctrl.splitIsSideQuestion
         ? (sideEntry != null && sideEntry.title != 'Side Question'
-            ? sideEntry.title
-            : 'Side Question (/btw)')
+              ? sideEntry.title
+              : 'Side Question (/btw)')
         : (conv?.title ?? 'Split View');
 
     final visible = ctrl.splitSteps.where((s) => !s.isInternalStep).toList();
@@ -93,7 +192,8 @@ class _SplitChatPaneState extends State<SplitChatPane> {
             steps: List<ChatStep>.unmodifiable(workBuf),
             showThinking: ctrl.settings.showThinking,
             codeFontSize: ctrl.settings.codeFontSize,
-            isActiveTurn: ctrl.splitIsRunning && workBuf.any((w) => w.isRunning),
+            isActiveTurn:
+                ctrl.splitIsRunning && workBuf.any((w) => w.isRunning),
             focusTitle: activeFocus,
             onOpenFile: widget.onOpenFile,
           ),
@@ -108,7 +208,8 @@ class _SplitChatPaneState extends State<SplitChatPane> {
         activeFocus = s.text.trim().isNotEmpty ? s.text.trim() : activeFocus;
         continue;
       }
-      final isReply = s.kind == ChatStepKind.plannerResponse &&
+      final isReply =
+          s.kind == ChatStepKind.plannerResponse &&
           (s.text.trim().isNotEmpty || s.mediaBase64.isNotEmpty);
       if (s.kind == ChatStepKind.userInput ||
           s.kind == ChatStepKind.updateSteps ||
@@ -155,7 +256,9 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                     title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                    style: textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -167,7 +270,10 @@ class _SplitChatPaneState extends State<SplitChatPane> {
               ],
             ),
           ),
-          Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.3)),
+          Divider(
+            height: 1,
+            color: scheme.outlineVariant.withValues(alpha: 0.3),
+          ),
           Expanded(
             child: items.isEmpty
                 ? Center(
@@ -187,6 +293,17 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                     itemBuilder: (_, i) => items[i],
                   ),
           ),
+          if (ctrl.splitQueuedMessages.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 100),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final message in ctrl.splitQueuedMessages)
+                    _buildQueuedMessage(context, ctrl, message),
+                ],
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
             child: Material(
@@ -224,19 +341,27 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        ModelPickerButton(
-                          models: ctrl.models,
-                          selected: ctrl.splitSelectedModel,
-                          quotaGroups: ctrl.quotaGroups,
-                          planName: ctrl.authStatus.planName,
-                          refreshingQuota: ctrl.refreshingQuota,
-                          onSelected: ctrl.selectSplitModel,
-                          onRefreshQuota: () {
-                            ctrl.refreshQuota(forceRefresh: true);
-                            ctrl.refreshModels();
-                          },
+                        Expanded(
+                          child: LayoutBuilder(
+                            builder: (context, constraints) => Align(
+                              alignment: Alignment.centerLeft,
+                              child: ModelPickerButton(
+                                compact: constraints.maxWidth < 320,
+                                models: ctrl.models,
+                                selected: ctrl.splitSelectedModel,
+                                quotaGroups: ctrl.quotaGroups,
+                                planName: ctrl.authStatus.planName,
+                                refreshingQuota: ctrl.refreshingQuota,
+                                onSelected: ctrl.selectSplitModel,
+                                onRefreshQuota: () {
+                                  ctrl.refreshQuota(forceRefresh: true);
+                                  ctrl.refreshModels();
+                                },
+                              ),
+                            ),
+                          ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 8),
                         if (ctrl.splitIsRunning && !_hasInput)
                           FilledButton.tonal(
                             onPressed: ctrl.cancelSplitRun,
@@ -261,7 +386,10 @@ class _SplitChatPaneState extends State<SplitChatPane> {
                               minimumSize: const Size(32, 32),
                               maximumSize: const Size(32, 32),
                             ),
-                            child: const Icon(Icons.arrow_forward_rounded, size: 17),
+                            child: const Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 17,
+                            ),
                           ),
                       ],
                     ),

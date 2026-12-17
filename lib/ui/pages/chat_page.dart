@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
@@ -66,6 +68,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _hasInput = false;
   String? _lastCascadeId;
   late int _lastNewDraftRevision;
+  bool _syncingDraft = false;
   bool _showScrollToBottom = false;
   final Set<int> _expandedTurnChangeSteps = {};
   List<ChatStep>? _cachedTimelineSteps;
@@ -175,19 +178,85 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void initState() {
     super.initState();
-    _lastCascadeId = widget.controller.activeCascadeId;
-    _lastNewDraftRevision = widget.controller.newDraftRevision;
-    final savedText = widget.controller.getDraftText(_lastCascadeId);
-    if (savedText.isNotEmpty) {
-      _inputCtrl.text = savedText;
-      _inputCtrl.selection = TextSelection.collapsed(offset: savedText.length);
-      _hasInput = savedText.trim().isNotEmpty;
-    }
-    _attachments.addAll(widget.controller.getDraftAttachments(_lastCascadeId));
+    final ctrl = widget.controller;
+    _lastCascadeId = ctrl.activeCascadeId;
+    _lastNewDraftRevision = ctrl.newDraftRevision;
+    final savedText = ctrl.getDraftText(_lastCascadeId);
+    _inputCtrl.value = TextEditingValue(
+      text: savedText,
+      selection: TextSelection.collapsed(offset: savedText.length),
+    );
+    _hasInput = savedText.trim().isNotEmpty;
+    _attachments.addAll(ctrl.getDraftAttachments(_lastCascadeId));
     _inputCtrl.addListener(_onInputChanged);
     _scrollCtrl.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
+    ctrl.addListener(_syncDraft);
+    ctrl.draftChanges.addListener(_syncDraft);
     _dropChannel.setMethodCallHandler(_handleNativeDrop);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.removeListener(_syncDraft);
+    oldWidget.controller.draftChanges.removeListener(_syncDraft);
+    widget.controller.addListener(_syncDraft);
+    widget.controller.draftChanges.addListener(_syncDraft);
+    _syncDraft();
+  }
+
+  void _syncDraft() {
+    final ctrl = widget.controller;
+    final id = ctrl.activeCascadeId;
+    final revision = ctrl.newDraftRevision;
+    final changedConversation = id != _lastCascadeId ||
+        (id == null && revision != _lastNewDraftRevision);
+    _lastCascadeId = id;
+    _lastNewDraftRevision = revision;
+    if (changedConversation) {
+      setState(() {
+        _chatSearchOpen = false;
+        _chatSearchQuery = '';
+        _showScrollToBottom = false;
+        _expandedTurnChangeSteps.clear();
+      });
+      _chatSearchCtrl.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ctrl.activeCascadeId == id &&
+            ctrl.newDraftRevision == revision) {
+          _scrollToBottom(animate: false);
+        }
+      });
+    }
+    final text = ctrl.getDraftText(id);
+    if (text != _inputCtrl.text) {
+      final selection = _inputCtrl.selection;
+      final keepSelection = !changedConversation &&
+          text.startsWith(_inputCtrl.text) &&
+          selection.isValid &&
+          selection.end <= text.length;
+      _syncingDraft = true;
+      try {
+        _inputCtrl.value = TextEditingValue(
+          text: text,
+          selection: keepSelection
+              ? selection
+              : TextSelection.collapsed(offset: text.length),
+        );
+      } finally {
+        _syncingDraft = false;
+      }
+    }
+    final attachments = ctrl.getDraftAttachments(id);
+    if (!listEquals(_attachments, attachments)) {
+      setState(() {
+        _attachments
+          ..clear()
+          ..addAll(attachments);
+      });
+    }
   }
 
   Future<void> _handleNativeDrop(MethodCall call) async {
@@ -326,31 +395,28 @@ class _ChatPageState extends State<ChatPage> {
       }
     }
 
-    if (event.logicalKey == LogicalKeyboardKey.enter ||
-        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-      final sendWithCtrl =
-          widget.controller.settings.sendKeyMode == 'ctrl_enter';
-      final isShift = HardwareKeyboard.instance.isShiftPressed;
-      final shouldSend = sendWithCtrl ? isCtrlOrMeta : !isShift;
-      if (shouldSend) {
-        if (slashMatches.isNotEmpty && !isCtrlOrMeta) {
-          final chosen =
-              slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
-          if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase()) {
-            _applySlashCommand(chosen);
-            return KeyEventResult.handled;
-          }
+    if (isChatSendKey(event, widget.controller.settings.sendKeyMode)) {
+      if (slashMatches.isNotEmpty && !isCtrlOrMeta) {
+        final chosen =
+            slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
+        if (_inputCtrl.text.trim().toLowerCase() != chosen.name.toLowerCase()) {
+          _applySlashCommand(chosen);
+          return KeyEventResult.handled;
         }
-        if (widget.controller.serverStatus.isRunning) {
-          _submit();
-        }
-        return KeyEventResult.handled;
       }
+      _submit();
+      return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  Future<void> _attachFilePaths(List<String> paths) async {
+  Future<void> _attachFilePaths(
+    List<String> paths, {
+    ChatDraftTarget? target,
+    AgyController? controller,
+  }) async {
+    final ctrl = controller ?? widget.controller;
+    final draft = target ?? ctrl.captureChatDraft();
     final added = <PendingAttachment>[];
     for (final path in paths) {
       try {
@@ -366,13 +432,7 @@ class _ChatPageState extends State<ChatPage> {
         ));
       } catch (_) {}
     }
-    if (added.isNotEmpty && mounted) {
-      setState(() => _attachments.addAll(added));
-      widget.controller.setDraftAttachments(
-        widget.controller.activeCascadeId,
-        _attachments,
-      );
-    }
+    ctrl.addChatDraftAttachments(draft, added);
   }
 
   void _applySlashCommand(SlashCommandItem cmd) {
@@ -404,7 +464,7 @@ class _ChatPageState extends State<ChatPage> {
 
   void _onInputChanged() {
     final text = _inputCtrl.text;
-    widget.controller.setDraftText(widget.controller.activeCascadeId, text);
+    if (!_syncingDraft) widget.controller.setDraftText(_lastCascadeId, text);
     final nextHasInput = text.trim().isNotEmpty;
     final next = text.startsWith('/') && !text.contains(' ') && !text.contains('\n')
         ? text.toLowerCase()
@@ -594,6 +654,8 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     _dropChannel.setMethodCallHandler(null);
+    widget.controller.removeListener(_syncDraft);
+    widget.controller.draftChanges.removeListener(_syncDraft);
     _inputCtrl.removeListener(_onInputChanged);
     _scrollCtrl.removeListener(_onScrollChanged);
     _inputCtrl.dispose();
@@ -604,16 +666,16 @@ class _ChatPageState extends State<ChatPage> {
     super.dispose();
   }
 
-  Future<void> _submit([String? overrideText]) async {
-    final text = (overrideText ?? _inputCtrl.text).trim();
+  Future<void> _submit() async {
+    final ctrl = widget.controller;
+    if (!ctrl.serverStatus.isRunning || ctrl.creatingConversation ||
+        ctrl.activeCascadeId != _lastCascadeId) {
+      return;
+    }
+    final text = _inputCtrl.text.trim();
     final staged = List<PendingAttachment>.from(_attachments);
     if (text.isEmpty && staged.isEmpty) return;
-    if (overrideText == null) _inputCtrl.clear();
-    if (staged.isNotEmpty) {
-      setState(() => _attachments.clear());
-    }
-    widget.controller.clearDraft(widget.controller.activeCascadeId);
-    // Intercept `/btw` (with or without a question) and open the Side Question split pane.
+    ctrl.clearDraft(_lastCascadeId);
     if (staged.isEmpty &&
         RegExp(r'^/btw(?:\s+.*)?$', caseSensitive: false, dotAll: true)
             .hasMatch(text)) {
@@ -621,20 +683,28 @@ class _ChatPageState extends State<ChatPage> {
         RegExp(r'^/btw(?:\s+)?', caseSensitive: false),
         '',
       );
-      await widget.controller.askSideQuestion(question);
+      final target = ctrl.captureChatDraft();
+      if (!await ctrl.askSideQuestion(question)) {
+        ctrl.appendToChatDraft(text, target: target);
+      }
       return;
     }
-    await widget.controller.sendMessage(text, attachments: staged);
+    final conversation = _lastCascadeId;
+    await ctrl.sendMessage(text, attachments: staged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollToBottom(animate: true);
+      if (mounted && ctrl.activeCascadeId == conversation) {
+        _scrollToBottom(animate: true);
+      }
     });
   }
 
   Future<void> _pickFolderContext() async {
+    final ctrl = widget.controller;
+    final target = ctrl.captureChatDraft();
     final uri = await FilePicker.pickDirectory(dialogTitle: 'Add folder to context');
     if (uri != null) {
       final fsPath = fileUriToPath(uri.toString());
-      _insertInputPrefix('@$fsPath ');
+      ctrl.appendToChatDraft('@$fsPath ', target: target);
     }
   }
 
@@ -649,32 +719,24 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _pickAttachment() async {
+    final ctrl = widget.controller;
+    final target = ctrl.captureChatDraft();
     final files = await FilePicker.pickFiles(
       dialogTitle: 'Attach image or file',
     );
-    if (files.isEmpty) return;
-    final added = <PendingAttachment>[];
-    for (final f in files) {
-      final path = f.path;
-      if (path == null || path.isEmpty) continue;
-      try {
-        final bytes = await File(path).readAsBytes();
-        if (bytes.length > 15 * 1024 * 1024) continue;
-        added.add(PendingAttachment(
-          name: p.basename(path),
-          mimeType: _guessMime(path),
-          base64Data: base64Encode(bytes),
-          filePath: path,
-        ));
-      } catch (_) {}
+    final paths = files.map((file) => file.path).nonNulls.where((path) => path.isNotEmpty);
+    await _attachFilePaths(paths.toList(), target: target, controller: ctrl);
+  }
+
+  void _removeAttachment(int index) {
+    if (widget.controller.activeCascadeId != _lastCascadeId ||
+        index >= _attachments.length) {
+      return;
     }
-    if (added.isNotEmpty && mounted) {
-      setState(() => _attachments.addAll(added));
-      widget.controller.setDraftAttachments(
-        widget.controller.activeCascadeId,
-        _attachments,
-      );
-    }
+    widget.controller.setDraftAttachments(
+      _lastCascadeId,
+      List.of(_attachments)..removeAt(index),
+    );
   }
 
   String _guessMime(String path) {
@@ -800,44 +862,6 @@ class _ChatPageState extends State<ChatPage> {
 
     final isEmptyDraft =
         ctrl.activeCascadeId == null && steps.isEmpty && !ctrl.loadingConversation;
-
-    final draftRevision = ctrl.newDraftRevision;
-    if (ctrl.activeCascadeId != _lastCascadeId ||
-        draftRevision != _lastNewDraftRevision) {
-      final prevId = _lastCascadeId;
-      final nextId = ctrl.activeCascadeId;
-      if (prevId != null || draftRevision == _lastNewDraftRevision) {
-        ctrl.setDraftText(prevId, _inputCtrl.text);
-        ctrl.setDraftAttachments(prevId, _attachments);
-      }
-      _lastCascadeId = nextId;
-      _lastNewDraftRevision = draftRevision;
-      if (_showScrollToBottom) {
-        _showScrollToBottom = false;
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || ctrl.activeCascadeId != nextId ||
-            ctrl.newDraftRevision != draftRevision) {
-          return;
-        }
-        final restoredText = ctrl.getDraftText(nextId);
-        if (_inputCtrl.text != restoredText) {
-          _inputCtrl.text = restoredText;
-          _inputCtrl.selection =
-              TextSelection.collapsed(offset: restoredText.length);
-        }
-        final restoredAtts = ctrl.getDraftAttachments(nextId);
-        if (restoredAtts.length != _attachments.length ||
-            restoredAtts.isNotEmpty) {
-          setState(() {
-            _attachments
-              ..clear()
-              ..addAll(restoredAtts);
-          });
-        }
-        _scrollToBottom(animate: false);
-      });
-    }
 
     final scheme = Theme.of(context).colorScheme;
     return CallbackShortcuts(
@@ -1462,11 +1486,13 @@ class _ChatPageState extends State<ChatPage> {
                               responses,
                               cancelled: cancelled,
                             ),
-                            onRevertHere: entry.step!.kind == ChatStepKind.userInput ||
-                                    entry.step!.kind == ChatStepKind.plannerResponse
+                            onRevertHere: entry.step!.index >= 0 &&
+                                    (entry.step!.kind == ChatStepKind.userInput ||
+                                        entry.step!.kind == ChatStepKind.plannerResponse)
                                 ? () => _confirmRevert(context, ctrl, entry.step!.index)
                                 : null,
-                            onEditMessage: entry.step!.kind == ChatStepKind.userInput
+                            onEditMessage: entry.step!.index >= 0 &&
+                                    entry.step!.kind == ChatStepKind.userInput
                                 ? () => _editPastUserMessage(context, ctrl, entry.step!)
                                 : null,
                             onFeedback: entry.step!.messageId.isNotEmpty
@@ -1507,15 +1533,17 @@ class _ChatPageState extends State<ChatPage> {
     AgyController ctrl,
     ChatStep step,
   ) async {
-    final editCtrl = TextEditingController(text: step.text);
+    final conversation = ctrl.activeCascadeId;
+    var text = step.text;
     final updated = await showDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
         title: const Text('Edit & Resend Message'),
         content: SizedBox(
           width: 460,
-          child: TextField(
-            controller: editCtrl,
+          child: TextFormField(
+            initialValue: text,
+            onChanged: (value) => text = value,
             autofocus: true,
             minLines: 2,
             maxLines: 8,
@@ -1528,16 +1556,19 @@ class _ChatPageState extends State<ChatPage> {
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dCtx).pop(editCtrl.text.trim()),
+            onPressed: () => Navigator.of(dCtx).pop(text.trim()),
             child: const Text('Resend'),
           ),
         ],
       ),
     );
-    editCtrl.dispose();
-    if (updated != null && updated.isNotEmpty) {
-      await ctrl.revertToStep(step.index, conversationOnly: true);
-      await ctrl.sendMessage(updated);
+    if (!mounted || ctrl.activeCascadeId != conversation || updated == null ||
+        (updated.isEmpty && step.mediaBase64.isEmpty)) {
+      return;
+    }
+    final reverted = await ctrl.revertToStep(step.index, conversationOnly: true);
+    if (reverted && mounted && ctrl.activeCascadeId == conversation) {
+      await ctrl.sendMessage(updated, attachments: step.mediaBase64);
     }
   }
 
@@ -1586,6 +1617,7 @@ class _ChatPageState extends State<ChatPage> {
     AgyController ctrl,
     int stepIndex,
   ) async {
+    final conversation = ctrl.activeCascadeId;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1605,7 +1637,7 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    if (confirmed == true) {
+    if (confirmed == true && mounted && ctrl.activeCascadeId == conversation) {
       await ctrl.revertToStep(stepIndex);
     }
   }
@@ -2388,13 +2420,7 @@ class _ChatPageState extends State<ChatPage> {
                   itemBuilder: (context, i) => _attachmentThumbnail(
                     context,
                     _attachments[i],
-                    () {
-                      setState(() => _attachments.removeAt(i));
-                      ctrl.setDraftAttachments(
-                        ctrl.activeCascadeId,
-                        _attachments,
-                      );
-                    },
+                    () => _removeAttachment(i),
                   ),
                 ),
               ),
@@ -2406,12 +2432,12 @@ class _ChatPageState extends State<ChatPage> {
               minLines: 1,
               maxLines: 6,
               enabled: ctrl.serverStatus.isRunning,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(height: 1.45),
               decoration: InputDecoration(
                 hintText: 'Ask anything, @ to mention, / for actions',
-                hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                hintStyle: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: scheme.onSurfaceVariant),
                 filled: false,
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
