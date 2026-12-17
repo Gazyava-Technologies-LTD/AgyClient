@@ -1,124 +1,165 @@
+<div align="center">
+
+<img src="docs/images/agyclient.svg" width="88" alt="AgyClient">
+
 # AgyClient
 
-Нативный десктопный клиент Antigravity 2.0 на Rust и Flutter (Material Design 3 Expressive, `packages/kequi`), работающий поверх официального локального `language_server` через ConnectRPC v1 (HTTPS/HTTP2) без Electron и WebView.
+**A native desktop client for Antigravity 2.0.**
 
-## Основные возможности
+Chat with your agent, inspect its changes, and run tests in the same window.
 
-- **Чат и траектории:** стриминг `StreamAgentStateUpdates`, фазы фокуса (`update_focus`) и группировка рабочих шагов (`Worked for Xs`), живой чеклист (`update_steps`), счётчики токенов и квот с обновлением по наведению на `View Usage`, очередь отправки с редактированием, редактирование прошлых сообщений, предупреждение `openElsewhere`, облачные сессии, форк, поиск по диалогу (`Ctrl+F`) и экспорт в Markdown.
-- **Split View и Side Questions (`/btw`):** параллельный просмотр второго диалога или отдельного бокового вопроса с собственным многострочным композером и независимым выбором модели.
-- **Команды и упоминания:** слэш-команды (`/btw`, `/goal`, `/plan`, `/compact`, `/swarm`, скиллы, воркфлоу, MCP-промпты), `@`-автодополнение для файлов, папок, изменённых файлов, `@terminal`, `@git`, `@symbol`, правил и скиллов, командная палитра `Ctrl+K`.
-- **Нативный рендер контента (без WebView):**
-  - Markdown с таблицами, кликабельными чипами файлов (включая переход к `#L123-L145`), `Add to Chat` из выделения и локальными/удалёнными изображениями `![alt](...)` с зумом.
-  - Графический рендер LaTeX (`\frac`, `\sqrt`, степени/индексы, `\sum`/`\int`/`\prod`, матрицы) на виджетах Flutter.
-  - Графический рендер Mermaid (`flowchart`, `graph`, `sequenceDiagram`, `stateDiagram`) на `CustomPainter` с панорамированием и зумом.
-  - Подсветка синтаксиса кода (Dark+ / Light+), номера строк, маркеры изменённых строк и inline-комментарии для агента.
-- **Инспектор и IDE-инструменты:**
-  - `Overview`: `Context Window`, навигация в `Review` / `Files` / `Terminal` / `Plugins`, `Side Questions`, `Background Tasks`, `Goals` и `Artifacts`.
-  - `Swarm`: цель, статусы воркеров, `board.jsonl` и таймлайн скриншотов.
-  - `Files`: навигация, история вперёд/назад, поиск и замена в файле, полнотекстовый `grep` по воркспейсу, `Go to Definition`, `Split`-просмотр двух файлов, режим `Edit` с подсветкой синтаксиса и автоотступами, превью изображений, Markdown/артефактов (с панелью `Proceed`) и `.ipynb`, карточка бинарников.
-  - `Review`: виртуализированный `VirtualizedReviewDiffList` с фоновым `Isolate`-расчётом Patience-якорей и word-level диффа, пошаговым раскрытием ханков (`+10` / `↑10`), выделением текста, горизонтальной прокруткой, гранулярным `Accept` / `Revert` по файлам и ханкам, визуальным Image Diff (`Side-by-Side` / `Slider`) и `Agent Edits` с `M`/`U`/`D`.
-  - `Git`: ветки (переключение/создание/удаление), `Fetch`, `Pull`, `Push`, `Stash` / `Pop`, `Stage` / `Unstage` / `Discard`, встроенный diff, `Recent Commits`, генерация commit message и `git worktree`.
-  - `Terminal`: нативный интерактивный `AnsiTerminalView` (SGR-цвета 16/256/RGB, `\r`, `\x1b[2J`, `Ctrl+C`/`D`/`L`/`Z`/`V`, `Tab`, стрелки) и Split-режим терминалов.
-  - `Sidecars`: нативный **Android Device Hub** (`adb` устройства, AVD, зеркалирование экрана с тапами и Back/Home/Recents) и **Compose Preview** (`@Preview` рендер через `android preview render`).
-- **Интеграция с ОС и многооконность:**
-  - Бесшовное frameless-окно на Windows (`WM_NCCALCSIZE`, DWM-тени, Aero Snap, плавный ресайз), системный трей с заморозкой тикеров, Drag-and-Drop (`WM_DROPFILES`), `Ctrl+V` скриншотов/файлов из буфера обмена.
-  - Запуск независимых окон с отдельными воркспейсами (`Ctrl+Shift+N` или `--workspace <uri>`).
+[![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter&logoColor=white)](pubspec.lock)
+[![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
+[![Rust](https://img.shields.io/badge/Rust-stable-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
+[![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
+[![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2F2-14786b)](#architecture)
 
-## Структура проекта
+[Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
-```text
-AgyClient/
-├── lib/
-│   ├── main.dart                               # Точка входа, --workspace, кэширование тем Material 3 / kequi
-│   ├── core/
-│   │   ├── agy_controller.dart                 # Состояние приложения, стримы, RPC, Git, трей, классификация файлов
-│   │   ├── agy_ffi.dart                        # Dart FFI-обёртка над agy_core
-│   │   ├── models.dart                         # Модели шагов, чеклистов, диффов, квот, MCP, настроек
-│   │   └── update_checker.dart                 # Проверка релизов, changelog и управление standalone language_server
-│   └── ui/
-│       ├── app_shell.dart                      # Каркас окна, сайдбар, перетаскиваемый разделитель панелей
-│       ├── theme.dart                          # Темы Material Design 3 Expressive (kequi) + TooltipTheme
-│       ├── pages/
-│       │   ├── chat_page.dart                  # Лента диалога, композер, @-упоминания, /-команды, поиск Ctrl+F
-│       │   ├── extensions_page.dart            # MCP, плагины, Marketplace, скиллы, хуки, субагенты, автоматизации
-│       │   ├── inspector_panel.dart            # Правая панель: Overview, Swarm, Files, Review, Git, Terminal, Sidecars
-│       │   ├── settings_page.dart              # Настройки клиента, аккаунты, бэкенд LS, SSH, логи
-│       │   ├── terminal_page.dart              # Полноэкранный терминал
-│       │   └── workspace_page.dart             # Управление рабочими пространствами
-│       └── widgets/
-│           ├── account_switcher_popover.dart   # Переключатель профилей и квот
-│           ├── ansi_terminal_view.dart         # Нативный интерактивный ANSI/VT100 терминал
-│           ├── chat_step_card.dart             # Карточки шагов, чеклисты, подтверждения, превью вложений
-│           ├── code_syntax.dart                # Patience + LCS дифф, word-diff, VirtualizedReviewDiffList
-│           ├── command_palette_dialog.dart     # Командная палитра Ctrl+K
-│           ├── composer_popovers.dart          # Поповеры композера
-│           ├── editor_tools.dart               # CodeEditingController, grep, символы, hunk-revert, Image Diff
-│           ├── markdown_view.dart              # Markdown-рендерер, таблицы, чипы файлов, изображения
-│           ├── model_picker_popover.dart       # Выбор модели, уровня усилий и flyout View Usage
-│           ├── permission_picker_popover.dart  # Выбор политики разрешений (Request Review / Auto / Turbo)
-│           ├── popover_motion.dart             # Анимации поповеров
-│           ├── rich_renderers.dart             # Нативные рендереры LaTeX (AST) и Mermaid (Canvas)
-│           ├── sidecar_panel.dart              # Нативные панели Android Device Hub и Compose Preview
-│           ├── split_chat_pane.dart            # Панель Split View и /btw с выбором модели
-│           ├── swarm_panel.dart                # Swarm UI: Overview, Message Board, Screenshot Timeline
-│           └── work_steps_group.dart           # Компактные сворачиваемые фазы работы (update_focus / Worked for Xs)
-├── rust/
-│   └── src/
-│       ├── lib.rs                              # C-ABI FFI-экспорты (agy_core)
-│       ├── service.rs                          # Tokio runtime, очередь событий, управление стримами
-│       ├── server.rs                           # Запуск language_server, Win32 Job Object (kill-on-close)
-│       ├── connect.rs                          # ConnectRPC v1 клиент (HTTPS/HTTP2, unary и streaming)
-│       ├── config.rs                           # Настройки клиента, поиск управляемых версий LS, профили
-│       ├── clipboard.rs                        # Нативная работа с буфером обмена (изображения и пути файлов)
-│       ├── alpha_patch.rs                      # Управление copy-on-write патчами локального кэша LS
-│       └── error.rs                            # Типы ошибок ядра
-├── windows/
-│   └── runner/
-│       ├── win32_window.h / .cpp               # Frameless WM_NCCALCSIZE, WM_NCHITTEST, плавный ресайз
-│       ├── flutter_window.h / .cpp             # System Tray (Shell_NotifyIconW), Drag-and-Drop (WM_DROPFILES)
-│       └── main.cpp                            # Инициализация Win32-раннера
-├── packages/
-│   └── kequi/                                  # Локальный UI-пакет Material Design 3 Expressive (AGPL-3.0)
-├── docs/
-│   ├── ARCHITECTURE.md                         # Архитектура клиента, FFI и ConnectRPC
-│   └── DEVELOPMENT.md                          # Настройка окружения, сборка и отладка
-├── CONTRIBUTING.md                             # Правила участия и чеклист перед PR
-└── test/
-    └── widget_test.dart                        # Виджет- и юнит-тесты
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
+  <img src="docs/images/review-light.png" width="100%" alt="AgyClient showing a conversation about stale search results alongside the proposed Dart changes and regression test">
+</picture>
 
-## Горячие клавиши
+<sub>Review a change one hunk at a time, with the conversation beside it.</sub>
 
-| Комбинация | Действие |
-| :--- | :--- |
-| `Ctrl+K` | Открыть командную палитру |
-| `Ctrl+N` | Новый диалог |
-| `Ctrl+Shift+N` | Открыть новое окно приложения |
-| `Ctrl+B` | Скрыть / показать левый сайдбар |
-| `Ctrl+\` | Скрыть / показать правый инспектор |
-| `Ctrl+J` | Открыть терминал в инспекторе |
-| `Ctrl+Shift+O` | Открыть `Overview` в инспекторе |
-| `Ctrl+F` | Поиск по текущему диалогу |
-| `Ctrl+,` | Открыть настройки |
+</div>
 
-## Быстрый старт (Windows)
+## Quick start
 
-Требования: Flutter SDK, Rust toolchain (`stable-x86_64-pc-windows-msvc`), Visual Studio Build Tools (C++ + CMake).
+AgyClient runs the official Antigravity `language_server` on your computer. You can use an existing Antigravity installation or install a compatible server from AgyClient on first launch.
+
+### Build on Windows
+
+Install [Git](https://git-scm.com/downloads), [Flutter](https://docs.flutter.dev/platform-integration/windows/setup), [Rust](https://rustup.rs/) and Visual Studio with the **Desktop development with C++** workload. The checked-in lockfile targets Flutter 3.50 and Dart 3.14.
+
+Run these commands in PowerShell with access to this repository.
 
 ```powershell
-# 1. Проверить и собрать Rust-ядро
-cd rust
-cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D warnings
-cargo +stable-x86_64-pc-windows-msvc test --lib
-cargo +stable-x86_64-pc-windows-msvc build --release
-
-# 2. Проверить и собрать Flutter-приложение
-cd ..
+git clone https://github.com/Gazyava-Technologies-LTD/AgyClient.git
+cd AgyClient
+rustup toolchain install stable-x86_64-pc-windows-msvc
+cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml
 flutter pub get
-flutter analyze
-flutter test test/widget_test.dart -r expanded
-if (Test-Path "build\flutter_assets") { Remove-Item -Recurse -Force "build\flutter_assets" }
-flutter build windows
+flutter build windows --release
+.\build\windows\x64\runner\Release\agy_client.exe
 ```
 
-`windows/CMakeLists.txt` автоматически копирует `rust/target/release/agy_core.dll` рядом с `build/windows/x64/runner/Release/agy_client.exe`. Подробнее о настройке окружения и других платформах см. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) и [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Build Rust first so [CMake](windows/CMakeLists.txt) can copy `agy_core.dll` next to the executable. If you move the app, keep the entire `Release` directory together.
+
+<details>
+<summary>Linux and macOS development builds</summary>
+
+Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup) or [macOS](https://docs.flutter.dev/platform-integration/macos/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
+
+From the repository root, run the following commands. On macOS, replace `linux` with `macos`.
+
+```sh
+cargo build --release --locked --manifest-path rust/Cargo.toml
+flutter pub get
+flutter run -d linux
+```
+
+The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` or `libagy_core.dylib` in `rust/target/release` when you launch from the repository root.
+
+</details>
+
+## First session
+
+1. Open **Settings → Application → Language Server**. If the status shows **Running**, you're ready to sign in.
+2. If the server was not detected, use **Binary path → Select binary** to choose your existing executable. To install one, choose **Check updates**, pick an available version and select **Install**. Press **Start** if the server is stopped.
+3. Open the account card in Settings and select **Sign in**. Under **General → Permissions**, choose which actions require your approval.
+4. Choose **Create New Project** beside **Projects**, select a folder and start a conversation.
+
+Try a first request that you can check against the code.
+
+> Find where the app handles search results. Explain what happens if two requests finish out of order, then write a regression test.
+
+Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to rerun the test in the integrated terminal.
+
+## Features
+
+| Task | How to do it |
+| --- | --- |
+| Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
+| Plan a change | Start with `/plan`. Follow the checklist, inspect tool calls and expand grouped work steps. |
+| Ask a side question | Type `/btw` to open a second conversation with its own composer and model picker. |
+| Manage a long session | Search the conversation, use `/compact` to summarize earlier work, or export the chat as Markdown. |
+| Review edits | Compare text or images, comment on individual lines and accept or revert a file or a single hunk. |
+| Work with files | Search by name or content, jump to definitions, edit files in tabs and preview Markdown or notebooks. |
+| Work with Git | Stage changes, switch branches, manage stashes and worktrees, and inspect recent commits. |
+| Extend the workspace | Configure MCP servers, skills and workflows. Use Android Device Hub and Compose Preview with the Android SDK tools installed. |
+
+**Queued messages** stay in the client until the agent is ready. You can edit or cancel them before dispatch. The app keeps the queue and unsaved file edits in memory. Before closing the app, save your files and wait for pending messages to send.
+
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/files-light.png" alt="Light theme with the project tree and search.dart open beside the conversation"><br><sub><b>Files</b> · Browse the project and read the changed code beside the chat.</sub></td>
+<td width="50%"><img src="docs/images/settings-dark.png" alt="Dark theme showing the layout selector and permissions for the terminal, files and network"><br><sub><b>Settings</b> · Choose a layout and control access to files, commands and the network.</sub></td>
+</tr>
+</table>
+
+<sub>Captured from the Flutter UI with a sample project and simulated agent responses.</sub>
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Open the command palette |
+| `Ctrl+N` | Start a conversation |
+| `Ctrl+Shift+N` | Open the current workspace in a new window |
+| `Ctrl+F` | Find text in the current conversation |
+| `Ctrl+B` | Toggle the sidebar |
+| <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> | Toggle the inspector |
+| `Ctrl+Shift+O` | Open the workspace overview |
+| `Ctrl+J` | Toggle the terminal |
+| `Ctrl+,` | Toggle settings |
+
+You can also open a workspace directly from the release directory.
+
+```powershell
+.\agy_client.exe --workspace "file:///C:/Projects/atlas"
+```
+
+## Architecture
+
+```text
+Flutter desktop UI
+        │  dart:ffi
+        ▼
+agy_core · Rust / Tokio
+        │  ConnectRPC over HTTPS / HTTP/2
+        ▼
+Antigravity language_server · localhost
+```
+
+[Flutter](lib/ui) renders chat, code, diagrams and diffs. The [Dart controller](lib/core/agy_controller.dart) tracks conversations and editor state. The [Rust core](rust/src) starts the server, monitors the process and delivers RPC responses and streaming events to Flutter.
+
+The connection to the server is local. Signing in and using hosted models still require network access.
+
+## Development
+
+Run the checks from the repository root after installing the dependencies.
+
+```sh
+cargo test --locked --manifest-path rust/Cargo.toml
+cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+flutter analyze
+flutter test
+```
+
+## Documentation
+
+The following guides are in Russian.
+
+| Guide | Contents |
+| --- | --- |
+| [Development](docs/DEVELOPMENT.md) | Desktop toolchains, builds and debugging |
+| [Architecture](docs/ARCHITECTURE.md) | FFI, server lifecycle, streams and account profiles |
+| [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
+
+<div align="center">
+<sub>Built with <a href="https://flutter.dev/">Flutter</a>, <a href="https://www.rust-lang.org/">Rust</a> and <a href="packages/kequi">kequi</a>. The bundled kequi package is licensed under <a href="packages/kequi/LICENSE">AGPL-3.0</a>.</sub>
+</div>
