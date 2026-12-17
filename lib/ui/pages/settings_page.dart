@@ -3621,51 +3621,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _exportSupportLogs(BuildContext context, AgyController ctrl) async {
-    String redact(String input) {
-      return input
-          .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._\-]+'), 'Bearer [REDACTED]')
-          .replaceAll(RegExp(r'AIza[0-9A-Za-z\-_]{20,}'), '[REDACTED_API_KEY]')
-          .replaceAll(
-            RegExp(r'(csrf[_-]?token["=:\s]+)[^\s",}]+', caseSensitive: false),
-            r'$1[REDACTED]',
-          );
-    }
-
-    final buf = StringBuffer()
-      ..writeln('=== AgyClient Support Diagnostics (Redacted) ===')
-      ..writeln('Timestamp: ${DateTime.now().toUtc().toIso8601String()}')
-      ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
-      ..writeln('Server state: ${ctrl.serverStatus.state}')
-      ..writeln('Backend version: ${ctrl.backendUpdateStatus.currentVersion}')
-      ..writeln('Execution mode: ${ctrl.executionMode}')
-      ..writeln('Models loaded: ${ctrl.models.length}')
-      ..writeln('Conversations: ${ctrl.conversations.length}')
-      ..writeln('MCP servers: ${ctrl.mcpServers.length}')
-      ..writeln('')
-      ..writeln('=== Language Server Logs (${ctrl.logs.length} lines) ===');
-    for (final line in ctrl.logs) {
-      buf.writeln(redact(line));
-    }
-
     try {
-      final bytes = Uint8List.fromList(utf8.encode(buf.toString()));
-      final saveUri = await FilePicker.saveFile(
-        dialogTitle: 'Save Redacted Support Diagnostics',
-        fileName: 'agy_client_diagnostics.txt',
-        bytes: bytes,
-      );
-      if (saveUri == null) return;
-      final outPath = fileUriToPath(saveUri.toString());
-      if (outPath.isNotEmpty) {
-        final f = File(outPath);
-        if (!await f.exists() || await f.length() == 0) {
-          await f.writeAsBytes(bytes);
-        }
-      }
+      final savedTarget = await exportSupportDiagnostics(ctrl);
+      if (savedTarget == null) return;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Saved diagnostics to ${outPath.isNotEmpty ? outPath : saveUri}'),
+            content: Text('Saved diagnostics to $savedTarget'),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -3702,4 +3664,99 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+final RegExp _supportLogBearerPattern = RegExp(
+  r'\bBearer(?:[ \t]+|%20)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
+  caseSensitive: false,
+);
+final RegExp _supportLogGoogleApiKeyPattern = RegExp(
+  r'\bAIza[0-9A-Za-z\-_]{20,}',
+);
+final RegExp _supportLogGoogleOAuthTokenPattern = RegExp(
+  r'\bya29\.(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
+);
+final RegExp _supportLogGitHubTokenPattern = RegExp(
+  r'\b(?:gh[pousr]_[A-Za-z0-9_]{4,}|github_pat_[A-Za-z0-9_]{4,})',
+);
+final RegExp _supportLogSensitiveFieldPattern = RegExp(
+  r'''\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?!(?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?\[REDACTED)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+''',
+  caseSensitive: false,
+);
+
+@visibleForTesting
+String redactSupportLogLine(String input) {
+  return input
+      .replaceAll(_supportLogBearerPattern, 'Bearer [REDACTED]')
+      .replaceAll(_supportLogGoogleApiKeyPattern, '[REDACTED_API_KEY]')
+      .replaceAll(_supportLogGoogleOAuthTokenPattern, '[REDACTED]')
+      .replaceAll(_supportLogGitHubTokenPattern, '[REDACTED]')
+      .replaceAllMapped(
+        _supportLogSensitiveFieldPattern,
+        (match) => '${match.group(1) ?? ''}${match.group(2) ?? ''}[REDACTED]',
+      );
+}
+
+@visibleForTesting
+String formatSupportDiagnostics(AgyController ctrl, {DateTime? now}) {
+  final timestamp = (now ?? DateTime.now()).toUtc().toIso8601String();
+  final buf = StringBuffer()
+    ..writeln('=== AgyClient Support Diagnostics (Redacted) ===')
+    ..writeln('Timestamp: $timestamp')
+    ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
+    ..writeln('Server state: ${ctrl.serverStatus.state}')
+    ..writeln('Backend version: ${ctrl.backendUpdateStatus.currentVersion}')
+    ..writeln('Execution mode: ${ctrl.executionMode}')
+    ..writeln('Models loaded: ${ctrl.models.length}')
+    ..writeln('Conversations: ${ctrl.conversations.length}')
+    ..writeln('MCP servers: ${ctrl.mcpServers.length}')
+    ..writeln('')
+    ..writeln('=== Language Server Logs (${ctrl.logs.length} lines) ===');
+  for (final line in ctrl.logs) {
+    buf.writeln(redactSupportLogLine(line));
+  }
+  return buf.toString();
+}
+
+@visibleForTesting
+Future<String?> exportSupportDiagnostics(
+  AgyController ctrl, {
+  Future<Uri?> Function({
+    required String dialogTitle,
+    required String fileName,
+    required Uint8List bytes,
+  })? saveFilePicker,
+  DateTime? now,
+}) async {
+  final diagnostics = formatSupportDiagnostics(ctrl, now: now);
+  final bytes = Uint8List.fromList(utf8.encode(diagnostics));
+  final pickSaveUri = saveFilePicker ??
+      ({
+        required String dialogTitle,
+        required String fileName,
+        required Uint8List bytes,
+      }) =>
+          FilePicker.saveFile(
+            dialogTitle: dialogTitle,
+            fileName: fileName,
+            bytes: bytes,
+          );
+  final saveUri = await pickSaveUri(
+    dialogTitle: 'Save Redacted Support Diagnostics',
+    fileName: 'agy_client_diagnostics.txt',
+    bytes: bytes,
+  );
+  if (saveUri == null) return null;
+  final outPath = saveUri.isScheme('file')
+      ? fileUriToPath(saveUri.toString())
+      : (saveUri.scheme.isEmpty && saveUri.path.isNotEmpty
+          ? saveUri.toFilePath(windows: Platform.isWindows)
+          : '');
+  if (outPath.isNotEmpty) {
+    // Unconditionally overwrite the user-selected file: FilePicker.saveFile may
+    // ignore bytes or leave stale bytes intact when overwriting an existing file.
+    await File(outPath).writeAsBytes(bytes, flush: true);
+    return outPath;
+  }
+  return saveUri.toString();
 }
