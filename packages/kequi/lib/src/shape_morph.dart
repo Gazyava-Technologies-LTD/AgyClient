@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_3p/material_shapes.dart';
@@ -98,7 +98,11 @@ class ShapeMorphCycle extends ChangeNotifier {
   void resume() {
     if (!isSettling) return;
     _settleMorph = null;
-    if (!_asleep) _start();
+    if (_asleep) {
+      _morph.stop();
+    } else {
+      _start();
+    }
   }
 
   var _asleep = false;
@@ -111,6 +115,7 @@ class ShapeMorphCycle extends ChangeNotifier {
     if (value) {
       _timer?.cancel();
       _timer = null;
+      _morph.stop();
       _rotation.stop();
     } else {
       _start();
@@ -124,6 +129,7 @@ class ShapeMorphCycle extends ChangeNotifier {
 
   // Ñ„Ð°Ð·Ð° Ð¾Ñ‚ Ð¾Ð±Ñ‰Ð¸Ñ… Ñ‡Ð°ÑÐ¾Ð²: Ð»ÐµÐ½Ð¸Ð²Ñ‹Ðµ Ñ‚Ð°Ð¹Ð»Ñ‹ ÑƒÐ¼Ð¸Ñ€Ð°ÑŽÑ‚ Ð²Ð¼ÐµÑÑ‚Ðµ Ñ Ñ†Ð¸ÐºÐ»Ð¾Ð¼, Ð¸ Ð²ÐµÑ€Ð½ÑƒÐ²ÑˆÐ¸Ð¹ÑÑ Ð² ÐºÐ°Ð´Ñ€ Ð¾Ñ‚ÐºÐ°Ñ‚Ñ‹Ð²Ð°Ð» Ð±Ñ‹ Ð°Ð½Ð¸Ð¼Ð°Ñ†Ð¸ÑŽ
   void _start() {
+    _timer?.cancel();
     final now = _now;
     final steps = _stepsNow(now);
     _index = steps % morphs.length;
@@ -132,7 +138,9 @@ class ShapeMorphCycle extends ChangeNotifier {
     _rotationOffset =
         (now.inMilliseconds % _globalRotationDurationMillis) /
         _globalRotationDurationMillis;
-    _rotation.repeat();
+    _rotation
+      ..value = 0
+      ..repeat();
     final untilNext =
         _morphIntervalMillis - now.inMilliseconds % _morphIntervalMillis;
     _timer = Timer(Duration(milliseconds: untilNext), () {

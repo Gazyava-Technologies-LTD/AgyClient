@@ -54,7 +54,15 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
 
   @override
   void pointerScroll(double delta) {
-    if (delta == 0.0) return;
+    if (delta == 0.0) {
+      _wheel?.cancel();
+      if (hasContentDimensions && hasPixels) {
+        goBallistic(0.0);
+      } else {
+        goIdle();
+      }
+      return;
+    }
 
     updateUserScrollDirection(
       delta > 0.0 ? ScrollDirection.reverse : ScrollDirection.forward,
@@ -82,7 +90,8 @@ class _SmoothWheelActivity extends ScrollActivity {
     required double initialDelta,
     required TickerProvider vsync,
     required this.onDisposed,
-  }) : _remaining = initialDelta {
+  }) : _remaining = initialDelta,
+       _lastElapsed = null {
     _ticker = vsync.createTicker(_tick)..start();
   }
 
@@ -92,17 +101,32 @@ class _SmoothWheelActivity extends ScrollActivity {
   _SmoothScrollPosition get _position => delegate as _SmoothScrollPosition;
 
   double _remaining;
-  Duration _lastElapsed = Duration.zero;
+  Duration? _lastElapsed;
   double _velocity = 0.0;
 
   void addDelta(double delta) => _remaining += delta;
 
+  void cancel() {
+    _remaining = 0.0;
+    _velocity = 0.0;
+    _lastElapsed = null;
+    _ticker.stop(canceled: true);
+  }
+
   void _tick(Duration elapsed) {
-    final double dt =
-        (elapsed - _lastElapsed).inMicroseconds /
-        Duration.microsecondsPerSecond;
+    final Duration? previous = _lastElapsed;
     _lastElapsed = elapsed;
+    final double dt =
+        (elapsed - (previous ?? Duration.zero)).inMicroseconds /
+        Duration.microsecondsPerSecond;
     if (dt <= 0) return;
+
+    if (!_position.hasPixels || !_position.hasContentDimensions) {
+      _remaining = 0.0;
+      _velocity = 0.0;
+      delegate.goIdle();
+      return;
+    }
 
     if (_remaining.abs() < 0.5) {
       _velocity = 0.0;
@@ -133,6 +157,7 @@ class _SmoothWheelActivity extends ScrollActivity {
 
   @override
   void dispose() {
+    _lastElapsed = null;
     onDisposed();
     _ticker.dispose();
     super.dispose();
