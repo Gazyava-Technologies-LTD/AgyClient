@@ -49,10 +49,60 @@ class QueuedChatMessage {
   String? get error => _error;
 }
 
+class _PendingTurn {
+  _PendingTurn({
+    required this.text,
+    required this.hasAttachments,
+    required this.baselineMatchingUserInputs,
+    required this.baselineTotalUserInputs,
+    required this.baselineKnownSteps,
+    required this.baselineSummaryStepCount,
+    required this.createdAgentStateEpoch,
+  });
+
+  final String text;
+  final bool hasAttachments;
+  final int baselineMatchingUserInputs;
+  final int? baselineTotalUserInputs;
+  final bool baselineKnownSteps;
+  final int baselineSummaryStepCount;
+  final int createdAgentStateEpoch;
+
+  bool matchesStep(ChatStep step) {
+    if (step.kind != ChatStepKind.userInput) return false;
+    final stepText = step.text.trim();
+    if (text.isNotEmpty) return stepText == text;
+    return hasAttachments && stepText.isEmpty;
+  }
+
+  bool isObservedInSteps(Iterable<ChatStep> steps) {
+    var matchingCount = 0;
+    var totalUserInputs = 0;
+    for (final step in steps) {
+      if (step.kind == ChatStepKind.userInput) {
+        totalUserInputs++;
+        if (matchesStep(step)) matchingCount++;
+      }
+    }
+    if (matchingCount > baselineMatchingUserInputs) return true;
+    if (baselineKnownSteps &&
+        baselineTotalUserInputs != null &&
+        totalUserInputs > baselineTotalUserInputs!) {
+      return true;
+    }
+    return false;
+  }
+}
+
+class _KnownStepSnapshot {
+  int stepCount = 0;
+  final Map<int, String> userInputs = {};
+}
+
 class _ConversationMessageQueue {
   final List<QueuedChatMessage> messages = [];
   bool ready = false;
-  final Set<Object> pendingTurns = {};
+  final Set<_PendingTurn> pendingTurns = {};
   bool readyBeforeSend = false;
   int inFlight = 0;
 }
@@ -154,6 +204,8 @@ class AgyController extends ChangeNotifier {
   final SplayTreeMap<int, ChatStep> _splitSteps = SplayTreeMap<int, ChatStep>();
   bool _loadingConversation = false;
   final Map<String, _ConversationMessageQueue> _messageQueues = {};
+  final Map<String, _KnownStepSnapshot> _knownSteps = {};
+  final Map<String, int> _agentStateEpochs = {};
   final SplayTreeMap<int, ChatStep> _activeSteps = SplayTreeMap<int, ChatStep>();
   ChatStep? _optimisticUserStep;
   List<ChatStep>? _activeStepsCache;
@@ -1859,6 +1911,8 @@ class AgyController extends ChangeNotifier {
     _startingConversations.clear();
     _optimisticSplitStep = null;
     _messageQueues.clear();
+    _knownSteps.clear();
+    _agentStateEpochs.clear();
     _draftRevisions.clear();
     _draftTexts.clear();
     _draftAttachments.clear();
@@ -2288,6 +2342,14 @@ class AgyController extends ChangeNotifier {
         for (final entry in _streamedSummaries.entries)
           if (!entry.value.isHiddenFromSidebar) entry.key: entry.value,
       };
+      final summaryUpdates = <
+        String,
+        ({
+          ConversationSummary summary,
+          ({String status, bool idle})? state,
+          int prevStepCount,
+        })
+      >{};
       if (summaries is Map<String, dynamic>) {
         summaries.forEach((id, val) {
           if (val is Map<String, dynamic>) {
@@ -2295,6 +2357,18 @@ class AgyController extends ChangeNotifier {
             if (parsed.isHiddenFromSidebar) {
               byId.remove(id);
               return;
+            }
+            if (_messageQueues.containsKey(id)) {
+              final notIdle = val['notFullyIdle'];
+              final state = _runState(
+                val.containsKey('status') ? parsed.status : null,
+                notIdle is bool ? !notIdle : null,
+              );
+              summaryUpdates[id] = (
+                summary: parsed,
+                state: state,
+                prevStepCount: _summaryFor(id)?.stepCount ?? 0,
+              );
             }
             final prev = byId[id];
             byId[id] = prev != null && prev.isCloud && !parsed.isCloud
@@ -2550,6 +2624,30 @@ class AgyController extends ChangeNotifier {
           return tb.compareTo(ta);
         });
       _conversations = parsed;
+      for (final entry in summaryUpdates.entries) {
+        final id = entry.key;
+        if (id == _activeCascadeId || id == _splitCascadeId) continue;
+        final queue = _messageQueues[id];
+        if (queue == null) continue;
+        final info = entry.value;
+        final streamedStepCount = _streamedSummaries[id]?.stepCount ?? 0;
+        final knownStepCount = _knownSteps[id]?.stepCount ?? 0;
+        final minFreshStepCount =
+            streamedStepCount > knownStepCount ? streamedStepCount : knownStepCount;
+        if (info.summary.stepCount < minFreshStepCount) continue;
+        final newStep = queue.pendingTurns.isNotEmpty
+            ? _hasObservedSummaryStepCount(id, info.summary.stepCount)
+            : info.summary.stepCount > info.prevStepCount;
+        final state = info.state;
+        if (state != null || newStep) {
+          if (state != null) _conversationRunStates[id] = state;
+          _updateQueueReadiness(
+            id,
+            ready: state?.idle == true,
+            turnObserved: state?.idle == false || newStep,
+          );
+        }
+      }
       notifyListeners();
     } catch (e) {
       if (!current()) return;
@@ -2603,28 +2701,42 @@ class AgyController extends ChangeNotifier {
           changed = true;
         }
       }
+      if (_activeSteps.isNotEmpty || rawSteps.isEmpty) {
+        _recordKnownSteps(cascadeId, _activeSteps);
+      }
+      final turnObserved = _hasObservedPendingTurn(cascadeId, _activeSteps.values) ||
+          (newUserStep && previous.isNotEmpty);
       // Reconcile stuck running/resuming state against streamed summary metadata.
       final summary = _streamedSummaries[cascadeId] ??
           _conversations.where((c) => c.cascadeId == cascadeId).firstOrNull;
+      final lastStep = _activeSteps.isNotEmpty
+          ? _activeSteps[_activeSteps.keys.reduce((a, b) => a > b ? a : b)]
+          : null;
+      final summaryCoversLastStep =
+          lastStep?.kind != ChatStepKind.userInput ||
+          (summary != null && summary.stepCount >= _activeSteps.length);
       if (summary != null &&
           !summary.notFullyIdle &&
           !summary.isRunning &&
           !summary.isWaitingForUser &&
-          activeIsRunning) {
-        final lastStep = _activeSteps.isNotEmpty
-            ? _activeSteps[_activeSteps.keys.reduce((a, b) => a > b ? a : b)]
-            : null;
-        if (lastStep?.isRunning != true &&
-            lastStep?.waitingForInteraction != true) {
-          _conversationRunStates[cascadeId] = (status: summary.status, idle: true);
-          _activeExecutionStatus = '';
-          _updateQueueReadiness(
-            cascadeId,
-            ready: true,
-            turnObserved: newUserStep,
-          );
-          changed = true;
-        }
+          summaryCoversLastStep &&
+          (activeIsRunning || _messageQueues[cascadeId]?.ready == false) &&
+          lastStep?.isRunning != true &&
+          lastStep?.waitingForInteraction != true) {
+        _conversationRunStates[cascadeId] = (status: summary.status, idle: true);
+        _activeExecutionStatus = '';
+        _updateQueueReadiness(
+          cascadeId,
+          ready: true,
+          turnObserved: turnObserved,
+        );
+        changed = true;
+      } else if (turnObserved) {
+        _updateQueueReadiness(
+          cascadeId,
+          ready: false,
+          turnObserved: true,
+        );
       }
       if (changed) {
         unawaited(_loadGeneratorMetadata(cascadeId));
@@ -2645,6 +2757,7 @@ class AgyController extends ChangeNotifier {
     _splitSteps.clear();
     notifyListeners();
 
+    final startEpoch = _agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId, split: true);
 
     try {
@@ -2653,7 +2766,27 @@ class AgyController extends ChangeNotifier {
         isCurrent: () => !_disposed && _splitSelectionRevision == revision,
       );
       if (_disposed || _splitSelectionRevision != revision) return;
-      _mergeTrajectoryHistory(_splitSteps, rawSteps);
+      final observedTurn = _mergeTrajectoryHistory(
+        _splitSteps,
+        rawSteps,
+        cascadeId: cascadeId,
+      );
+      if (observedTurn) {
+        final lastStep = _splitSteps.isNotEmpty
+            ? _splitSteps[_splitSteps.keys.last]
+            : null;
+        final receivedIdleDuringLoad =
+            _activeCascadeId != cascadeId &&
+            _hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
+            lastStep?.isRunning != true &&
+            lastStep?.waitingForInteraction != true &&
+            lastStep?.kind != ChatStepKind.userInput;
+        _updateQueueReadiness(
+          cascadeId,
+          ready: receivedIdleDuringLoad,
+          turnObserved: true,
+        );
+      }
       notifyListeners();
     } catch (_) {}
   }
@@ -2786,16 +2919,20 @@ class AgyController extends ChangeNotifier {
     return steps;
   }
 
-  void _mergeTrajectoryHistory(
+  bool _mergeTrajectoryHistory(
     SplayTreeMap<int, ChatStep> steps,
-    List<dynamic> rawSteps,
-  ) {
+    List<dynamic> rawSteps, {
+    String? cascadeId,
+  }) {
     for (var index = 0; index < rawSteps.length; index++) {
       final item = rawSteps[index];
       if (item is Map<String, dynamic>) {
         steps.putIfAbsent(index, () => ChatStep.fromJson(index, item));
       }
     }
+    if (cascadeId == null) return false;
+    _recordKnownSteps(cascadeId, steps);
+    return _hasObservedPendingTurn(cascadeId, steps.values);
   }
 
   Future<void> selectConversation(String cascadeId) async {
@@ -2819,19 +2956,40 @@ class AgyController extends ChangeNotifier {
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
+    final startEpoch = _agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId);
 
     bool isCurrent() => !_disposed && _activeSelectionRevision == revision;
+    var observedTurn = false;
     try {
       final rawSteps = await _readTrajectoryHistory(cascadeId, isCurrent: isCurrent);
       if (!isCurrent()) return;
-      _mergeTrajectoryHistory(_activeSteps, rawSteps);
+      observedTurn = _mergeTrajectoryHistory(
+        _activeSteps,
+        rawSteps,
+        cascadeId: cascadeId,
+      );
     } catch (_) {
     } finally {
       if (isCurrent()) _loadingConversation = false;
     }
 
     if (!isCurrent()) return;
+    if (observedTurn) {
+      final lastStep = _activeSteps.isNotEmpty
+          ? _activeSteps[_activeSteps.keys.last]
+          : null;
+      final receivedIdleDuringLoad =
+          _hasObservedIdleAfterPendingTurns(cascadeId, startEpoch) &&
+          lastStep?.isRunning != true &&
+          lastStep?.waitingForInteraction != true &&
+          lastStep?.kind != ChatStepKind.userInput;
+      _updateQueueReadiness(
+        cascadeId,
+        ready: receivedIdleDuringLoad,
+        turnObserved: true,
+      );
+    }
     unawaited(refreshActiveDiffs());
     unawaited(_loadGeneratorMetadata(cascadeId));
     if (activeIsCloud) {
@@ -2919,6 +3077,182 @@ class AgyController extends ChangeNotifier {
         queue.messages.isEmpty) {
       _messageQueues.remove(id);
     }
+  }
+
+  int _agentStateEpochFor(String cascadeId) => _agentStateEpochs[cascadeId] ?? 0;
+
+  void _bumpAgentStateEpoch(String cascadeId) {
+    _agentStateEpochs[cascadeId] = (_agentStateEpochs[cascadeId] ?? 0) + 1;
+  }
+
+  void _recordKnownSteps(String cascadeId, SplayTreeMap<int, ChatStep> steps) {
+    final snap = _knownSteps[cascadeId] ??= _KnownStepSnapshot();
+    snap.stepCount = steps.isEmpty ? 0 : steps.keys.last + 1;
+    snap.userInputs
+      ..clear()
+      ..addEntries([
+        for (final entry in steps.entries)
+          if (entry.value.kind == ChatStepKind.userInput)
+            MapEntry(entry.key, entry.value.text.trim()),
+      ]);
+  }
+
+  void _recordKnownStepUpdate(String cascadeId, int stepIdx, ChatStep step) {
+    final snap = _knownSteps[cascadeId] ??= _KnownStepSnapshot();
+    if (stepIdx + 1 > snap.stepCount) {
+      snap.stepCount = stepIdx + 1;
+    }
+    if (step.kind == ChatStepKind.userInput) {
+      snap.userInputs[stepIdx] = step.text.trim();
+    } else {
+      snap.userInputs.remove(stepIdx);
+    }
+  }
+
+  _PendingTurn _createPendingTurn(
+    String cascadeId,
+    String text,
+    List<PendingAttachment> attachments,
+    _ConversationMessageQueue queue,
+  ) {
+    final trimmed = text.trim();
+    final hasAttachments = attachments.isNotEmpty;
+    bool matchesText(String candidate) => trimmed.isNotEmpty
+        ? candidate == trimmed
+        : (hasAttachments && candidate.isEmpty);
+
+    var baselineKnownSteps = false;
+    var baselineMatchingUserInputs = 0;
+    int? baselineTotalUserInputs;
+    var knownStepCount = 0;
+
+    if (cascadeId == _activeCascadeId && !_loadingConversation) {
+      baselineKnownSteps = true;
+      baselineTotalUserInputs = 0;
+      knownStepCount = _activeSteps.isEmpty ? 0 : _activeSteps.keys.last + 1;
+      for (final step in _activeSteps.values) {
+        if (step.kind == ChatStepKind.userInput) {
+          baselineTotalUserInputs = baselineTotalUserInputs! + 1;
+          if (matchesText(step.text.trim())) baselineMatchingUserInputs++;
+        }
+      }
+    } else if (cascadeId == _splitCascadeId && _splitSteps.isNotEmpty) {
+      baselineKnownSteps = true;
+      baselineTotalUserInputs = 0;
+      knownStepCount = _splitSteps.keys.last + 1;
+      for (final step in _splitSteps.values) {
+        if (step.kind == ChatStepKind.userInput) {
+          baselineTotalUserInputs = baselineTotalUserInputs! + 1;
+          if (matchesText(step.text.trim())) baselineMatchingUserInputs++;
+        }
+      }
+    } else {
+      final snap = _knownSteps[cascadeId];
+      if (snap != null) {
+        baselineKnownSteps = true;
+        baselineTotalUserInputs = snap.userInputs.length;
+        knownStepCount = snap.stepCount;
+        for (final stepText in snap.userInputs.values) {
+          if (matchesText(stepText)) baselineMatchingUserInputs++;
+        }
+      }
+    }
+
+    for (final existing in queue.pendingTurns) {
+      if (existing.text == trimmed && existing.hasAttachments == hasAttachments) {
+        baselineMatchingUserInputs++;
+      }
+      if (baselineTotalUserInputs != null) {
+        baselineTotalUserInputs = baselineTotalUserInputs + 1;
+      }
+    }
+
+    final summaryStepCount = _summaryFor(cascadeId)?.stepCount ?? 0;
+    final baselineSummaryStepCount =
+        summaryStepCount > knownStepCount ? summaryStepCount : knownStepCount;
+
+    return _PendingTurn(
+      text: trimmed,
+      hasAttachments: hasAttachments,
+      baselineMatchingUserInputs: baselineMatchingUserInputs,
+      baselineTotalUserInputs: baselineTotalUserInputs,
+      baselineKnownSteps: baselineKnownSteps,
+      baselineSummaryStepCount: baselineSummaryStepCount,
+      createdAgentStateEpoch: _agentStateEpochFor(cascadeId),
+    );
+  }
+
+  bool _hasObservedPendingTurn(String cascadeId, Iterable<ChatStep> steps) {
+    final queue = _messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.isEmpty) return false;
+    for (final turn in queue.pendingTurns) {
+      if (turn.isObservedInSteps(steps)) return true;
+    }
+    return false;
+  }
+
+  bool _hasObservedIdleAfterPendingTurns(String cascadeId, int startEpoch) {
+    final currentEpoch = _agentStateEpochFor(cascadeId);
+    if (currentEpoch <= startEpoch || !_stateFor(cascadeId).idle) return false;
+    final queue = _messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.isEmpty) return false;
+    for (final turn in queue.pendingTurns) {
+      if (currentEpoch <= turn.createdAgentStateEpoch) return false;
+    }
+    return true;
+  }
+
+  bool _hasObservedSummaryStepCount(String cascadeId, int stepCount) {
+    final queue = _messageQueues[cascadeId];
+    if (queue == null || queue.pendingTurns.isEmpty) return false;
+    for (final turn in queue.pendingTurns) {
+      if (stepCount > turn.baselineSummaryStepCount) return true;
+    }
+    return false;
+  }
+
+  bool _isPendingTurnObservedAfterSend(
+    String cascadeId,
+    _PendingTurn turn,
+    Map<String, dynamic> rpcResponse,
+  ) {
+    final rawSteps = rpcResponse['steps'] ??
+        (rpcResponse['trajectory'] is Map<String, dynamic>
+            ? (rpcResponse['trajectory'] as Map<String, dynamic>)['steps']
+            : null);
+    if (rawSteps is List<dynamic> && rawSteps.isNotEmpty) {
+      final parsed = <ChatStep>[];
+      for (var i = 0; i < rawSteps.length; i++) {
+        final item = rawSteps[i];
+        if (item is Map<String, dynamic>) {
+          parsed.add(ChatStep.fromJson(i, item));
+        }
+      }
+      if (turn.isObservedInSteps(parsed)) return true;
+    }
+    final singleStep = rpcResponse['step'];
+    if (singleStep is Map<String, dynamic>) {
+      final parsed = ChatStep.fromJson(
+        (rpcResponse['stepIndex'] as num?)?.toInt() ?? 0,
+        singleStep,
+      );
+      if (turn.matchesStep(parsed)) return true;
+    }
+    if (cascadeId == _activeCascadeId &&
+        !_loadingConversation &&
+        turn.isObservedInSteps(_activeSteps.values)) {
+      return true;
+    }
+    if (cascadeId == _splitCascadeId &&
+        _splitSteps.isNotEmpty &&
+        turn.isObservedInSteps(_splitSteps.values)) {
+      return true;
+    }
+    final summary = _summaryFor(cascadeId);
+    if (summary != null && summary.stepCount > turn.baselineSummaryStepCount) {
+      return true;
+    }
+    return false;
   }
 
   void _updateQueueReadiness(
@@ -3271,7 +3605,7 @@ class AgyController extends ChangeNotifier {
     Map<String, dynamic> request,
     _ConversationMessageQueue queue,
   ) async {
-    final turn = Object();
+    final turn = _createPendingTurn(cascadeId, text, attachments, queue);
     if (queue.pendingTurns.isEmpty) queue.readyBeforeSend = queue.ready;
     queue.ready = false;
     queue.pendingTurns.add(turn);
@@ -3295,9 +3629,17 @@ class AgyController extends ChangeNotifier {
       });
       notifyListeners();
       _scheduleNextPoll();
-      await response;
+      final rpcResp = await response;
       if (!_disposed &&
           identical(_messageQueues[cascadeId], queue)) {
+        if (queue.pendingTurns.contains(turn) &&
+            _isPendingTurnObservedAfterSend(cascadeId, turn, rpcResp)) {
+          _updateQueueReadiness(
+            cascadeId,
+            ready: false,
+            turnObserved: true,
+          );
+        }
         unawaited(refreshConversations());
       }
       return null;
@@ -3407,6 +3749,8 @@ class AgyController extends ChangeNotifier {
       _streamedSummaries.remove(cascadeId);
       _sessionCloudConversations.remove(cascadeId);
       _messageQueues.remove(cascadeId);
+      _knownSteps.remove(cascadeId);
+      _agentStateEpochs.remove(cascadeId);
       _conversationRunStates.remove(cascadeId);
       clearDraft(cascadeId);
       _sideQuestions.removeWhere((q) => q.cascadeId == cascadeId);
@@ -4700,22 +5044,28 @@ class AgyController extends ChangeNotifier {
           if (stepMap is! Map<String, dynamic>) continue;
           final stepIdx = i < indices.length ? (indices[i] as num).toInt() : i;
           var step = ChatStep.fromJson(stepIdx, stepMap);
+          final alreadyKnownUser =
+              _knownSteps[splitId]?.userInputs[stepIdx] == step.text.trim();
           if (step.kind == ChatStepKind.userInput &&
               _splitSteps[stepIdx]?.kind != ChatStepKind.userInput) {
-            newUserStep = true;
+            if (!alreadyKnownUser) newUserStep = true;
             step = _confirmUserStep(step, split: true);
           }
           _splitSteps[stepIdx] = step;
+          _recordKnownStepUpdate(splitId, stepIdx, step);
           waitingStep |= step.waitingForInteraction;
         }
       }
       final state = _runState(runStatus, fullyIdle, waitingStep: waitingStep);
+      if (state != null) _bumpAgentStateEpoch(splitId);
       if (_activeCascadeId != splitId && (state != null || newUserStep)) {
         if (state != null) _conversationRunStates[splitId] = state;
         _updateQueueReadiness(
           splitId,
           ready: state?.idle == true,
-          turnObserved: newUserStep || state?.idle == false,
+          turnObserved: newUserStep ||
+              state?.idle == false ||
+              _hasObservedPendingTurn(splitId, _splitSteps.values),
         );
       }
       return;
@@ -4777,12 +5127,16 @@ class AgyController extends ChangeNotifier {
             if (stepMap is Map<String, dynamic>) {
               final stepIdx = i < indices.length ? indices[i] : i;
               var parsedStep = ChatStep.fromJson(stepIdx, stepMap);
+              final alreadyKnownUser =
+                  _knownSteps[activeId]?.userInputs[stepIdx] ==
+                  parsedStep.text.trim();
               if (parsedStep.kind == ChatStepKind.userInput &&
                   _activeSteps[stepIdx]?.kind != ChatStepKind.userInput) {
-                newUserStep = true;
+                if (!alreadyKnownUser) newUserStep = true;
                 parsedStep = _confirmUserStep(parsedStep);
               }
               _activeSteps[stepIdx] = parsedStep;
+              _recordKnownStepUpdate(activeId, stepIdx, parsedStep);
               waitingStep |= parsedStep.waitingForInteraction;
               if (_loadingConversation) {
                 _loadingConversation = false;
@@ -4821,6 +5175,7 @@ class AgyController extends ChangeNotifier {
       }
       final state = _runState(runStatus, fullyIdle, waitingStep: waitingStep);
       if (state != null) {
+        _bumpAgentStateEpoch(activeId);
         final wasBusy = !_activeFullyIdle ||
             _messageQueues[activeId]?.pendingTurns.isNotEmpty == true;
         _conversationRunStates[activeId] = state;
@@ -4839,7 +5194,9 @@ class AgyController extends ChangeNotifier {
         _updateQueueReadiness(
           activeId,
           ready: state?.idle == true,
-          turnObserved: newUserStep || state?.idle == false,
+          turnObserved: newUserStep ||
+              state?.idle == false ||
+              _hasObservedPendingTurn(activeId, _activeSteps.values),
         );
       }
       return;
@@ -4862,7 +5219,10 @@ class AgyController extends ChangeNotifier {
                 notIdle is bool ? !notIdle : null,
               );
               if (state != null) _conversationRunStates[id] = state;
-              final newStep = parsed.stepCount > (_summaryFor(id)?.stepCount ?? 0);
+              final queue = _messageQueues[id];
+              final newStep = queue != null && queue.pendingTurns.isNotEmpty
+                  ? _hasObservedSummaryStepCount(id, parsed.stepCount)
+                  : parsed.stepCount > (_summaryFor(id)?.stepCount ?? 0);
               if (state != null || newStep) {
                 _updateQueueReadiness(
                   id,

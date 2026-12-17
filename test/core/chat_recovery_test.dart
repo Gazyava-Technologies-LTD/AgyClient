@@ -26,6 +26,16 @@ Map<String, dynamic> response(String text) => {
   'plannerResponse': {'response': text},
 };
 
+Map<String, dynamic> userStep(String text) => {
+  'type': 'CORTEX_STEP_TYPE_USER_INPUT',
+  'status': 'CORTEX_STEP_STATUS_DONE',
+  'userInput': {
+    'items': [
+      {'text': text},
+    ],
+  },
+};
+
 void main() {
   testWidgets(
     'a side question retains its own target while another split opens',
@@ -567,6 +577,311 @@ void main() {
       controller.dispose();
     }
   });
+
+  testWidgets(
+    'returning to a chat after a queued turn hydrates dispatches the next queued message on idle',
+    (tester) async {
+      final backend = _AuditBackend();
+      backend.stepsById['a'] = [userStep('initial'), response('loaded')];
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('M1');
+        await controller.sendMessage('M2');
+        expect(backend.sent, isEmpty);
+        expect(controller.queuedMessages.map((m) => m.text), ['M1', 'M2']);
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+        expect(backend.sent.single['items'], [
+          {'text': 'M1'},
+        ]);
+        expect(controller.queuedMessages.map((m) => m.text), ['M2']);
+
+        await open(tester, controller, 'b');
+        backend.stepsById['a'] = [
+          userStep('initial'),
+          response('loaded'),
+          userStep('M1'),
+          response('M1 reply'),
+        ];
+        await open(tester, controller, 'a');
+        expect(
+          controller.activeSteps.map((step) => step.text),
+          ['initial', 'loaded', 'M1', 'M1 reply'],
+        );
+        expect(backend.sent, hasLength(1));
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [2, 3],
+              'steps': [userStep('M1'), response('M1 reply')],
+            },
+          },
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['items'], [
+          {'text': 'M2'},
+        ]);
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'returning to a chat before a pending turn hydrates preserves queue ordering on stale idle',
+    (tester) async {
+      final backend = _AuditBackend();
+      backend.stepsById['a'] = [userStep('same'), response('loaded')];
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('same');
+        await controller.sendMessage('M2');
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+
+        await open(tester, controller, 'b');
+        await open(tester, controller, 'a');
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [0, 1],
+              'steps': [userStep('same'), response('loaded')],
+            },
+          },
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+        expect(controller.queuedMessages.map((m) => m.text), ['M2']);
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [2, 3],
+              'steps': [userStep('same'), response('M1 reply')],
+            },
+          },
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['items'], [
+          {'text': 'M2'},
+        ]);
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'a pending turn observed during delayed hydration dispatches the next queued message',
+    (tester) async {
+      final backend = _AuditBackend();
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('M1');
+        await controller.sendMessage('M2');
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+
+        await open(tester, controller, 'b');
+        final snapshot = backend.hold('GetCascadeTrajectorySteps', 'a');
+        final returning = controller.selectConversation('a');
+        await pump(tester);
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+
+        snapshot.finish(
+          data: {
+            'steps': [response('loaded'), userStep('M1'), response('M1 reply')],
+          },
+        );
+        await pump(tester);
+        await returning;
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['items'], [
+          {'text': 'M2'},
+        ]);
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'a stream reconnect sync hydrating a pending turn does not stall the next queued message',
+    (tester) async {
+      final backend = _AuditBackend();
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('M1');
+        await controller.sendMessage('M2');
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+
+        backend.stepsById['a'] = [response('loaded'), userStep('M1')];
+        backend.closeStream('agent_state');
+        await pump(tester, rounds: 8);
+        expect(controller.activeSteps.map((s) => s.text), ['loaded', 'M1']);
+        expect(backend.sent, hasLength(1));
+
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {
+            'fullyIdle': true,
+            'stepsUpdate': {
+              'indices': [1, 2],
+              'steps': [userStep('M1'), response('M1 reply')],
+            },
+          },
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['items'], [
+          {'text': 'M2'},
+        ]);
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'coalesced summary idle after refreshConversations dispatches the next queued message',
+    (tester) async {
+      final backend = _AuditBackend();
+      backend.trajectorySummaries['a'] = {
+        'stepCount': 1,
+        'status': 'CASCADE_RUN_STATUS_RUNNING',
+        'notFullyIdle': true,
+      };
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        final initialRefresh = controller.refreshConversations();
+        await pump(tester);
+        await initialRefresh;
+
+        await open(tester, controller, 'a');
+        await controller.sendMessage('M1');
+        await controller.sendMessage('M2');
+
+        backend.trajectorySummaries['a'] = {
+          'stepCount': 3,
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'notFullyIdle': false,
+        };
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+
+        await open(tester, controller, 'b');
+        expect(backend.sent, hasLength(1));
+
+        backend.summaryUpdate('a', {
+          'stepCount': 3,
+          'status': 'CASCADE_RUN_STATUS_IDLE',
+          'notFullyIdle': false,
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['cascadeId'], 'a');
+        expect(backend.sent.last['items'], [
+          {'text': 'M2'},
+        ]);
+        await open(tester, controller, 'a');
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'SendUserCascadeMessage confirmation carrying the turn unblocks the next queued message on idle',
+    (tester) async {
+      final backend = _AuditBackend();
+      final controller = AgyController(backend: backend);
+      try {
+        await controller.initialize();
+        await open(tester, controller, 'a');
+        backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_RUNNING'});
+        await pump(tester);
+
+        await controller.sendMessage('M1');
+        await controller.sendMessage('M2');
+        final sendHold = backend.hold('SendUserCascadeMessage', 'a');
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(1));
+
+        sendHold.finish(
+          data: {
+            'steps': [response('loaded'), userStep('M1'), response('M1 reply')],
+          },
+        );
+        await pump(tester);
+        backend.runUpdate('a', {
+          'mainTrajectoryUpdate': {'fullyIdle': true},
+        });
+        await pump(tester);
+        expect(backend.sent, hasLength(2));
+        expect(backend.sent.last['items'], [
+          {'text': 'M2'},
+        ]);
+        expect(controller.queuedMessages, isEmpty);
+      } finally {
+        controller.dispose();
+      }
+    },
+  );
 }
 
 Future<void> mount(WidgetTester tester, AgyController controller) async {
@@ -697,6 +1012,8 @@ class _AuditBackend extends FakeNativeBackend {
   final List<CoreEvent> _events = [];
   final List<Map<String, dynamic>> sent = [];
   final Map<({String method, String? id}), _Held> _held = {};
+  final Map<String, List<Map<String, dynamic>>> stepsById = {};
+  final Map<String, Map<String, dynamic>> trajectorySummaries = {};
 
   _Held hold(String method, [String? id]) {
     final h = _Held(_events);
@@ -714,6 +1031,29 @@ class _AuditBackend extends FakeNativeBackend {
             'update': {'conversationId': id, ...update},
           },
         },
+      ),
+    );
+  }
+
+  void summaryUpdate(String id, Map<String, dynamic> update) {
+    _events.add(
+      CoreEvent(
+        type: 'streamMessage',
+        raw: {
+          'streamId': 'summaries_local',
+          'payload': {
+            'updates': {id: update},
+          },
+        },
+      ),
+    );
+  }
+
+  void closeStream(String streamId) {
+    _events.add(
+      CoreEvent(
+        type: 'streamClosed',
+        raw: {'streamId': streamId, 'error': 'EOF'},
       ),
     );
   }
@@ -743,8 +1083,16 @@ class _AuditBackend extends FakeNativeBackend {
           'data': switch (method) {
             'StartCascade' => <String, dynamic>{'cascadeId': 'side'},
             'GetCascadeTrajectorySteps' => <String, dynamic>{
-              'steps': [response('loaded')],
+              'steps': stepsById[body['cascadeId']] ?? [response('loaded')],
             },
+            'GetAllCascadeTrajectories' => trajectorySummaries.isEmpty
+                ? <String, dynamic>{}
+                : <String, dynamic>{
+                    'trajectorySummaries': <String, dynamic>{
+                      for (final entry in trajectorySummaries.entries)
+                        entry.key: Map<String, dynamic>.of(entry.value),
+                    },
+                  },
             _ => <String, dynamic>{},
           },
         },
