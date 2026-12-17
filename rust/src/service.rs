@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::config::{
     apply_prevent_sleep, discover_language_server_binary_in, load_settings, profile_gemini_dir,
@@ -161,6 +161,30 @@ impl EventQueue {
         });
     }
 
+    fn discard_stream_events(&mut self, stream_id: Option<&str>) {
+        self.events.retain(|item| match &item.event {
+            CoreEvent::StreamMessage {
+                stream_id: queued_id,
+                ..
+            }
+            | CoreEvent::StreamClosed {
+                stream_id: queued_id,
+                ..
+            } => stream_id.is_some_and(|id| id != queued_id),
+            _ => true,
+        });
+        if let Some(id) = stream_id {
+            if let Some(backlog) = self.stream_backlogs.remove(id) {
+                self.streams.count -= backlog.count;
+                self.streams.bytes -= backlog.bytes;
+            }
+        } else {
+            self.streams = StreamBacklog::default();
+            self.stream_backlogs.clear();
+        }
+        self.stream_capacity.notify_waiters();
+    }
+
     fn discard_previous_server_events(&mut self) {
         self.events
             .retain(|item| matches!(item.event, CoreEvent::RpcResult { .. }));
@@ -209,10 +233,17 @@ impl EventQueue {
 #[derive(Default)]
 struct ServerState {
     generation: u64,
+    next_subscription: u64,
+    subscriptions: HashMap<String, Subscription>,
     status: ServerStatus,
     starting: Option<PendingStart>,
     running: Option<RunningServer>,
     terminating: Option<watch::Receiver<bool>>,
+}
+
+struct Subscription {
+    generation: u64,
+    task: AbortHandle,
 }
 
 struct PendingStart {
@@ -223,8 +254,43 @@ struct PendingStart {
 impl ServerState {
     fn advance_generation(&mut self, events: &Mutex<EventQueue>) {
         self.generation += 1;
+        self.abort_streams();
         if let Ok(mut events) = events.lock() {
             events.discard_previous_server_events();
+        }
+    }
+
+    fn abort_streams(&mut self) {
+        for (_, subscription) in self.subscriptions.drain() {
+            subscription.task.abort();
+        }
+    }
+
+    fn is_current_stream(&self, stream_id: &str, generation: u64) -> bool {
+        self.subscriptions
+            .get(stream_id)
+            .is_some_and(|stream| stream.generation == generation)
+    }
+
+    fn stop_stream(&mut self, stream_id: &str, events: &Mutex<EventQueue>) {
+        if let Some(subscription) = self.subscriptions.remove(stream_id) {
+            subscription.task.abort();
+        }
+        if let Ok(mut queue) = events.lock() {
+            queue.discard_stream_events(Some(stream_id));
+        }
+    }
+
+    fn finish_stream(
+        &mut self,
+        stream_id: String,
+        generation: u64,
+        error: Option<String>,
+        events: &Mutex<EventQueue>,
+    ) {
+        if self.is_current_stream(&stream_id, generation) {
+            self.subscriptions.remove(&stream_id);
+            AgyService::push_event_into(events, CoreEvent::StreamClosed { stream_id, error });
         }
     }
 
@@ -233,7 +299,7 @@ impl ServerState {
         AgyService::push_event_into(events, CoreEvent::ServerStatus { status: next });
     }
 
-    fn terminate_previous(&mut self, runtime: &Runtime) -> Option<watch::Receiver<bool>> {
+    fn terminate_previous(&mut self, runtime: &Handle) -> Option<watch::Receiver<bool>> {
         if let Some(starting) = self.starting.take() {
             let _ = starting.cancel.send(true);
             self.terminating = Some(starting.done);
@@ -258,7 +324,6 @@ pub struct AgyService {
     server: Arc<Mutex<ServerState>>,
     logs: Arc<Mutex<VecDeque<String>>>,
     events: Arc<Mutex<EventQueue>>,
-    streams: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
     rpc_slots: Arc<Semaphore>,
 }
 
@@ -279,7 +344,6 @@ impl AgyService {
             server: Arc::new(Mutex::new(ServerState::default())),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             events: Arc::new(Mutex::new(EventQueue::default())),
-            streams: Arc::new(Mutex::new(HashMap::new())),
             rpc_slots: Arc::new(Semaphore::new(MAX_PENDING_RPCS)),
         })
     }
@@ -311,7 +375,7 @@ impl AgyService {
             let available = capacity.notified();
             {
                 let active = server.lock().map_err(|_| CoreError::NotRunning)?;
-                if active.generation != generation {
+                if !active.is_current_stream(stream_id, generation) {
                     return Err(CoreError::StartSuperseded);
                 }
                 let mut queue = events.lock().map_err(queue_error)?;
@@ -431,10 +495,9 @@ impl AgyService {
         let status = ServerStatus::default();
         let terminating = {
             let mut server = self.server.lock().unwrap();
-            self.stop_all_streams();
             server.advance_generation(&self.events);
             server.set_status(&self.events, status.clone());
-            server.terminate_previous(&self.rt)
+            server.terminate_previous(self.rt.handle())
         };
         if let Some(mut done) = terminating {
             let _ = self.rt.block_on(done.wait_for(|done| *done));
@@ -569,10 +632,9 @@ impl AgyService {
         let (start_done, done) = watch::channel(false);
         let (generation, terminating) = {
             let mut server = self.server.lock().unwrap();
-            self.stop_all_streams();
             server.advance_generation(&self.events);
             server.set_status(&self.events, initial_status);
-            let terminating = server.terminate_previous(&self.rt);
+            let terminating = server.terminate_previous(self.rt.handle());
             if binary.is_ok() {
                 server.starting = Some(PendingStart { cancel, done });
             }
@@ -704,7 +766,7 @@ impl AgyService {
                         last_error: Some(error.to_string()),
                         ..ServerStatus::default()
                     };
-                    current.running = None;
+                    current.terminate_previous(&Handle::current());
                     current.set_status(&events, status);
                     return;
                 }
@@ -720,25 +782,25 @@ impl AgyService {
         method: String,
         body_json: String,
     ) -> CoreResult<()> {
-        let current = self.server.lock().unwrap();
+        let mut current = self.server.lock().unwrap();
         let client = current
             .running
             .as_ref()
             .map(|running| running.client.clone())
             .ok_or(CoreError::NotRunning)?;
-        let generation = current.generation;
         let body: Value = if body_json.trim().is_empty() {
             json!({})
         } else {
             serde_json::from_str(&body_json)?
         };
 
-        // Cancel existing stream with the same ID if present.
-        self.stop_stream(&stream_id);
+        // Invalidate queued messages and completion even if the old task already returned.
+        current.stop_stream(&stream_id, &self.events);
+        current.next_subscription += 1;
+        let generation = current.next_subscription;
 
         let events = Arc::clone(&self.events);
         let server = Arc::clone(&self.server);
-        let streams_map = Arc::clone(&self.streams);
         let id_clone = stream_id.clone();
 
         let handle = self.rt.spawn(async move {
@@ -769,42 +831,35 @@ impl AgyService {
                 )
                 .await;
 
-            let err_str = res.err().map(|e| e.to_string());
-            let current = server.lock().unwrap();
-            if current.generation != generation {
-                return;
-            }
-            Self::push_event_into(
+            server.lock().unwrap().finish_stream(
+                id_clone,
+                generation,
+                res.err().map(|e| e.to_string()),
                 &events,
-                CoreEvent::StreamClosed {
-                    stream_id: id_clone.clone(),
-                    error: err_str,
-                },
             );
-            if let Ok(mut map) = streams_map.lock() {
-                map.remove(&id_clone);
-            }
         });
 
-        if let Ok(mut map) = self.streams.lock() {
-            map.insert(stream_id, handle);
-        }
-        drop(current);
+        current.subscriptions.insert(
+            stream_id,
+            Subscription {
+                generation,
+                task: handle.abort_handle(),
+            },
+        );
         Ok(())
     }
 
     pub fn stop_stream(&self, stream_id: &str) {
-        if let Ok(mut map) = self.streams.lock() {
-            if let Some(handle) = map.remove(stream_id) {
-                handle.abort();
-            }
+        if let Ok(mut current) = self.server.lock() {
+            current.stop_stream(stream_id, &self.events);
         }
     }
 
     pub fn stop_all_streams(&self) {
-        if let Ok(mut map) = self.streams.lock() {
-            for (_, handle) in map.drain() {
-                handle.abort();
+        if let Ok(mut current) = self.server.lock() {
+            current.abort_streams();
+            if let Ok(mut queue) = self.events.lock() {
+                queue.discard_stream_events(None);
             }
         }
     }
@@ -831,6 +886,15 @@ mod tests {
             stream_id: stream_id.to_string(),
             payload,
         }
+    }
+
+    fn register_test_stream(server: &Mutex<ServerState>, stream_id: &str, generation: u64) {
+        let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
+        server
+            .lock()
+            .unwrap()
+            .subscriptions
+            .insert(stream_id.to_string(), Subscription { generation, task });
     }
 
     #[test]
@@ -938,6 +1002,7 @@ mod tests {
     async fn full_stream_waits_for_drain_and_delivers_pending_update_in_order() {
         let server = Mutex::new(ServerState::default());
         let events = Mutex::new(EventQueue::default());
+        register_test_stream(&server, "agent_state", 1);
         for index in 0..MAX_STREAM_EVENTS_PER_ID {
             assert!(events
                 .lock()
@@ -948,7 +1013,7 @@ mod tests {
 
         let pending = AgyService::push_stream_event_into(
             &server,
-            0,
+            1,
             &events,
             "agent_state",
             json!(MAX_STREAM_EVENTS_PER_ID),
@@ -979,6 +1044,7 @@ mod tests {
     async fn blocked_stream_does_not_enqueue_after_server_generation_changes() {
         let server = Mutex::new(ServerState::default());
         let events = Mutex::new(EventQueue::default());
+        register_test_stream(&server, "agent_state", 1);
         assert!(events
             .lock()
             .unwrap()
@@ -988,19 +1054,12 @@ mod tests {
             )
             .is_none());
 
-        let pending = AgyService::push_stream_event_into(
-            &server,
-            0,
-            &events,
-            "agent_state",
-            json!(2),
-            1,
-        );
+        let pending =
+            AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(2), 1);
         tokio::pin!(pending);
         assert!(futures_util::poll!(&mut pending).is_pending());
 
-        server.lock().unwrap().generation += 1;
-        events.lock().unwrap().discard_previous_server_events();
+        server.lock().unwrap().advance_generation(&events);
         let resumed = tokio::time::timeout(Duration::from_secs(1), pending)
             .await
             .unwrap();
@@ -1008,13 +1067,66 @@ mod tests {
         assert!(events.lock().unwrap().drain_batch().is_empty());
     }
 
+    #[tokio::test]
+    async fn replacing_stream_discards_queued_message_and_close() {
+        let server = Mutex::new(ServerState::default());
+        let events = Mutex::new(EventQueue::default());
+        register_test_stream(&server, "agent_state", 1);
+        register_test_stream(&server, "summaries_cloud", 2);
+        AgyService::push_stream_event_into(&server, 1, &events, "agent_state", json!(1), 1)
+            .await
+            .unwrap();
+        AgyService::push_stream_event_into(&server, 2, &events, "summaries_cloud", json!(2), 1)
+            .await
+            .unwrap();
+
+        {
+            let mut active = server.lock().unwrap();
+            active.finish_stream(
+                "agent_state".to_string(),
+                1,
+                Some("old close".to_string()),
+                &events,
+            );
+            active.stop_stream("agent_state", &events);
+        }
+        register_test_stream(&server, "agent_state", 3);
+        {
+            let mut active = server.lock().unwrap();
+            active.finish_stream(
+                "agent_state".to_string(),
+                1,
+                Some("late close".to_string()),
+                &events,
+            );
+            assert!(active.is_current_stream("agent_state", 3));
+        }
+        assert!(AgyService::push_stream_event_into(
+            &server,
+            1,
+            &events,
+            "agent_state",
+            json!(9),
+            1
+        )
+        .await
+        .is_err());
+        AgyService::push_stream_event_into(&server, 3, &events, "agent_state", json!(3), 1)
+            .await
+            .unwrap();
+        assert!(matches!(events.lock().unwrap().drain_batch().as_slice(), [
+            CoreEvent::StreamMessage { stream_id: other_id, payload: other },
+            CoreEvent::StreamMessage { stream_id: new_id, payload: new },
+        ] if other_id == "summaries_cloud" && *other == json!(2) && new_id == "agent_state" && *new == json!(3)));
+    }
+
     #[cfg(unix)]
     fn stalled_backend(dir: &tempfile::TempDir, name: &str) -> (PathBuf, StartServerOptions) {
         // Never open the executable for writing: concurrent forks could
         // inherit that descriptor briefly and cause ETXTBSY on exec.
         let path = dir.path().join(name);
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/stalled-server.sh");
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stalled-server.sh");
         std::os::unix::fs::symlink(fixture, &path).unwrap();
         let options = StartServerOptions {
             binary_path: Some(path.to_string_lossy().into_owned()),
