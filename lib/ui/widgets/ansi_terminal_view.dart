@@ -194,6 +194,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
 
     final spans = parseAnsiToTextSpans(
       widget.output,
+      liveTerminal: true,
       baseStyle: baseStyle,
       isDark: isDark,
     );
@@ -310,8 +311,13 @@ final RegExp _kAnsiSeqRe = RegExp(
 
 /// Parses ANSI SGR escape sequences and basic VT100 control sequences into
 /// styled Flutter [TextSpan]s.
+///
+/// Live terminals retain cells to the right of the cursor until erased.
+/// For a standalone progress log, the last unterminated update replaces
+/// the previous status instead of exposing leftover text.
 List<TextSpan> parseAnsiToTextSpans(
   String raw, {
+  bool liveTerminal = false,
   required TextStyle baseStyle,
   required bool isDark,
 }) {
@@ -348,6 +354,7 @@ List<TextSpan> parseAnsiToTextSpans(
   final spans = <TextSpan>[];
   final line = <({int rune, TextStyle style})>[];
   var column = 0;
+  var progressUpdate = false;
 
   void flushLine() {
     TextStyle? style;
@@ -364,6 +371,7 @@ List<TextSpan> parseAnsiToTextSpans(
     }
     if (chunk.isNotEmpty) spans.add(TextSpan(text: chunk.toString(), style: style));
     line.clear();
+    progressUpdate = false;
     column = 0;
   }
 
@@ -372,6 +380,7 @@ List<TextSpan> parseAnsiToTextSpans(
     for (final rune in text.runes) {
       switch (rune) {
         case 0x0d: // Carriage return
+          progressUpdate = line.isNotEmpty;
           column = 0;
         case 0x0a: // Line feed
           line.add((rune: rune, style: style));
@@ -425,6 +434,7 @@ List<TextSpan> parseAnsiToTextSpans(
         case 2:
           spans.clear();
           line.clear();
+          progressUpdate = false;
           column = 0;
         case 3:
           spans.clear();
@@ -503,6 +513,7 @@ List<TextSpan> parseAnsiToTextSpans(
     }
   }
   if (cursor < raw.length) writeText(raw.substring(cursor));
+  if (!liveTerminal && progressUpdate && column > 0) eraseLine(0);
   flushLine();
   return spans;
 }

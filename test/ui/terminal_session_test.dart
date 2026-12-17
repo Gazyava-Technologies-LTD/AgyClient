@@ -313,6 +313,14 @@ void main() {
       String rendered(String text) =>
           parse(text).map((span) => span.text).join();
 
+      final live = parseAnsiToTextSpans(
+        'abc\rXY',
+        liveTerminal: true,
+        baseStyle: const TextStyle(),
+        isDark: true,
+      );
+      expect(live.map((span) => span.text).join(), 'XYc');
+      expect(rendered('abcdef\rXY'), 'XY');
       final overwritten = parse('\x1b[31mabc\r\x1b[32mXY\n');
       expect(overwritten.map((span) => span.text).join(), 'XYc\n');
       expect(overwritten[0].style!.color, const Color(0xFF4ADE80));
