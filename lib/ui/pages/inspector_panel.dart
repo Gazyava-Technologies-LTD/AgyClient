@@ -303,6 +303,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
     if (_lastSyncedFileUri != ctrl.openedFileUri ||
         (!ctrl.openedFileDirty && _editorCtrl.text != ctrl.openedFileContent)) {
+      if (ctrl.openedFileUri == null) _openFileTabs.remove(_lastSyncedFileUri);
       _lastSyncedFileUri = ctrl.openedFileUri;
       final uri = ctrl.openedFileUri;
       _editorCtrl.language = uri != null ? languageFromPath(fileUriToPath(uri)) : '';

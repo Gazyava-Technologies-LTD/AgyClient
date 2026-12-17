@@ -114,6 +114,137 @@ void main() {
     },
   );
 
+  testWidgets('status-only IDLE restores immediate sending', (tester) async {
+    final backend = _QueueBackend();
+    final controller = AgyController(backend: backend);
+    try {
+      await controller.initialize();
+      await _open(tester, controller, 'a');
+      backend.runState('a', idle: false);
+      await _poll(tester);
+
+      backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_IDLE'});
+      await _poll(tester);
+      expect(controller.activeGenerating, isFalse);
+
+      final sending = controller.sendMessage('after idle');
+      await _poll(tester);
+      await sending;
+      expect(backend.sent.single['items'], [
+        {'text': 'after idle'},
+      ]);
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  testWidgets('active WAITING blocks sending even without waiting steps', (
+    tester,
+  ) async {
+    final backend = _QueueBackend();
+    final controller = AgyController(backend: backend);
+    try {
+      await controller.initialize();
+      await _open(tester, controller, 'a');
+      backend.runState('a', idle: false);
+      await _poll(tester);
+      await controller.sendMessage('wait for approval');
+
+      backend.runUpdate('a', {
+        'mainTrajectoryUpdate': {
+          'status': 'CASCADE_RUN_STATUS_WAITING',
+          'fullyIdle': true,
+        },
+      });
+      await _poll(tester);
+      expect(backend.sent, isEmpty);
+
+      backend.runUpdate('a', {'status': 'CASCADE_RUN_STATUS_IDLE'});
+      await _poll(tester);
+      expect(backend.sent, hasLength(1));
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  testWidgets('background WAITING without waitingSteps never signals idle', (
+    tester,
+  ) async {
+    final backend = _QueueBackend();
+    final controller = AgyController(backend: backend);
+    try {
+      await controller.initialize();
+      await _open(tester, controller, 'a');
+      backend.runState('a', idle: false);
+      await _poll(tester);
+      await controller.sendMessage('while waiting');
+      await _open(tester, controller, 'b');
+
+      backend.summaryUpdate('a', {'status': 'CASCADE_RUN_STATUS_WAITING'});
+      await _poll(tester);
+      expect(backend.sent, isEmpty);
+
+      backend.summaryUpdate('a', {'status': 'CASCADE_RUN_STATUS_IDLE'});
+      await _poll(tester);
+      expect(backend.sent.single['cascadeId'], 'a');
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  for (final background in [false, true]) {
+    testWidgets(
+      'WAITING then IDLE advances FIFO once (background=$background)',
+      (tester) async {
+        final backend = _QueueBackend();
+        final controller = AgyController(backend: backend);
+        try {
+          await controller.initialize();
+          await _open(tester, controller, 'a');
+          backend.runState('a', idle: false);
+          await _poll(tester);
+          await controller.sendMessage('first');
+          await controller.sendMessage('second', attachments: [attachment]);
+          if (background) await _open(tester, controller, 'b');
+
+          void status(String state) {
+            final update = {'status': 'CASCADE_RUN_STATUS_$state'};
+            if (background) {
+              backend.summaryUpdate('a', update);
+            } else {
+              backend.runUpdate('a', update);
+            }
+          }
+
+          status('IDLE');
+          await _poll(tester);
+          expect(backend.sent, hasLength(1));
+          expect(backend.sent.first['items'], [
+            {'text': 'first'},
+          ]);
+          status('IDLE');
+          status('IDLE');
+          await _poll(tester);
+          expect(backend.sent, hasLength(1));
+          status('WAITING');
+          await _poll(tester);
+          expect(backend.sent, hasLength(1));
+
+          status('IDLE');
+          status('IDLE');
+          await _poll(tester);
+          expect(backend.sent, hasLength(2));
+          expect(backend.sent.last['items'], [
+            {'text': 'second'},
+          ]);
+          expect(backend.sent.last['media'], [attachment.toMediaJson()]);
+        } finally {
+          controller.dispose();
+        }
+      },
+    );
+  }
+
   test('starting a new conversation only clears the new composer draft', () {
     final controller = AgyController(backend: _QueueBackend());
     addTearDown(controller.dispose);
@@ -160,19 +291,20 @@ class _QueueBackend extends FakeNativeBackend {
   bool failNextSend = false;
 
   void runState(String id, {required bool idle}) {
+    runUpdate(id, {
+      'status': idle ? 'CASCADE_RUN_STATUS_IDLE' : 'CASCADE_RUN_STATUS_RUNNING',
+      'fullyIdle': idle,
+    });
+  }
+
+  void runUpdate(String id, Map<String, dynamic> update) {
     _events.add(
       CoreEvent(
         type: 'streamMessage',
         raw: {
           'streamId': 'agent_state',
           'payload': {
-            'update': {
-              'conversationId': id,
-              'status': idle
-                  ? 'CASCADE_RUN_STATUS_IDLE'
-                  : 'CASCADE_RUN_STATUS_RUNNING',
-              'fullyIdle': idle,
-            },
+            'update': {'conversationId': id, ...update},
           },
         },
       ),
@@ -180,20 +312,20 @@ class _QueueBackend extends FakeNativeBackend {
   }
 
   void summary(String id, {required bool idle}) {
+    summaryUpdate(id, {
+      'status': idle ? 'CASCADE_RUN_STATUS_IDLE' : 'CASCADE_RUN_STATUS_RUNNING',
+      'notFullyIdle': !idle,
+    });
+  }
+
+  void summaryUpdate(String id, Map<String, dynamic> update) {
     _events.add(
       CoreEvent(
         type: 'streamMessage',
         raw: {
           'streamId': 'summaries_local',
           'payload': {
-            'updates': {
-              id: {
-                'status': idle
-                    ? 'CASCADE_RUN_STATUS_IDLE'
-                    : 'CASCADE_RUN_STATUS_RUNNING',
-                'notFullyIdle': !idle,
-              },
-            },
+            'updates': {id: update},
           },
         },
       ),

@@ -1,3 +1,4 @@
+use std::future::{ready, Future};
 use std::time::Duration;
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -11,6 +12,7 @@ pub const CSRF_HEADER: &str = "x-codeium-csrf-token";
 pub const CONNECT_PROTOCOL_HEADER: &str = "connect-protocol-version";
 pub const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
 pub const CONNECT_FLAG_END_STREAM: u8 = 0x02;
+pub(crate) const MAX_CONNECT_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// Encodes a single Connect streaming envelope: `[flags:1][length:4 BE][payload]`.
 pub fn encode_connect_frame(flags: u8, payload: &[u8]) -> Bytes {
@@ -61,7 +63,7 @@ impl ConnectFrameDecoder {
         let flags = self.buf[0];
         let len = u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
         // Guard against corrupt huge frame lengths (64 MiB max per frame).
-        if len > 64 * 1024 * 1024 {
+        if len > MAX_CONNECT_FRAME_BYTES {
             return Err(CoreError::Transport(format!(
                 "connect frame too large: {len} bytes"
             )));
@@ -190,7 +192,6 @@ impl ConnectClient {
     }
 
     /// Executes a Connect Protocol v1 server-streaming JSON RPC (`application/connect+json`).
-    /// Invokes `on_message` for each decoded JSON message until the stream completes or errors.
     pub async fn call_server_stream<F>(
         &self,
         service: &str,
@@ -200,6 +201,25 @@ impl ConnectClient {
     ) -> CoreResult<()>
     where
         F: FnMut(Value),
+    {
+        self.call_server_stream_with_backpressure(service, method, body, |message, _| {
+            on_message(message);
+            ready(Ok(()))
+        })
+        .await
+    }
+
+    /// Awaits `on_message` before reading the next decoded JSON message.
+    pub(crate) async fn call_server_stream_with_backpressure<F, Fut>(
+        &self,
+        service: &str,
+        method: &str,
+        body: &Value,
+        mut on_message: F,
+    ) -> CoreResult<()>
+    where
+        F: FnMut(Value, usize) -> Fut,
+        Fut: Future<Output = CoreResult<()>>,
     {
         let url = format!("{}/{service}/{method}", self.base_url);
         let headers = self.build_headers("application/connect+json")?;
@@ -259,10 +279,11 @@ impl ConnectClient {
                     return Ok(());
                 }
                 if !frame.payload.is_empty() {
-                    let msg: Value = serde_json::from_slice(&frame.payload).map_err(|e| {
-                        CoreError::Transport(format!("{method} frame json: {e}"))
-                    })?;
-                    on_message(msg);
+                    let size = frame.payload.len();
+                    let msg: Value = serde_json::from_slice(&frame.payload)
+                        .map_err(|e| CoreError::Transport(format!("{method} frame json: {e}")))?;
+                    drop(frame);
+                    on_message(msg, size).await?;
                 }
             }
         }

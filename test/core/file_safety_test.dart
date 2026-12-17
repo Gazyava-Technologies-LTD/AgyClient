@@ -96,6 +96,144 @@ void main() {
       file('doc1.txt').writeAsStringSync('second');
     });
 
+    test(
+      'tracked path replaced by a directory never loses its children',
+      () async {
+        final target = file('doc1.txt')..deleteSync();
+        Directory(target.path).createSync();
+        final child = file('doc1.txt/nested/keep.txt')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('only copy');
+        final result = await ctrl.gitDiscardFile('doc1.txt');
+        expect(
+          child.existsSync(),
+          isTrue,
+          reason: 'checkout removed an untracked tree',
+        );
+        expect(child.readAsStringSync(), 'only copy');
+        expect(result.ok, isFalse);
+      },
+    );
+
+    test('discard refuses non-regular index entries even with a regular file on disk', () async {
+      final oid = (await Process.run('git', [
+        'rev-parse',
+        'HEAD:doc1.txt',
+      ], workingDirectory: root.path)).stdout.toString().trim();
+      await git([
+        'update-index',
+        '--add',
+        '--cacheinfo',
+        '120000,$oid,doc1.txt',
+      ]);
+      final result = await ctrl.gitDiscardFile('doc1.txt');
+      expect(result.ok, isFalse);
+      expect(file('doc1.txt').readAsStringSync(), 'second');
+    });
+
+    test(
+      'a different tracked file arriving during the index check survives',
+      () async {
+        final discard = ctrl.gitDiscardFile('doc1.txt');
+        file('doc1.txt').renameSync(file('original').path);
+        file('doc1.txt').writeAsStringSync('replacement');
+        expect((await discard).ok, isFalse);
+        expect(file('doc1.txt').readAsStringSync(), 'replacement');
+      },
+    );
+
+    test('a tracked in-place rewrite during discard survives', () async {
+      final candidate = file('doc1.txt');
+      final time = candidate.lastModifiedSync();
+      final discard = ctrl.gitDiscardFile('doc1.txt');
+      candidate.writeAsStringSync('edited');
+      candidate.setLastModifiedSync(time);
+      expect((await discard).ok, isFalse);
+      expect(candidate.readAsStringSync(), 'edited');
+    });
+
+    test('discard restores a missing tracked file', () async {
+      final candidate = file('doc1.txt')..deleteSync();
+      final result = await ctrl.gitDiscardFile('doc1.txt');
+      expect(result.ok, isTrue, reason: result.output);
+      expect(candidate.readAsStringSync(), '  original\n');
+    });
+
+    for (final change in ['rewritten', 'replaced', 'staged', 'ignored']) {
+      test(
+        'untracked file $change during confirmation remains and reports failure',
+        () async {
+          final candidate = file('new')..writeAsStringSync('old');
+          final time = candidate.lastModifiedSync();
+          final result = await ctrl.gitDiscardFile(
+            'new',
+            confirmDelete: () async {
+              switch (change) {
+                case 'staged':
+                  await git(['add', 'new']);
+                case 'ignored':
+                  file('.gitignore').writeAsStringSync('new\n');
+                case 'rewritten':
+                  candidate.writeAsStringSync('new');
+                  candidate.setLastModifiedSync(time);
+                case 'replaced':
+                  candidate.renameSync(file('moved').path);
+                  candidate.writeAsStringSync('old');
+                  candidate.setLastModifiedSync(time);
+              }
+              return true;
+            },
+          );
+          expect(result.ok, isFalse);
+          expect(
+            candidate.readAsStringSync(),
+            change == 'rewritten' ? 'new' : 'old',
+          );
+        },
+      );
+    }
+
+    test(
+      'discard synchronizes a clean editor with the index, not HEAD',
+      () async {
+        final f = file('doc1.txt');
+        await git(['add', 'doc1.txt']);
+        f.writeAsStringSync('different on disk');
+        await ctrl.openFile(f.path);
+        expect((await ctrl.gitDiscardFile('doc1.txt')).ok, isTrue);
+        expect(ctrl.openedFileContent, 'second');
+        expect(ctrl.openedFileSizeBytes, 6);
+        expect(ctrl.openedFileDirty, isFalse);
+      },
+    );
+
+    test('discard closes the deleted file in the editor', () async {
+      final f = file('note')..writeAsStringSync('temporary');
+      await ctrl.openFile(f.path);
+      expect(
+        (await ctrl.gitDiscardFile('note', confirmDelete: () async => true)).ok,
+        isTrue,
+      );
+      expect(ctrl.openedFileUri, isNull);
+      expect(ctrl.openedFileContent, isEmpty);
+    });
+
+    test('an edit during discard survives confirmation', () async {
+      final f = file('note')..writeAsStringSync('stored');
+      await ctrl.openFile(f.path);
+      final result = await ctrl.gitDiscardFile(
+        'note',
+        confirmDelete: () async {
+          ctrl.updateOpenedFileContent('keep editing');
+          return true;
+        },
+      );
+      expect(result.ok, isFalse);
+      expect(ctrl.openedFileContent, 'keep editing');
+      expect(ctrl.openedFileDirty, isTrue);
+      expect(f.readAsStringSync(), 'stored');
+    });
+
     test('discard is literal and HEAD retains whitespace', () async {
       expect(await ctrl.gitShowHeadFile('doc[1].txt'), '  original\n');
       final result = await ctrl.gitDiscardFile('doc[1].txt');

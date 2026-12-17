@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'agy_ffi.dart';
+import 'git_discard.dart';
 import 'models.dart';
 import 'update_checker.dart';
 
@@ -158,6 +159,7 @@ class AgyController extends ChangeNotifier {
   final _savingFiles = <String>{};
   int _fileRevision = 0;
   int _openRequest = 0;
+  String? _lastOpenKey;
   FilePreviewKind _openedFileKind = FilePreviewKind.text;
   int? _openedFileSizeBytes;
   int? _openedFileHighlightStart;
@@ -366,9 +368,14 @@ class AgyController extends ChangeNotifier {
   bool get activeHasRunningSubagents =>
       activeConversationSummary?.hasRunningSubagents ?? false;
 
-  /// True when the agent is actively generating a response or running a foreground tool.
+  bool get _activeWaitingForInteraction =>
+      _activeRunStatus.contains('WAITING') ||
+      _activeSteps[_activeSteps.lastKey()]?.waitingForInteraction == true;
+
+  /// True while the foreground turn is running or waiting for the user.
   bool get activeGenerating =>
       _activeRunStatus.contains('RUNNING') ||
+      _activeWaitingForInteraction ||
       (!_activeFullyIdle &&
           activeBackgroundTaskCount == 0 &&
           !activeHasRunningSubagents);
@@ -2153,18 +2160,19 @@ class AgyController extends ChangeNotifier {
       if (summary != null &&
           !summary.notFullyIdle &&
           !summary.isRunning &&
+          !summary.isWaitingForUser &&
           activeIsRunning) {
         final lastStep = _activeSteps.isNotEmpty
             ? _activeSteps[_activeSteps.keys.reduce((a, b) => a > b ? a : b)]
             : null;
-        if (lastStep == null || !lastStep.isRunning) {
+        if (lastStep?.isRunning != true &&
+            lastStep?.waitingForInteraction != true) {
           _activeFullyIdle = true;
           _activeRunStatus = summary.status;
           _activeExecutionStatus = '';
           _updateQueueReadiness(
             cascadeId,
-            ready: summary.waitingStepCount == 0 &&
-                lastStep?.waitingForInteraction != true,
+            ready: true,
             turnObserved: newUserStep,
           );
           changed = true;
@@ -3134,6 +3142,7 @@ class AgyController extends ChangeNotifier {
       _fileNavIndex = _fileNavHistory.length - 1;
     }
     final key = _fileKey(normalizedUri);
+    _lastOpenKey = key;
     final fsPath = fileUriToPath(normalizedUri);
     var kind = classifyFilePreviewKind(fsPath);
     int? sizeBytes;
@@ -3356,62 +3365,52 @@ class AgyController extends ChangeNotifier {
     Future<bool> Function()? confirmDelete,
   }) async {
     final repo = _activeRepoFsPath;
-    if (repo == null || relPath.isEmpty || p.isAbsolute(relPath) ||
-        p.split(relPath).contains('..') || p.normalize(relPath) == '.') {
-      return (ok: false, output: 'Expected a file inside the active workspace');
-    }
-    final path = p.normalize(relPath);
-    final spec = p.posix.joinAll(p.split(path));
-    final uri = pathToFileUri(p.join(repo, path));
-    if (isFileDirty(uri)) {
-      return (ok: false, output: 'Save the editor changes before discarding');
-    }
-    // Git treats even paths after "--" as patterns unless explicitly told otherwise.
-    Future<ProcessResult> git(List<String> args) => Process.run(
-      'git',
-      ['--literal-pathspecs', ...args, '--', spec],
-      workingDirectory: repo,
-      stdoutEncoding: utf8,
-    );
+    if (repo == null) return (ok: false, output: 'No active workspace');
+    final path = p.normalize(p.join(repo, relPath));
+    final key = _fileKey(pathToFileUri(path));
+    bool canCommit() => !_disposed && _activeRepoFsPath == repo &&
+        !_fileEdits.containsKey(key) && !_savingFiles.contains(key);
     try {
-      final tracked = await git(['ls-files', '--cached', '-z']);
-      if (tracked.exitCode != 0) {
-        return (ok: false, output: tracked.stderr.toString().trim());
-      }
-      final untracked = tracked.stdout == '';
-      if (untracked) {
-        final other = await git(['ls-files', '--others', '--exclude-standard', '-z']);
-        if (other.exitCode != 0 || other.stdout != '$spec\x00' ||
-            await FileSystemEntity.type(p.join(repo, path), followLinks: false) !=
-                FileSystemEntityType.file) {
-          return (ok: false, output: 'Not a single untracked file');
+      final deleted = await discardGitFile(
+        repo: repo,
+        relativePath: relPath,
+        canCommit: canCommit,
+        confirmDelete: confirmDelete,
+      );
+      // Invalidate a pending ReadFile for this path, not navigation elsewhere.
+      if (_lastOpenKey == key) _openRequest++;
+      if (canCommit() && _openedFileUri != null && _fileKey(_openedFileUri!) == key) {
+        if (deleted) {
+          _openedFileUri = null;
+          _openedFileContent = '';
+          _openedFileKind = FilePreviewKind.text;
+          _openedFileSizeBytes = null;
+          _openedFileHighlightStart = null;
+          _openedFileHighlightEnd = null;
+        } else {
+          final file = File(path);
+          var kind = classifyFilePreviewKind(path);
+          String content = '';
+          if (kind != FilePreviewKind.image && kind != FilePreviewKind.binary) {
+            final bytes = file.readAsBytesSync();
+            if (isLikelyBinaryBytes(bytes)) {
+              kind = FilePreviewKind.binary;
+            } else {
+              content = utf8.decode(bytes, allowMalformed: true);
+            }
+          }
+          _openedFileContent = content;
+          _openedFileKind = kind;
+          _openedFileSizeBytes = file.lengthSync();
         }
-        final candidate = File(p.join(repo, path));
-        final before = await candidate.stat();
-        if (confirmDelete == null || !await confirmDelete()) {
-          return (ok: false, output: 'Deletion cancelled');
-        }
-        // A path replaced by a directory during confirmation must never
-        // reach git clean, which can recurse into an explicitly named directory.
-        final after = await candidate.stat();
-        if (after.type != FileSystemEntityType.file ||
-            after.modified != before.modified || after.size != before.size ||
-            await FileSystemEntity.isLink(candidate.path)) {
-          return (ok: false, output: 'File changed during confirmation');
-        }
-      } else if (tracked.stdout != '$spec\x00') {
-        return (ok: false, output: 'Not a single tracked file');
-      }
-      if (_activeRepoFsPath != repo || isFileDirty(uri)) {
-        return (ok: false, output: 'Workspace or editor changed');
-      }
-      // Never infer that a failed checkout means the file is untracked.
-      final result = await git(untracked ? ['clean', '-f'] : ['checkout']);
-      if (result.exitCode != 0) {
-        return (ok: false, output: result.stderr.toString().trim());
+        notifyListeners();
       }
       await refreshActiveDiffs();
-      return (ok: true, output: result.stdout.toString().trim());
+      if (deleted && FileSystemEntity.typeSync(path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        return (ok: false, output: 'File still exists after discard');
+      }
+      return (ok: true, output: '');
     } catch (e) {
       return (ok: false, output: e.toString());
     }
@@ -3783,12 +3782,10 @@ class AgyController extends ChangeNotifier {
       if (activeId == null || (cid != null && cid != activeId)) {
         return;
       }
-      if (update['status'] != null) {
-        _activeRunStatus = update['status'].toString();
-        if (_isTerminalRunStatus(_activeRunStatus) && update['fullyIdle'] == null) {
-          _activeExecutionStatus = '';
-        }
-      }
+      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
+      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
+      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
+      if (runStatus != null) _activeRunStatus = runStatus;
       final nextOpenElsewhere = parseOpenElsewhereUpdate(
         update,
         current: _activeOpenElsewhere,
@@ -3797,20 +3794,6 @@ class AgyController extends ChangeNotifier {
         _activeOpenElsewhere = nextOpenElsewhere;
         if (!nextOpenElsewhere) {
           _openElsewhereDismissed = false;
-        }
-      }
-      if (update['fullyIdle'] is bool) {
-        final wasRunning = !_activeFullyIdle;
-        _activeFullyIdle = update['fullyIdle'] == true;
-        if (_activeFullyIdle) {
-          _activeExecutionStatus = '';
-        }
-        if (wasRunning && _activeFullyIdle) {
-          unawaited(refreshConversations());
-          _triggerNotification(
-            isPermission: false,
-            message: 'Agent completed response',
-          );
         }
       }
       if (update['contextWindowUsage'] is Map<String, dynamic>) {
@@ -3834,23 +3817,8 @@ class AgyController extends ChangeNotifier {
         _activeExecutionStatus = '';
       }
 
-      final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
       var newUserStep = false;
       if (mainUpd != null) {
-        if (mainUpd['status'] != null) {
-          _activeRunStatus = mainUpd['status'].toString();
-          if (_isTerminalRunStatus(_activeRunStatus) &&
-              mainUpd['fullyIdle'] == null &&
-              update['fullyIdle'] == null) {
-            _activeExecutionStatus = '';
-          }
-        }
-        if (mainUpd['fullyIdle'] is bool) {
-          _activeFullyIdle = mainUpd['fullyIdle'] == true;
-          if (_activeFullyIdle) {
-            _activeExecutionStatus = '';
-          }
-        }
         final stepsUpd = mainUpd['stepsUpdate'] as Map<String, dynamic>?;
         if (stepsUpd != null) {
           final indices = (stepsUpd['indices'] as List<dynamic>? ?? const [])
@@ -3939,19 +3907,32 @@ class AgyController extends ChangeNotifier {
             .where((d) => !d.isNoop)
             .toList();
       }
-      final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
-      final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
-      final running = runStatus?.contains('RUNNING') == true;
       if (fullyIdle is bool || runStatus != null || mainUpd?['stepsUpdate'] != null) {
-        final waiting = _activeSteps.isNotEmpty &&
-            _activeSteps[_activeSteps.lastKey()]!.waitingForInteraction;
-        final ended = !running && (fullyIdle == true ||
-            (fullyIdle == null && runStatus != null && _isTerminalRunStatus(runStatus)));
-        if (waiting || ended || fullyIdle == false || runStatus != null || newUserStep) {
+        final busy = _activeWaitingForInteraction ||
+            runStatus?.contains('RUNNING') == true ||
+            fullyIdle == false;
+        final ended = !busy &&
+            (fullyIdle == true ||
+                (runStatus != null && _isTerminalRunStatus(runStatus)));
+        if (ended) {
+          final wasBusy = !_activeFullyIdle;
+          _activeFullyIdle = true;
+          _activeExecutionStatus = '';
+          if (wasBusy) {
+            unawaited(refreshConversations());
+            _triggerNotification(
+              isPermission: false,
+              message: 'Agent completed response',
+            );
+          }
+        } else if (busy) {
+          _activeFullyIdle = false;
+        }
+        if (busy || ended || runStatus != null || newUserStep) {
           _updateQueueReadiness(
             activeId,
-            ready: ended && !waiting,
-            turnObserved: running || fullyIdle == false || newUserStep,
+            ready: ended,
+            turnObserved: busy || newUserStep,
           );
         }
       }
@@ -3970,10 +3951,13 @@ class AgyController extends ChangeNotifier {
             final parsed = ConversationSummary.fromMapEntry(id, val);
             if (id != _activeCascadeId &&
                 (val.containsKey('status') || val.containsKey('notFullyIdle'))) {
+              final busy = parsed.isRunning || parsed.isWaitingForUser;
               _updateQueueReadiness(
                 id,
-                ready: !parsed.isRunning && parsed.waitingStepCount == 0,
-                turnObserved: parsed.isRunning ||
+                ready: !busy &&
+                    (val['notFullyIdle'] == false ||
+                        _isTerminalRunStatus(parsed.status)),
+                turnObserved: busy ||
                     parsed.stepCount > (_streamedSummaries[id]?.stepCount ?? 0),
               );
             }
