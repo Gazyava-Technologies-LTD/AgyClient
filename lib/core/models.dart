@@ -870,7 +870,7 @@ class ModelFamilyGroup {
 /// directory or synthetic workspace that should never appear as a user project
 /// or conversation in the sidebar.
 bool isInternalAntigravityPath(String pathOrName) {
-  final norm = Uri.decodeFull(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
+  final norm = safeDecodeUri(pathOrName).replaceAll('\\', '/').toLowerCase().trim();
   if (norm.isEmpty) return false;
   if (norm.contains('/.gemini/config/plugins/') ||
       norm.contains('/.gemini/antigravity/builtin/') ||
@@ -1082,8 +1082,9 @@ class ContextUsage {
   final int maxContextTokens;
   final bool estimatedAfterCompaction;
 
-  int get remainingTokens =>
-      (maxContextTokens - estimatedTokensUsed).clamp(0, maxContextTokens);
+  int get remainingTokens => maxContextTokens <= 0
+      ? 0
+      : (maxContextTokens - estimatedTokensUsed).clamp(0, maxContextTokens);
 
   double get fraction => maxContextTokens > 0
       ? (estimatedTokensUsed / maxContextTokens).clamp(0.0, 1.0)
@@ -2011,22 +2012,49 @@ class ChatStep {
       );
     }
 
-    if (json['errorMessage'] is Map<String, dynamic> || json['error'] is Map<String, dynamic>) {
-      final err = (json['errorMessage']?['error'] ?? json['error']) as Map<String, dynamic>?;
-      final userMsg = err?['userErrorMessage']?.toString() ?? '';
-      final shortErr = err?['shortError']?.toString() ?? '';
-      final fullErr = err?['fullError']?.toString() ?? '';
-      final details = err?['details']?.toString() ?? '';
-      final errId = err?['errorId']?.toString() ?? '';
+    final errMsgRaw = json['errorMessage'];
+    final errMsgMap = errMsgRaw is Map ? errMsgRaw : null;
+    final topErrRaw = json['error'];
+    final topErrMap = topErrRaw is Map ? topErrRaw : null;
+    if (errMsgMap != null ||
+        topErrMap != null ||
+        (errMsgRaw is String && errMsgRaw.trim().isNotEmpty) ||
+        (rawType.toUpperCase().contains('ERROR') && topErrRaw != null)) {
+      final rawErr = errMsgMap != null
+          ? (errMsgMap['error'] ?? topErrRaw)
+          : (errMsgRaw is String && errMsgRaw.trim().isNotEmpty
+              ? errMsgRaw
+              : topErrRaw);
+      final err = rawErr is Map ? rawErr : null;
+      final userMsg = err?['userErrorMessage']?.toString() ??
+          errMsgMap?['userErrorMessage']?.toString() ??
+          '';
+      final shortErr = err?['shortError']?.toString() ??
+          errMsgMap?['shortError']?.toString() ??
+          '';
+      final fullErr = err?['fullError']?.toString() ??
+          errMsgMap?['fullError']?.toString() ??
+          '';
+      final details = err?['details']?.toString() ??
+          errMsgMap?['details']?.toString() ??
+          '';
+      final errId = err?['errorId']?.toString() ??
+          errMsgMap?['errorId']?.toString() ??
+          '';
+      final fallbackStr =
+          err == null && rawErr != null ? rawErr.toString().trim() : '';
       final msg = userMsg.isNotEmpty
           ? userMsg
           : (shortErr.isNotEmpty
               ? shortErr
-              : (fullErr.isNotEmpty ? fullErr : 'Error'));
+              : (fullErr.isNotEmpty
+                  ? fullErr
+                  : (fallbackStr.isNotEmpty ? fallbackStr : 'Error')));
       final extraParts = <String>[
         if (shortErr.isNotEmpty && shortErr != msg) shortErr,
         if (fullErr.isNotEmpty && fullErr != msg && fullErr != shortErr) fullErr,
         if (details.isNotEmpty && details != msg) details,
+        if (fallbackStr.isNotEmpty && fallbackStr != msg) fallbackStr,
         if (errId.isNotEmpty) 'Error ID: $errId',
       ];
       return ChatStep(
@@ -2581,9 +2609,24 @@ String formatThoughtDuration(Duration d) {
   return remSecs == 0 ? '${mins}m' : '${mins}m ${remSecs}s';
 }
 
+/// Decodes percent-encoded URI segments while preserving literal `%` sequences
+/// (e.g. `/tmp/100%done/a.dart`) and falling back to [raw] on invalid input.
+String safeDecodeUri(String raw) {
+  if (!raw.contains('%')) return raw;
+  final escaped = raw.replaceAllMapped(
+    RegExp(r'%(?![0-9A-Fa-f]{2})'),
+    (_) => '%25',
+  );
+  try {
+    return Uri.decodeFull(escaped);
+  } catch (_) {
+    return raw;
+  }
+}
+
 String _shortFileName(String uri) {
   if (uri.isEmpty) return '';
-  final decoded = Uri.decodeFull(uri);
+  final decoded = safeDecodeUri(uri);
   final normalized = decoded.replaceAll('\\', '/');
   final parts = normalized.split('/').where((p) => p.isNotEmpty).toList();
   return parts.isEmpty ? uri : parts.last;

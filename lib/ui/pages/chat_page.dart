@@ -418,21 +418,7 @@ class _ChatPageState extends State<ChatPage> {
   }) async {
     final ctrl = controller ?? widget.controller;
     final draft = target ?? ctrl.captureChatDraft();
-    final added = <PendingAttachment>[];
-    for (final path in paths) {
-      try {
-        final f = File(path);
-        if (!await f.exists()) continue;
-        final bytes = await f.readAsBytes();
-        if (bytes.length > 15 * 1024 * 1024) continue;
-        added.add(PendingAttachment(
-          name: p.basename(path),
-          mimeType: _guessMime(path),
-          base64Data: base64Encode(bytes),
-          filePath: path,
-        ));
-      } catch (_) {}
-    }
+    final added = await readPendingAttachmentsFromPaths(paths);
     ctrl.addChatDraftAttachments(draft, added);
   }
 
@@ -738,20 +724,6 @@ class _ChatPageState extends State<ChatPage> {
       _lastCascadeId,
       List.of(_attachments)..removeAt(index),
     );
-  }
-
-  String _guessMime(String path) {
-    final ext = p.extension(path).toLowerCase();
-    return switch (ext) {
-      '.png' => 'image/png',
-      '.jpg' || '.jpeg' => 'image/jpeg',
-      '.webp' => 'image/webp',
-      '.gif' => 'image/gif',
-      '.pdf' => 'application/pdf',
-      '.json' => 'application/json',
-      '.md' => 'text/markdown',
-      _ => 'text/plain',
-    };
   }
 
   List<SlashCommandItem> _matchingSlashCommands(AgyController ctrl) {
@@ -2957,4 +2929,46 @@ class _MentionCandidate {
   final String subtitle;
   final String insertText;
   final IconData icon;
+}
+
+const int kMaxAttachmentBytes = 15 * 1024 * 1024;
+
+String _guessAttachmentMime(String path) {
+  final ext = p.extension(path).toLowerCase();
+  return switch (ext) {
+    '.png' => 'image/png',
+    '.jpg' || '.jpeg' => 'image/jpeg',
+    '.webp' => 'image/webp',
+    '.gif' => 'image/gif',
+    '.pdf' => 'application/pdf',
+    '.json' => 'application/json',
+    '.md' => 'text/markdown',
+    _ => 'text/plain',
+  };
+}
+
+@visibleForTesting
+Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
+  List<String> paths, {
+  File Function(String path)? fileFactory,
+  int maxBytes = kMaxAttachmentBytes,
+}) async {
+  final openFile = fileFactory ?? File.new;
+  final added = <PendingAttachment>[];
+  for (final path in paths) {
+    try {
+      final f = openFile(path);
+      if (!await f.exists()) continue;
+      if (await f.length() > maxBytes) continue;
+      final bytes = await f.readAsBytes();
+      if (bytes.length > maxBytes) continue;
+      added.add(PendingAttachment(
+        name: p.basename(path),
+        mimeType: _guessAttachmentMime(path),
+        base64Data: base64Encode(bytes),
+        filePath: path,
+      ));
+    } catch (_) {}
+  }
+  return added;
 }
