@@ -56,10 +56,12 @@ class _ConversationMessageQueue {
 }
 
 class AgyController extends ChangeNotifier {
-  AgyController({AgyCoreBackend? backend})
-      : _backend = backend ?? AgyCoreFfi.loadOrMock();
+  AgyController({AgyCoreBackend? backend, File? geminiConfigFile})
+      : _backend = backend ?? AgyCoreFfi.loadOrMock(),
+        _geminiConfigOverride = geminiConfigFile;
 
   final AgyCoreBackend _backend;
+  final File? _geminiConfigOverride;
 
   Timer? _pollTimer;
   Timer? _followupTimer;
@@ -67,6 +69,7 @@ class AgyController extends ChangeNotifier {
   final _reconnectTimers = <String, Timer>{};
   final _retryDelays = <String, int>{};
   Timer? _cloudSyncTimer;
+  Timer? _settingsSyncTimer;
   bool _disposed = false;
   bool _inTray = false;
   bool _dirtyWhileInTray = false;
@@ -911,51 +914,96 @@ class AgyController extends ChangeNotifier {
   }
 
   File? _geminiConfigFile() {
+    if (_geminiConfigOverride != null) return _geminiConfigOverride;
     final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
     if (home == null || home.isEmpty) return null;
     final sep = Platform.pathSeparator;
     return File('$home$sep.gemini${sep}config${sep}config.json');
   }
 
+  Map<String, dynamic> _readGeminiConfig(File file) {
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Gemini config must be a JSON object');
+      }
+      if (decoded.containsKey('userSettings') && decoded['userSettings'] is! Map<String, dynamic>) {
+        throw const FormatException('Gemini userSettings must be a JSON object');
+      }
+      return decoded;
+    } on PathNotFoundException {
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) != FileSystemEntityType.notFound) {
+        rethrow;
+      }
+      return {};
+    }
+  }
+
   Future<void> loadGeminiUserSettings() async {
     try {
       final file = _geminiConfigFile();
-      if (file == null || !await file.exists()) return;
-      final raw = await file.readAsString();
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        final us = decoded['userSettings'];
-        if (us is Map<String, dynamic>) {
-          _geminiUserSettings = GeminiUserSettings.fromJson(us);
-          notifyListeners();
-        }
-      }
+      if (file == null) return;
+      final config = _readGeminiConfig(file);
+      _adoptGeminiUserSettings(GeminiUserSettings.fromJson(
+        config['userSettings'] as Map<String, dynamic>? ?? const {},
+      ));
     } catch (_) {}
   }
 
-  Future<void> updateGeminiUserSettings(GeminiUserSettings next) async {
-    _geminiUserSettings = next;
+  void _adoptGeminiUserSettings(GeminiUserSettings settings) {
+    if (jsonEncode(settings.toJsonPatch()) == jsonEncode(_geminiUserSettings.toJsonPatch())) return;
+    _geminiUserSettings = settings;
     notifyListeners();
+  }
+
+  Future<void> updateGeminiUserSettings(GeminiUserSettings next) async {
     try {
       final file = _geminiConfigFile();
-      if (file == null) return;
-      await file.parent.create(recursive: true);
-      Map<String, dynamic> root = {};
-      if (await file.exists()) {
-        try {
-          final decoded = jsonDecode(await file.readAsString());
-          if (decoded is Map<String, dynamic>) {
-            root = Map<String, dynamic>.from(decoded);
+      if (file == null) throw StateError('Gemini config path is unavailable');
+      final previous = _geminiUserSettings.toJsonPatch();
+      final after = next.toJsonPatch();
+      final edited = {...previous.keys, ...after.keys}.where(
+        (key) => jsonEncode(previous[key]) != jsonEncode(after[key]),
+      ).toList();
+      if (edited.isEmpty) return;
+      file.parent.createSync(recursive: true);
+      final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
+      GeminiUserSettings saved;
+      try {
+        lock.lockSync(FileLock.blockingExclusive);
+        final root = _readGeminiConfig(file);
+        if (FileSystemEntity.isLinkSync(file.path)) {
+          throw const FileSystemException('Cannot replace a Gemini config symlink');
+        }
+        final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+        GeminiUserSettings.fromJson(userSettings);
+        for (final key in edited) {
+          if (after.containsKey(key)) {
+            userSettings[key] = after[key];
+          } else {
+            userSettings.remove(key);
           }
-        } catch (_) {}
+        }
+        saved = GeminiUserSettings.fromJson(userSettings);
+        root['userSettings'] = userSettings;
+        final temporary = file.parent.createTempSync('.agy-gemini-');
+        try {
+          final staged = File(p.join(temporary.path, 'config.json'));
+          staged.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(root), flush: true);
+          if (!Platform.isWindows) {
+            final permissions = Process.runSync('chmod', ['600', staged.path]);
+            if (permissions.exitCode != 0) {
+              throw FileSystemException('Could not set Gemini config permissions', staged.path);
+            }
+          }
+          staged.renameSync(file.path);
+        } finally {
+          temporary.deleteSync(recursive: true);
+        }
+      } finally {
+        lock.closeSync();
       }
-      final existingUs = root['userSettings'] is Map<String, dynamic>
-          ? Map<String, dynamic>.from(root['userSettings'] as Map<String, dynamic>)
-          : <String, dynamic>{};
-      existingUs.addAll(next.toJsonPatch());
-      root['userSettings'] = existingUs;
-      const encoder = JsonEncoder.withIndent('  ');
-      await file.writeAsString(encoder.convert(root));
+      _adoptGeminiUserSettings(saved);
     } catch (e) {
       _lastError = 'Failed to save ~/.gemini/config/config.json: $e';
       notifyListeners();
@@ -1047,6 +1095,13 @@ class AgyController extends ChangeNotifier {
     unawaited(refreshWslDistros());
 
     _scheduleNextPoll();
+    if (_backend.isNativeLoaded) {
+      _settingsSyncTimer?.cancel();
+      _settingsSyncTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        _reloadClientSettings();
+        unawaited(loadGeminiUserSettings());
+      });
+    }
     notifyListeners();
 
     if (_backend.isNativeLoaded && _settings.autoStartServer && !_serverStatus.isRunning) {
@@ -1093,19 +1148,62 @@ class AgyController extends ChangeNotifier {
   }
 
   void updateClientSettings(ClientSettings next) {
+    _saveClientSettings(next);
+  }
+
+  bool _saveClientSettings(ClientSettings next, {bool notify = true}) {
     try {
-      final prevBackendsDir = _settings.managedBackendsDir;
-      _settings = _backend.saveClientSettings(next);
-      _discoveredBinaryPath = _backend.discoverBinary();
-      if (prevBackendsDir != _settings.managedBackendsDir) {
-        _refreshLocalBackendsState();
-      } else {
-        refreshAlphaGateState();
-      }
+      final saved = _backend.saveClientSettingsChanges(_settings, next);
+      _adoptClientSettings(saved, localContext: next, notify: notify);
+      return true;
     } catch (e) {
       _lastError = e.toString();
+      notifyListeners();
+      return false;
     }
-    notifyListeners();
+  }
+
+  void _reloadClientSettings() {
+    if (_disposed) return;
+    try {
+      _adoptClientSettings(_backend.getClientSettings(), localContext: _settings);
+    } catch (e) {
+      final error = 'Could not load client settings: $e';
+      if (_lastError == error) return;
+      _lastError = error;
+      notifyListeners();
+    }
+  }
+
+  void _adoptClientSettings(
+    ClientSettings saved, {
+    required ClientSettings localContext,
+    bool notify = true,
+  }) {
+    final selectedId = localContext.activeAccountId;
+    final knownSelected = localContext.accounts.where((profile) => profile.id == selectedId).firstOrNull;
+    final merged = saved.copyWith(
+      activeAccountId: selectedId,
+      activeWorkspaceUri: localContext.activeWorkspaceUri,
+      clearActiveWorkspaceUri: localContext.activeWorkspaceUri == null,
+      executionMode: localContext.executionMode,
+      accounts: [
+        ...saved.accounts,
+        if (knownSelected != null && !saved.accounts.any((profile) => profile.id == selectedId))
+          knownSelected,
+      ],
+    );
+    if (jsonEncode(merged.toJson()) == jsonEncode(_settings.toJson())) return;
+    final backendPathsChanged = merged.managedBackendsDir != _settings.managedBackendsDir ||
+        merged.languageServerPath != _settings.languageServerPath;
+    _settings = merged;
+    _discoveredBinaryPath = _backend.discoverBinary();
+    if (backendPathsChanged) {
+      _refreshLocalBackendsState();
+    } else {
+      refreshAlphaGateState();
+    }
+    if (notify) notifyListeners();
   }
 
   Future<Map<String, dynamic>> rpc(
@@ -4182,6 +4280,7 @@ class AgyController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _settingsSyncTimer?.cancel();
     _clearWatches();
     _pollTimer?.cancel();
     _followupTimer?.cancel();
