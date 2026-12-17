@@ -1,6 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
@@ -382,6 +383,10 @@ fn parse_semver_key(raw: &str) -> Vec<u64> {
 
 /// Scans `<root>/<version>/language_server(.exe)` and returns the highest SemVer binary.
 pub fn discover_managed_language_server(root: &Path) -> Option<PathBuf> {
+    static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^v?[0-9]+(?:\.[0-9]+)+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$")
+            .expect("valid version expression")
+    });
     let entries = std::fs::read_dir(root).ok()?;
     #[cfg(target_os = "windows")]
     let bin_name = "language_server.exe";
@@ -395,15 +400,25 @@ pub fn discover_managed_language_server(root: &Path) -> Option<PathBuf> {
             continue;
         }
         let candidate = dir.join(bin_name);
-        if !candidate.is_file() {
+        let name = entry.file_name();
+        let version = name.to_string_lossy();
+        if !VERSION.is_match(&version) {
             continue;
         }
-        let ver_str = std::fs::read_to_string(dir.join("version.txt"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| entry.file_name().to_string_lossy().to_string());
-        let key = parse_semver_key(&ver_str);
+        let Ok(metadata) = candidate.metadata() else { continue };
+        if !metadata.is_file() || metadata.len() == 0 {
+            continue;
+        }
+        let Ok(marker) = fs::read_to_string(dir.join("version.txt")) else { continue };
+        if marker.trim() != version {
+            continue;
+        }
+        match fs::read_to_string(dir.join(".install-size")) {
+            Ok(size) if size.trim().parse::<u64>() == Ok(metadata.len()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        let key = parse_semver_key(&version);
         match &best {
             Some((best_key, _)) if *best_key >= key => {}
             _ => best = Some((key, candidate)),
