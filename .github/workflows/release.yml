@@ -19,6 +19,8 @@ jobs:
     name: Build ${{ matrix.platform }} x64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,7 +32,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Determine desktop version
+        id: version
+        shell: bash
+        run: |
+          count=0
+          tag=v0.1
+          if git rev-parse --verify --quiet refs/tags/v0.1 >/dev/null; then
+            git merge-base --is-ancestor v0.1 HEAD
+            count=$(git rev-list --first-parent --count v0.1..HEAD)
+            if (( count > 0 )); then tag="v0.1.$count"; fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "name=0.1.$count" >> "$GITHUB_OUTPUT"
+          echo "number=$((count + 1))" >> "$GITHUB_OUTPUT"
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -48,8 +65,18 @@ jobs:
           flutter test --no-pub
           cargo test --locked --manifest-path rust/Cargo.toml
           cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+      - name: Check standalone Kequi package
+        if: runner.os == 'Linux'
+        working-directory: packages/kequi
+        run: |
+          flutter pub get
+          flutter analyze --no-pub
+          flutter test --no-pub
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml
-      - run: flutter build ${{ matrix.platform }} --release --no-pub
+      - run: >-
+          flutter build ${{ matrix.platform }} --release --no-pub
+          --build-name=${{ steps.version.outputs.name }}
+          --build-number=${{ steps.version.outputs.number }}
       - name: Pack Linux bundle
         if: runner.os == 'Linux'
         run: |
@@ -115,12 +142,7 @@ jobs:
             echo "A newer commit is already on main. Skipping publication."
             exit 0
           fi
-          tag=v0.1
-          if git rev-parse --verify --quiet refs/tags/v0.1 >/dev/null; then
-            git merge-base --is-ancestor v0.1 HEAD
-            count=$(git rev-list --first-parent --count v0.1..HEAD)
-            if (( count > 0 )); then tag="v0.1.$count"; fi
-          fi
+          tag="${{ needs.desktop.outputs.tag }}"
           if git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null; then
             test "$(git rev-list -1 "$tag")" = "$GITHUB_SHA"
             if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
