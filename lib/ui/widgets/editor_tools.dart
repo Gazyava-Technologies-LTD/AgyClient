@@ -24,6 +24,10 @@ class CodeEditingController extends TextEditingController {
   String language;
   String searchQuery;
 
+  RegExp? get searchPattern => searchQuery.isEmpty
+      ? null
+      : RegExp(RegExp.escape(searchQuery), caseSensitive: false);
+
   static const Map<String, String> _autoClosePairs = {
     '(': ')',
     '[': ']',
@@ -45,7 +49,7 @@ class CodeEditingController extends TextEditingController {
       );
       return;
     }
-    final lineStart = t.lastIndexOf('\n', math.max(0, sel.start - 1)) + 1;
+    final lineStart = _lineStart(t, sel.start);
     final block = t.substring(lineStart, sel.end);
     final indented = block.split('\n').map((l) => '  $l').join('\n');
     final next = t.replaceRange(lineStart, sel.end, indented);
@@ -64,7 +68,7 @@ class CodeEditingController extends TextEditingController {
     final sel = selection;
     if (!sel.isValid) return;
     final t = text;
-    final lineStart = t.lastIndexOf('\n', math.max(0, sel.start - 1)) + 1;
+    final lineStart = _lineStart(t, sel.start);
     final curLine = t.substring(lineStart, sel.start);
     final indentMatch = RegExp(r'^[\t ]*').firstMatch(curLine);
     var indent = indentMatch?.group(0) ?? '';
@@ -79,6 +83,9 @@ class CodeEditingController extends TextEditingController {
       selection: TextSelection.collapsed(offset: sel.start + insertion.length),
     );
   }
+
+  int _lineStart(String text, int offset) =>
+      offset == 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1;
 
   /// Auto-closes opening bracket/quote pairs (`(`, `[`, `{`, `"`, `'`).
   /// Returns true if handled.
@@ -118,7 +125,7 @@ class CodeEditingController extends TextEditingController {
     final baseStyle = (style ?? const TextStyle(fontFamily: 'Consolas')).copyWith(
       fontFamily: 'Consolas',
     );
-    final q = searchQuery.toLowerCase();
+    final pattern = searchPattern;
     final matchBg = Theme.of(context).colorScheme.primary.withValues(alpha: 0.32);
 
     final lines = text.split('\n');
@@ -131,8 +138,8 @@ class CodeEditingController extends TextEditingController {
         baseStyle: baseStyle,
         language: language,
       );
-      if (q.isNotEmpty) {
-        spans = _highlightSearchMatches(spans, line, q, matchBg);
+      if (pattern != null) {
+        spans = _highlightSearchMatches(spans, line, pattern, matchBg);
       }
       children.addAll(spans);
       if (i + 1 < lines.length) {
@@ -145,18 +152,10 @@ class CodeEditingController extends TextEditingController {
   List<TextSpan> _highlightSearchMatches(
     List<TextSpan> spans,
     String line,
-    String lowerQuery,
+    RegExp pattern,
     Color matchBg,
   ) {
-    final lowerLine = line.toLowerCase();
-    final ranges = <({int start, int end})>[];
-    var idx = 0;
-    while (true) {
-      final hit = lowerLine.indexOf(lowerQuery, idx);
-      if (hit < 0) break;
-      ranges.add((start: hit, end: hit + lowerQuery.length));
-      idx = hit + lowerQuery.length;
-    }
+    final ranges = pattern.allMatches(line).toList();
     if (ranges.isEmpty) return spans;
     final out = <TextSpan>[];
     var cursor = 0;

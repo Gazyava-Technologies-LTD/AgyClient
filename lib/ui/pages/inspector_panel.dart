@@ -46,6 +46,20 @@ class InspectorPanel extends StatefulWidget {
   State<InspectorPanel> createState() => _InspectorPanelState();
 }
 
+typedef _ReviewDiffSnapshot = ({String original, String modified});
+
+_ReviewDiffSnapshot _snapshotOf(FileDiffItem diff) => (
+  original: diff.originalContent,
+  modified: diff.modifiedContent,
+);
+
+class _ReviewDiffCacheEntry {
+  _ReviewDiffCacheEntry(this.snapshot);
+
+  final _ReviewDiffSnapshot snapshot;
+  ComputedDiff? diff;
+}
+
 class _InspectorPanelState extends State<InspectorPanel> {
   final CodeEditingController _editorCtrl = CodeEditingController();
   final FocusNode _editorFocusNode = FocusNode();
@@ -64,6 +78,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
   bool _editMode = false;
   bool _fileFindOpen = false;
   bool _workspaceGrepMode = false;
+  String? _filenameSearchWorkspaceUri;
+  bool _filenameSearching = false;
+  int _filenameSearchRequestId = 0;
   bool _grepSearching = false;
   List<WorkspaceGrepHit> _grepHits = const [];
   String? _splitFileUri;
@@ -74,10 +91,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
   bool _expandAllDiffHunks = false;
   int? _selectedTurnStepIndex; // null = All Changes
   final Set<String> _collapsedDiffUris = {};
-  final Set<String> _acceptedDiffUris = {};
-  final GlobalKey<VirtualizedReviewDiffListState> _reviewListKey = GlobalKey();
-  final Map<String, ({int origHash, int modHash, ComputedDiff diff})> _diffCache = {};
-  final Set<String> _diffComputingKeys = {};
+  final Map<String, _ReviewDiffSnapshot> _acceptedDiffsByUri = {};
+  GlobalKey<VirtualizedReviewDiffListState> _reviewListKey = GlobalKey();
+  (String?, String?)? _reviewScope;
+  final Map<String, _ReviewDiffCacheEntry> _diffCache = {};
   bool _bgTasksExpanded = false;
   bool _goalsExpanded = false;
   final Map<String, Uint8List?> _headImageBytesCache = {};
@@ -138,30 +155,25 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   ComputedDiff? _cachedDiffOrScheduleAsync(FileDiffItem d) {
-    final oHash = d.originalContent.hashCode;
-    final mHash = d.modifiedContent.hashCode;
+    final snapshot = _snapshotOf(d);
     final hit = _diffCache[d.uri];
-    if (hit != null && hit.origHash == oHash && hit.modHash == mHash) {
+    if (hit != null && hit.snapshot == snapshot) {
       return hit.diff;
     }
+    final entry = _ReviewDiffCacheEntry(snapshot);
+    _diffCache[d.uri] = entry;
     // Tiny files compute in < 0.2ms synchronously with zero frame drop.
-    if (d.originalContent.length + d.modifiedContent.length < 4096) {
-      final computed = computeUnifiedDiff(d.originalContent, d.modifiedContent);
-      _diffCache[d.uri] = (origHash: oHash, modHash: mHash, diff: computed);
+    if (snapshot.original.length + snapshot.modified.length < 4096) {
+      final computed = computeUnifiedDiff(snapshot.original, snapshot.modified);
+      entry.diff = computed;
       return computed;
     }
-    final key = '${d.uri}|$oHash|$mHash';
-    if (_diffComputingKeys.add(key)) {
-      final orig = d.originalContent;
-      final mod = d.modifiedContent;
-      final uri = d.uri;
-      computeUnifiedDiffAsync(orig, mod).then((computed) {
-        _diffComputingKeys.remove(key);
-        if (!mounted) return;
-        _diffCache[uri] = (origHash: oHash, modHash: mHash, diff: computed);
-        setState(() {});
-      });
-    }
+    computeUnifiedDiffAsync(snapshot.original, snapshot.modified).then(
+      (computed) {
+        if (!mounted || !identical(_diffCache[d.uri], entry)) return;
+        setState(() => entry.diff = computed);
+      },
+    );
     return null;
   }
 
@@ -280,7 +292,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
-    if (_lastSyncedFileUri != ctrl.openedFileUri) {
+    final reviewScope = (ctrl.activeCascadeId, ctrl.settings.activeWorkspaceUri);
+    if (reviewScope != _reviewScope) {
+      _reviewScope = reviewScope;
+      _collapsedDiffUris.removeAll(_acceptedDiffsByUri.keys);
+      _acceptedDiffsByUri.clear();
+      _diffCache.clear();
+      _headImageBytesCache.clear();
+      _reviewListKey = GlobalKey();
+    }
+    if (_lastSyncedFileUri != ctrl.openedFileUri ||
+        (!ctrl.openedFileDirty && _editorCtrl.text != ctrl.openedFileContent)) {
       _lastSyncedFileUri = ctrl.openedFileUri;
       final uri = ctrl.openedFileUri;
       _editorCtrl.language = uri != null ? languageFromPath(fileUriToPath(uri)) : '';
@@ -288,7 +310,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
       if (uri != null && uri.isNotEmpty && !_openFileTabs.contains(uri)) {
         _openFileTabs.add(uri);
         if (_openFileTabs.length > 12) {
-          _openFileTabs.removeAt(0);
+          final clean = _openFileTabs.indexWhere((tab) => tab != uri && !ctrl.isFileDirty(tab));
+          if (clean >= 0) _openFileTabs.removeAt(clean);
         }
       }
     }
@@ -1109,7 +1132,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
   Future<void> _runWorkspaceSearch(AgyController ctrl, String query) async {
     final q = query.trim();
     if (!_workspaceGrepMode) {
+      final requestId = ++_filenameSearchRequestId;
+      setState(() {
+        _filenameSearchWorkspaceUri = q.isEmpty
+            ? null
+            : ctrl.settings.activeWorkspaceUri;
+        _filenameSearching = _filenameSearchWorkspaceUri != null;
+      });
       await ctrl.searchFilesInWorkspace(q);
+      if (!mounted || requestId != _filenameSearchRequestId) return;
+      setState(() => _filenameSearching = false);
       return;
     }
     final wsUri = ctrl.settings.activeWorkspaceUri ?? ctrl.currentDirUri;
@@ -1189,8 +1221,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
   }
 
   void _replaceInFile({required bool all}) {
-    final find = _findCtrl.text;
-    if (find.isEmpty) return;
+    final find = _editorCtrl.searchPattern;
+    if (find == null) return;
     final rep = _replaceCtrl.text;
     final cur = _editorCtrl.text;
     final next = all ? cur.replaceAll(find, rep) : cur.replaceFirst(find, rep);
@@ -1201,12 +1233,54 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
   }
 
+  Widget _buildFilenameSearchResults(AgyController ctrl, String workspaceUri) {
+    if (_filenameSearching) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final results = ctrl.searchResults;
+    if (results.isEmpty) {
+      return const Center(child: Text('No matching files'));
+    }
+    final workspacePath = fileUriToPath(workspaceUri);
+    return ListView.builder(
+      padding: const EdgeInsets.all(6),
+      itemCount: results.length,
+      itemBuilder: (context, index) {
+        final result = results[index];
+        final resultPath = fileUriToPath(result);
+        final path = p.isAbsolute(resultPath)
+            ? resultPath
+            : p.join(workspacePath, resultPath);
+        final uri = pathToFileUri(path);
+        return ListTile(
+          dense: true,
+          leading: const Icon(Icons.description_outlined, size: 17),
+          title: Text(
+            p.basename(path),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            p.relative(path, from: workspacePath),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => ctrl.openFile(uri),
+        );
+      },
+    );
+  }
+
   Widget _buildFilesTab(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final currentPath =
         ctrl.currentDirUri != null ? fileUriToPath(ctrl.currentDirUri!) : '';
     final parentDir = currentPath.isNotEmpty ? p.dirname(currentPath) : '';
     final canGoUp = parentDir.isNotEmpty && parentDir != currentPath;
+    final searchWorkspaceUri = _workspaceGrepMode
+        ? null
+        : _filenameSearchWorkspaceUri;
+    final searchPattern = _editorCtrl.searchPattern;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
@@ -1221,6 +1295,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   borderRadius: BorderRadius.circular(999),
                   child: TextField(
                     controller: _searchCtrl,
+                    onChanged: (_) {
+                      if (_filenameSearchWorkspaceUri == null) return;
+                      setState(() => _filenameSearchWorkspaceUri = null);
+                    },
                     onSubmitted: (q) => _runWorkspaceSearch(ctrl, q),
                     style: Theme.of(context).textTheme.bodySmall,
                     decoration: InputDecoration(
@@ -1251,6 +1329,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 child: FilledButton.tonal(
                   onPressed: () => setState(() {
                     _workspaceGrepMode = !_workspaceGrepMode;
+                    _filenameSearchWorkspaceUri = null;
                     _grepHits = const [];
                   }),
                   style: FilledButton.styleFrom(
@@ -1388,7 +1467,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
               color: scheme.surface,
               borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
               clipBehavior: Clip.antiAlias,
-              child: ctrl.dirEntries.isEmpty
+              child: searchWorkspaceUri != null &&
+                      searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
+                  ? _buildFilenameSearchResults(ctrl, searchWorkspaceUri)
+                  : ctrl.dirEntries.isEmpty
                   ? Center(
                       child: Text(
                         'Open a folder to browse files',
@@ -1476,7 +1558,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         Text(
-                                          p.basename(fileUriToPath(tabUri)),
+                                          ctrl.isFileDirty(tabUri)
+                                              ? '${p.basename(fileUriToPath(tabUri))} •'
+                                              : p.basename(fileUriToPath(tabUri)),
                                           style: Theme.of(context)
                                               .textTheme
                                               .labelSmall
@@ -1494,6 +1578,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                         InkWell(
                                           borderRadius: BorderRadius.circular(999),
                                           onTap: () {
+                                            if (ctrl.isFileDirty(tabUri)) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                const SnackBar(content: Text('Save changes before closing this tab.')),
+                                              );
+                                              return;
+                                            }
                                             setState(() => _openFileTabs.removeAt(i));
                                             if (active && _openFileTabs.isNotEmpty) {
                                               ctrl.openFile(_openFileTabs.last);
@@ -1638,7 +1728,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           ),
                           if (ctrl.openedFileDirty)
                             FilledButton.tonal(
-                              onPressed: ctrl.saveOpenedFile,
+                              onPressed: ctrl.savingOpenedFile ? null : ctrl.saveOpenedFile,
                               style: FilledButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                                 padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1671,9 +1761,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                     ),
                                   ),
                                 ),
-                                if (_findCtrl.text.isNotEmpty)
+                                if (searchPattern != null)
                                   Text(
-                                    '${RegExp(RegExp.escape(_findCtrl.text), caseSensitive: false).allMatches(_editorCtrl.text).length} hits',
+                                    '${searchPattern.allMatches(_editorCtrl.text).length} hits',
                                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                           color: scheme.onSurfaceVariant,
                                         ),
@@ -2487,6 +2577,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final allDiffs = ctrl.activeDiffs;
+    final snapshotsByUri = {for (final d in allDiffs) d.uri: _snapshotOf(d)};
+    _acceptedDiffsByUri.removeWhere((uri, snapshot) {
+      if (snapshotsByUri[uri] == snapshot) return false;
+      _collapsedDiffUris.remove(uri);
+      return true;
+    });
 
     if (allDiffs.isEmpty) {
       return Center(
@@ -2530,8 +2626,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
           _headImageBytesCache[d.uri] = null;
           final relPath =
               relDir.isNotEmpty ? '$relDir/${d.displayName}' : d.displayName;
+          final scope = _reviewListKey;
           ctrl.gitShowHeadBytes(relPath).then((bytes) {
-            if (mounted && bytes != null) {
+            if (mounted && identical(scope, _reviewListKey) && bytes != null) {
               setState(() => _headImageBytesCache[d.uri] = bytes);
             }
           });
@@ -2548,7 +2645,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
           displayDir: relDir,
           diff: const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
           collapsed: _collapsedDiffUris.contains(d.uri),
-          accepted: _acceptedDiffUris.contains(d.uri),
+          accepted: _acceptedDiffsByUri.containsKey(d.uri),
           customCardBuilder: (_) => VisualImageDiffCard(
             filePath: fsPath,
             fileName: d.displayName,
@@ -2562,8 +2659,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
             onRevertFile: () async {
               final before = _headImageBytesCache[d.uri];
               if (before != null) {
-                await File(fsPath).writeAsBytes(before);
-                await ctrl.refreshActiveDiffs();
+                final ok = await ctrl.revertImageDiff(d, afterBytes, before);
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(ctrl.lastError ?? 'Revert failed')),
+                  );
+                }
               }
             },
           ),
@@ -2579,7 +2680,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
             const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
         loading: asyncDiff == null,
         collapsed: _collapsedDiffUris.contains(d.uri),
-        accepted: _acceptedDiffUris.contains(d.uri),
+        accepted: _acceptedDiffsByUri.containsKey(d.uri),
       );
     }).toList();
 
@@ -2802,10 +2903,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           }
                         }),
                         onAcceptFile: (uri) => setState(() {
-                          if (_acceptedDiffUris.contains(uri)) {
-                            _acceptedDiffUris.remove(uri);
-                          } else {
-                            _acceptedDiffUris.add(uri);
+                          final snapshot = snapshotsByUri[uri];
+                          if (snapshot == null) return;
+                          if (_acceptedDiffsByUri.remove(uri) == null) {
+                            _acceptedDiffsByUri[uri] = snapshot;
                             _collapsedDiffUris.add(uri);
                           }
                         }),
@@ -2833,10 +2934,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           );
                           if (confirmed == true) {
                             final ok = await ctrl.revertFileDiff(target);
-                            if (ok && context.mounted) {
+                            if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
-                                  content: Text('Reverted ${target.displayName}'),
+                                  content: Text(
+                                    ok
+                                        ? 'Reverted ${target.displayName}'
+                                        : ctrl.lastError ?? 'Revert failed',
+                                  ),
                                   duration: const Duration(seconds: 2),
                                 ),
                               );
@@ -2851,15 +2956,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
                             target.modifiedContent,
                             hunkIdx,
                           );
-                          final ok = await ctrl.writeFileContentAndRefreshDiffs(
-                            uri,
-                            patched,
-                          );
-                          if (ok && context.mounted) {
+                          final ok = await ctrl.revertFileDiff(target, patched: patched);
+                          if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  'Reverted hunk ${hunkIdx + 1} in ${target.displayName}',
+                                  ok
+                                      ? 'Reverted hunk ${hunkIdx + 1} in ${target.displayName}'
+                                      : ctrl.lastError ?? 'Revert failed',
                                 ),
                                 duration: const Duration(seconds: 2),
                               ),
@@ -3004,8 +3108,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                                             const SizedBox(width: 4),
                                             Builder(
                                               builder: (_) {
-                                                final isNew = d.originalContent.isEmpty &&
-                                                    d.modifiedContent.isNotEmpty;
+                                                final isNew = d.isNewFile;
                                                 final isDel = d.modifiedContent.isEmpty &&
                                                     d.originalContent.isNotEmpty;
                                                 final letter = isNew
@@ -3564,7 +3667,29 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           context,
                           ctrl,
                           'Discard ${p.basename(c.path)}',
-                          () => ctrl.gitDiscardFile(c.path),
+                          () => ctrl.gitDiscardFile(
+                            c.path,
+                            confirmDelete: () async {
+                              if (!context.mounted) return false;
+                              return await showDialog<bool>(
+                                context: context,
+                                builder: (dialog) => AlertDialog(
+                                  title: const Text('Delete untracked file?'),
+                                  content: Text('Git cannot restore ${c.path}.'),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(dialog, false),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(dialog, true),
+                                      child: const Text('Delete'),
+                                    ),
+                                  ],
+                                ),
+                              ) ?? false;
+                            },
+                          ),
                         ),
                         icon: Icon(Icons.undo_rounded, color: scheme.error),
                       ),

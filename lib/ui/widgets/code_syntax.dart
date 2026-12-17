@@ -1766,7 +1766,8 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   bool _ownsScrollCtrl = false;
   final Map<String, Set<int>> _expandedHunksByUri = {};
   final Map<String, Map<int, ({int top, int bottom})>> _partialHunksByUri = {};
-  final Map<String, Set<int>> _acceptedHunksByUri = {};
+  final Map<String, ({ComputedDiff diff, Set<int> indices})>
+      _acceptedHunksByUri = {};
   String? _commentingUri;
   int? _commentingLine;
   final TextEditingController _commentCtrl = TextEditingController();
@@ -1788,6 +1789,12 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   @override
   void didUpdateWidget(covariant VirtualizedReviewDiffList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    for (final file in widget.files) {
+      final accepted = _acceptedHunksByUri[file.uri];
+      if (accepted != null && !identical(accepted.diff, file.diff)) {
+        _acceptedHunksByUri.remove(file.uri);
+      }
+    }
     if (oldWidget.expandAllHunks != widget.expandAllHunks &&
         !widget.expandAllHunks) {
       _expandedHunksByUri.clear();
@@ -2172,6 +2179,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       }
       final lang = languageFromPath(f.filePath);
       final visible = _visibleRowsFor(f);
+      final acceptedHunkIndices = _acceptedHunksByUri[f.uri]?.indices;
       // Map the first visible row index of each contiguous change block to its hunk index.
       final hunkStartRowToIdx = <int, int>{};
       if (widget.onRevertHunk != null && visible.isNotEmpty) {
@@ -2247,7 +2255,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 }
                 final hunkIdxForRow = hunkStartRowToIdx[idx];
                 final hunkAccepted = hunkIdxForRow != null &&
-                    (_acceptedHunksByUri[f.uri]?.contains(hunkIdxForRow) ?? false);
+                    (acceptedHunkIndices?.contains(hunkIdxForRow) ?? false);
                 final bg = switch (row.kind) {
                   DiffRowKind.added => addedBg,
                   DiffRowKind.removed => removedBg,
@@ -2303,8 +2311,8 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                                 onTap: () => setState(() {
                                   final set = _acceptedHunksByUri.putIfAbsent(
                                     f.uri,
-                                    () => {},
-                                  );
+                                    () => (diff: f.diff, indices: <int>{}),
+                                  ).indices;
                                   if (!set.add(hunkIdxForRow)) {
                                     set.remove(hunkIdxForRow);
                                   }
