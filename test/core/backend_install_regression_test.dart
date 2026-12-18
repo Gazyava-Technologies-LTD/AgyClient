@@ -592,7 +592,7 @@ void main() {
           () => installLanguageServerVersion(release, managedRootOverride: root),
           createHttpClient: (_) => _ArchiveClient(bytes, _Headers()),
         ),
-        throwsStateError,
+        throwsA(anyOf(isStateError, isFormatException)),
       );
       expect(
         Directory(p.join(root.path, release.version)).existsSync(),

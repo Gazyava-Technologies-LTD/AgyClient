@@ -163,7 +163,6 @@ class ClientSettings {
     this.notifySound = false,
     this.executionMode = 'local',
     this.killOnExitJob = true,
-    this.alphaChannelOverride = false,
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
   });
@@ -191,7 +190,6 @@ class ClientSettings {
   final bool notifySound;
   final String executionMode; // local | cloud
   final bool killOnExitJob;
-  final bool alphaChannelOverride;
   final String conversationWidth; // compact | standard | wide | full
   final bool showContextWindow;
 
@@ -229,7 +227,6 @@ class ClientSettings {
     bool? notifySound,
     String? executionMode,
     bool? killOnExitJob,
-    bool? alphaChannelOverride,
     String? conversationWidth,
     bool? showContextWindow,
   }) {
@@ -265,8 +262,6 @@ class ClientSettings {
       notifySound: notifySound ?? this.notifySound,
       executionMode: executionMode ?? this.executionMode,
       killOnExitJob: killOnExitJob ?? this.killOnExitJob,
-      alphaChannelOverride:
-          alphaChannelOverride ?? this.alphaChannelOverride,
       conversationWidth: conversationWidth ?? this.conversationWidth,
       showContextWindow: showContextWindow ?? this.showContextWindow,
     );
@@ -302,7 +297,6 @@ class ClientSettings {
         notifySound: json['notifySound'] as bool? ?? false,
         executionMode: json['executionMode'] as String? ?? 'local',
         killOnExitJob: json['killOnExitJob'] as bool? ?? true,
-        alphaChannelOverride: json['alphaChannelOverride'] as bool? ?? false,
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
       );
@@ -331,7 +325,6 @@ class ClientSettings {
         'notifySound': notifySound,
         'executionMode': executionMode,
         'killOnExitJob': killOnExitJob,
-        'alphaChannelOverride': alphaChannelOverride,
         'conversationWidth': conversationWidth,
         'showContextWindow': showContextWindow,
       };

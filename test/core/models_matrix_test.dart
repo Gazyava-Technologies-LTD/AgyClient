@@ -29,36 +29,34 @@ void main() {
       expect(s.useDynamicColor, isTrue);
       expect(s.autoStartServer, isTrue);
       expect(s.killOnExitJob, isTrue);
-      expect(s.alphaChannelOverride, isFalse);
       expect(s.executionMode, 'local');
     });
 
     test('round-trips every toggle and path combination', () {
-      for (final alpha in [false, true]) {
+      for (final customize in [false, true]) {
         for (final kill in [false, true]) {
           for (final mode in ['local', 'cloud']) {
             for (final theme in ['system', 'light', 'dark']) {
               final orig = ClientSettings(
-                languageServerPath: alpha ? r'D:\bin\language_server.exe' : null,
+                languageServerPath: customize ? r'D:\bin\language_server.exe' : null,
                 managedBackendsDir: kill ? r'D:\backends' : null,
                 themeMode: theme,
                 seedColorArgb: 0xFF336699,
-                useDynamicColor: !alpha,
+                useDynamicColor: !customize,
                 codeFontSize: 15.5,
                 showThinking: !kill,
-                showToolSteps: alpha,
+                showToolSteps: customize,
                 autoStartServer: kill,
                 activeAccountId: 'acc_1',
                 interfaceLayout: 'compact',
                 queuedMessageDelivery: 'interrupt',
                 sendKeyMode: 'ctrl_enter',
-                preventSleep: alpha,
+                preventSleep: customize,
                 notifyTaskComplete: kill,
-                notifyPermissionPrompt: !alpha,
-                notifySound: alpha,
+                notifyPermissionPrompt: !customize,
+                notifySound: customize,
                 executionMode: mode,
                 killOnExitJob: kill,
-                alphaChannelOverride: alpha,
               );
               final decoded = ClientSettings.fromJson(orig.toJson());
               expect(decoded.languageServerPath, orig.languageServerPath);
@@ -80,7 +78,6 @@ void main() {
               expect(decoded.notifySound, orig.notifySound);
               expect(decoded.executionMode, orig.executionMode);
               expect(decoded.killOnExitJob, orig.killOnExitJob);
-              expect(decoded.alphaChannelOverride, orig.alphaChannelOverride);
             }
           }
         }
@@ -248,10 +245,10 @@ void main() {
       (
         type: 'CORTEX_STEP_TYPE_GREP_SEARCH',
         payload: {
-          'grepSearch': {'query': 'alphaChannelOverride'},
+          'grepSearch': {'query': 'workspacePath'},
         },
         kind: ChatStepKind.search,
-        expectedText: 'alphaChannelOverride',
+        expectedText: 'workspacePath',
       ),
       (
         type: 'CORTEX_STEP_TYPE_CODE_ACTION',
