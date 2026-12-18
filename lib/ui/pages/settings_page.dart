@@ -3799,21 +3799,27 @@ String escapeAppleScriptString(String value) {
   if (_kSshControlCharRe.hasMatch(host)) return null;
   final trimmed = host.trim();
   if (!isValidSshDestination(trimmed)) return null;
+  final port = _kSshDestinationRe.firstMatch(trimmed)!.group(1);
+  final destination = (port == null
+      ? trimmed
+      : trimmed.substring(0, trimmed.length - port.length - 1))
+      .replaceAll('[', '').replaceAll(']', '');
+  final ssh = ['ssh', if (port != null) ...['-p', port], '--', destination];
   final win = isWindows ?? Platform.isWindows;
   final mac = isMacOS ?? Platform.isMacOS;
   if (win) {
     return (
       executable: 'cmd.exe',
-      arguments: ['/c', 'start', '', 'cmd.exe', '/k', 'ssh', '--', trimmed],
+      arguments: ['/c', 'start', '', 'cmd.exe', '/k', ...ssh],
     );
   }
   if (mac) {
     final script =
-        'tell application "Terminal" to do script "${escapeAppleScriptString('ssh -- $trimmed')}"';
+        'tell application "Terminal" to do script "${escapeAppleScriptString(ssh.join(' '))}"';
     return (executable: 'osascript', arguments: ['-e', script]);
   }
   return (
     executable: 'x-terminal-emulator',
-    arguments: ['-e', 'ssh', '--', trimmed],
+    arguments: ['-e', ...ssh],
   );
 }

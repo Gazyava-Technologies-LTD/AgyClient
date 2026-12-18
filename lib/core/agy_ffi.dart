@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -25,6 +26,7 @@ abstract class AgyCoreBackend {
     bool isolated = false,
   });
   ServerStatus stopServer();
+  ServerStatus stopServerAsync();
   ServerStatus getServerStatus();
   List<String> getServerLogs();
   ClientSettings getClientSettings();
@@ -34,6 +36,7 @@ abstract class AgyCoreBackend {
   void startStream(String streamId, String service, String method, Map<String, dynamic> body);
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
+  Future<List<CoreEvent>> pollEventsAsync();
   Map<String, dynamic> readClipboardMedia();
   void shutdown();
 }
@@ -67,6 +70,9 @@ class AgyCoreFfi implements AgyCoreBackend {
     _discoverBinary = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_discover_binary');
     _startServerAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_start_server_async');
     _stopServer = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_stop_server');
+    _stopServerAsync = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+      'agy_core_stop_server_async',
+    );
     _serverStatus = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_status');
     _serverLogs = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_logs');
     _getSettings = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_client_settings');
@@ -89,6 +95,7 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _NoArgDart _discoverBinary;
   late final _Str1Dart _startServerAsync;
   late final _NoArgDart _stopServer;
+  late final _NoArgDart _stopServerAsync;
   late final _NoArgDart _serverStatus;
   late final _NoArgDart _serverLogs;
   late final _NoArgDart _getSettings;
@@ -156,15 +163,18 @@ class AgyCoreFfi implements AgyCoreBackend {
 
   dynamic _consume(Pointer<Utf8> ptr) {
     try {
-      final raw = ptr.toDartString();
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      if (decoded['ok'] != true) {
-        throw StateError(decoded['error']?.toString() ?? 'Unknown native error');
-      }
-      return decoded['data'];
+      return _decodeResponse(ptr.toDartString());
     } finally {
       _freeStr(ptr);
     }
+  }
+
+  static dynamic _decodeResponse(String raw) {
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    if (decoded['ok'] != true) {
+      throw StateError(decoded['error']?.toString() ?? 'Unknown native error');
+    }
+    return decoded['data'];
   }
 
   dynamic _call1(_Str1Dart fn, String arg) {
@@ -228,6 +238,12 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
+  ServerStatus stopServerAsync() {
+    final data = _consume(_stopServerAsync());
+    return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
   ServerStatus getServerStatus() {
     final data = _consume(_serverStatus());
     return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
@@ -286,13 +302,38 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
-  List<CoreEvent> pollEvents() {
-    final data = _consume(_pollEvents());
-    return (data as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(CoreEvent.fromJson)
-        .toList();
+  List<CoreEvent> pollEvents() => _decodeEvents(_consume(_pollEvents()));
+
+  @override
+  Future<List<CoreEvent>> pollEventsAsync() {
+    final ptr = _pollEvents();
+    final String raw;
+    final int byteLength;
+    try {
+      byteLength = ptr.length;
+      raw = ptr.toDartString(length: byteLength);
+    } finally {
+      _freeStr(ptr);
+    }
+    return decodePollEventsAsync(raw, byteLength: byteLength);
   }
+
+  @visibleForTesting
+  static Future<List<CoreEvent>> decodePollEventsAsync(
+    String raw, {
+    required int byteLength,
+  }) {
+    if (byteLength > 512 * 1024) {
+      return Isolate.run(() => _decodeEvents(_decodeResponse(raw)));
+    }
+    return Future.value(_decodeEvents(_decodeResponse(raw)));
+  }
+
+  static List<CoreEvent> _decodeEvents(dynamic data) =>
+      (data as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CoreEvent.fromJson)
+          .toList();
 
   @override
   Map<String, dynamic> readClipboardMedia() {
@@ -361,6 +402,9 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   }
 
   @override
+  ServerStatus stopServerAsync() => stopServer();
+
+  @override
   ServerStatus getServerStatus() => _status;
 
   @override
@@ -414,6 +458,9 @@ class MockAgyCoreBackend implements AgyCoreBackend {
     _queue.clear();
     return copy;
   }
+
+  @override
+  Future<List<CoreEvent>> pollEventsAsync() => Future.value(pollEvents());
 
   @override
   Map<String, dynamic> readClipboardMedia() => const {'kind': 'none'};

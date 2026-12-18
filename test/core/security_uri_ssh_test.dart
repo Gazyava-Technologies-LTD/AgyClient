@@ -453,6 +453,33 @@ Host dev@192.168.1.50 bastion.example.com:2222
     );
   });
 
+  test('SSH launch passes port options before the destination on every platform', () {
+    for (final (input, destination, port) in [
+      ('host:2222', 'host', '2222'),
+      ('user@host:2222', 'user@host', '2222'),
+      ('user@host', 'user@host', null),
+      ('user@[::1]:2222', 'user@::1', '2222'),
+      ('[::1]', '::1', null),
+    ]) {
+      final ssh = ['ssh', if (port != null) ...['-p', port], '--', destination];
+      _expectCommand(
+        buildSshLaunchCommand(input, isWindows: true, isMacOS: false),
+        'cmd.exe',
+        ['/c', 'start', '', 'cmd.exe', '/k', ...ssh],
+      );
+      _expectCommand(
+        buildSshLaunchCommand(input, isWindows: false, isMacOS: true),
+        'osascript',
+        ['-e', 'tell application "Terminal" to do script "${ssh.join(' ')}"'],
+      );
+      _expectCommand(
+        buildSshLaunchCommand(input, isWindows: false, isMacOS: false),
+        'x-terminal-emulator',
+        ['-e', ...ssh],
+      );
+    }
+  });
+
   test('external file open, reveal, and WSL helpers avoid cmd injection and pass -- on macOS', () {
     _expectCommand(
       buildExternalFileOpenCommand(

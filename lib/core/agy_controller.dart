@@ -124,14 +124,18 @@ class AgyController extends ChangeNotifier {
 
   final AgyCoreBackend _backend;
   final File? _geminiConfigOverride;
+  Future<void> _geminiSettingsWrite = Future.value();
 
   Timer? _pollTimer;
+  bool _pollingEvents = false;
   Timer? _followupTimer;
   final _watches = <String, void Function()>{};
   final _reconnectTimers = <String, Timer>{};
   final _retryDelays = <String, int>{};
   Timer? _cloudSyncTimer;
-  Timer? _settingsSyncTimer;
+  final _stopSettingsWatches = <void Function()>[];
+  @visibleForTesting
+  Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
   bool _disposed = false;
   bool _inTray = false;
   bool _dirtyWhileInTray = false;
@@ -233,6 +237,7 @@ class AgyController extends ChangeNotifier {
   List<WorkspaceEntry> _dirEntries = const [];
   int _directoryRequest = 0;
   int _workspaceGeneration = 0;
+  final _gitRoots = <String, String>{};
   String? _vcsStreamId;
   String? _vcsWorkspaceUri;
   String? _openedFileUri;
@@ -252,6 +257,8 @@ class AgyController extends ChangeNotifier {
   @visibleForTesting
   Future<({bool ok, String output})> Function(List<String> args, String repo)?
       debugGitRunner;
+  @visibleForTesting
+  Future<ProcessResult> Function(String workspace)? debugGitRootRunner;
   int _workingTreeRevision = 0;
   int _fileRevision = 0;
   int _openRequest = 0;
@@ -1122,55 +1129,67 @@ class AgyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateGeminiUserSettings(GeminiUserSettings next) async {
+  Future<void> updateGeminiUserSettings(GeminiUserSettings next) {
+    final previous = _geminiUserSettings.toJsonPatch();
+    final after = next.toJsonPatch();
+    final edited = {...previous.keys, ...after.keys}.where(
+      (key) => jsonEncode(previous[key]) != jsonEncode(after[key]),
+    ).toList();
+    if (edited.isEmpty) return Future.value();
+    return _geminiSettingsWrite =
+        _geminiSettingsWrite.then((_) => _writeGeminiUserSettings(after, edited));
+  }
+
+  Future<void> _writeGeminiUserSettings(
+    Map<String, dynamic> after,
+    List<String> edited,
+  ) async {
+    if (_disposed) return;
     try {
       final file = _geminiConfigFile();
       if (file == null) throw StateError('Gemini config path is unavailable');
-      final previous = _geminiUserSettings.toJsonPatch();
-      final after = next.toJsonPatch();
-      final edited = {...previous.keys, ...after.keys}.where(
-        (key) => jsonEncode(previous[key]) != jsonEncode(after[key]),
-      ).toList();
-      if (edited.isEmpty) return;
       file.parent.createSync(recursive: true);
-      final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
+      final temporary = file.parent.createTempSync('.agy-gemini-');
       GeminiUserSettings saved;
       try {
-        lock.lockSync(FileLock.blockingExclusive);
-        final root = _readGeminiConfig(file);
-        if (FileSystemEntity.isLinkSync(file.path)) {
-          throw const FileSystemException('Cannot replace a Gemini config symlink');
-        }
-        final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
-        GeminiUserSettings.fromJson(userSettings);
-        for (final key in edited) {
-          if (after.containsKey(key)) {
-            userSettings[key] = after[key];
-          } else {
-            userSettings.remove(key);
+        final staged = File(p.join(temporary.path, 'config.json'))..createSync();
+        // Set permissions before writing data or taking the config lock.
+        if (!Platform.isWindows) {
+          final permissions = await Process.run('chmod', ['600', staged.path]);
+          if (permissions.exitCode != 0) {
+            throw FileSystemException('Could not set Gemini config permissions', staged.path);
           }
         }
-        saved = GeminiUserSettings.fromJson(userSettings);
-        root['userSettings'] = userSettings;
-        final temporary = file.parent.createTempSync('.agy-gemini-');
+        if (_disposed) return;
+        final lock = File('${file.path}.lock').openSync(mode: FileMode.append);
         try {
-          final staged = File(p.join(temporary.path, 'config.json'));
-          staged.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(root), flush: true);
-          if (!Platform.isWindows) {
-            final permissions = Process.runSync('chmod', ['600', staged.path]);
-            if (permissions.exitCode != 0) {
-              throw FileSystemException('Could not set Gemini config permissions', staged.path);
+          lock.lockSync(FileLock.blockingExclusive);
+          final root = _readGeminiConfig(file);
+          if (FileSystemEntity.isLinkSync(file.path)) {
+            throw const FileSystemException('Cannot replace a Gemini config symlink');
+          }
+          final userSettings = root['userSettings'] as Map<String, dynamic>? ?? {};
+          GeminiUserSettings.fromJson(userSettings);
+          for (final key in edited) {
+            if (after.containsKey(key)) {
+              userSettings[key] = after[key];
+            } else {
+              userSettings.remove(key);
             }
           }
+          saved = GeminiUserSettings.fromJson(userSettings);
+          root['userSettings'] = userSettings;
+          staged.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(root), flush: true);
           staged.renameSync(file.path);
         } finally {
-          temporary.deleteSync(recursive: true);
+          lock.closeSync();
         }
       } finally {
-        lock.closeSync();
+        temporary.deleteSync(recursive: true);
       }
       _adoptGeminiUserSettings(saved);
     } catch (e) {
+      if (_disposed) return;
       _lastError = 'Failed to save ~/.gemini/config/config.json: $e';
       notifyListeners();
     }
@@ -1272,11 +1291,15 @@ class AgyController extends ChangeNotifier {
 
     _scheduleNextPoll();
     if (_backend.isNativeLoaded) {
-      _settingsSyncTimer?.cancel();
-      _settingsSyncTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        _reloadClientSettings();
-        unawaited(loadGeminiUserSettings());
-      });
+      for (final stop in _stopSettingsWatches) {
+        stop();
+      }
+      _stopSettingsWatches.clear();
+      _watchSettingsFile(_clientSettingsFile(dataDir), _reloadClientSettings);
+      final geminiConfig = _geminiConfigFile();
+      if (geminiConfig != null) {
+        _watchSettingsFile(geminiConfig, () => unawaited(loadGeminiUserSettings()));
+      }
     }
     notifyListeners();
 
@@ -1392,7 +1415,7 @@ class AgyController extends ChangeNotifier {
 
   void stopServer() {
     try {
-      final status = _backend.stopServer();
+      final status = _backend.stopServerAsync();
       _serverContext++;
       _clearWatches();
       _loginAttempt++;
@@ -1487,6 +1510,71 @@ class AgyController extends ChangeNotifier {
     }
   }
 
+  File _clientSettingsFile(String? dataDir) {
+    // Match ProjectDirs in rust/src/config.rs.
+    final env = Platform.environment;
+    final home = env[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+    final roaming = env['APPDATA'];
+    final xdg = env['XDG_CONFIG_HOME'];
+    final override = dataDir?.trim() ?? '';
+    final directory = override.isNotEmpty
+        ? override
+        : switch (Platform.operatingSystem) {
+            'windows' when roaming != null && roaming.isNotEmpty =>
+              p.join(roaming, 'gitveu', 'AgyClient', 'config'),
+            'macos' when home != null && home.isNotEmpty =>
+              p.join(home, 'Library', 'Application Support', 'dev.gitveu.AgyClient'),
+            'linux' when home != null && home.isNotEmpty =>
+              p.join(xdg != null && p.isAbsolute(xdg) ? xdg : p.join(home, '.config'), 'agyclient'),
+            _ => p.join(home ?? '', '.agy_client'),
+          };
+    return File(p.join(directory, 'client_settings.json'));
+  }
+
+  void _watchSettingsFile(File file, void Function() reload) {
+    final target = p.normalize(file.absolute.path);
+    final parent = Directory(p.dirname(target));
+    StreamSubscription<FileSystemEvent>? subscription;
+    Timer? debounce;
+    Timer? polling;
+    var stopped = false;
+
+    void fallback() {
+      if (stopped || polling != null) return;
+      unawaited(subscription?.cancel());
+      debounce?.cancel();
+      polling = Timer.periodic(const Duration(seconds: 5), (_) => reload());
+    }
+
+    _stopSettingsWatches.add(() {
+      stopped = true;
+      unawaited(subscription?.cancel());
+      debounce?.cancel();
+      polling?.cancel();
+    });
+    try {
+      final stream = debugSettingsWatcher?.call(parent) ?? parent.watch();
+      subscription = stream.listen((event) {
+        if (stopped || polling != null) return;
+        if (p.equals(event.path, parent.path) &&
+            (event is FileSystemDeleteEvent || event is FileSystemMoveEvent)) {
+          fallback();
+          return;
+        }
+        if (!p.equals(event.path, target) &&
+            !(event is FileSystemMoveEvent &&
+                event.destination != null &&
+                p.equals(event.destination!, target))) {
+          return;
+        }
+        debounce?.cancel();
+        debounce = Timer(const Duration(milliseconds: 250), reload);
+      }, onError: (Object _) => fallback(), onDone: fallback);
+    } catch (_) {
+      fallback();
+    }
+  }
+
   void _reloadClientSettings() {
     if (_disposed) return;
     try {
@@ -1563,7 +1651,7 @@ class AgyController extends ChangeNotifier {
 
   void _scheduleNextPoll() {
     _pollTimer?.cancel();
-    if (_disposed) return;
+    if (_disposed || _pollingEvents) return;
     final interval = computePollInterval(
       inTray: _inTray,
       activeIsRunning: activeIsRunning,
@@ -1572,11 +1660,7 @@ class AgyController extends ChangeNotifier {
       loadingConversation: _loadingConversation,
       hasTerminals: _terminals.isNotEmpty,
     );
-    _pollTimer = Timer(interval, () {
-      if (_disposed) return;
-      _pollEvents();
-      _scheduleNextPoll();
-    });
+    _pollTimer = Timer(interval, () => unawaited(_pollEvents()));
   }
 
   void _appendLog(String line) {
@@ -1658,8 +1742,20 @@ class AgyController extends ChangeNotifier {
     });
   }
 
-  void _pollEvents() {
-    final events = _backend.pollEvents();
+  Future<void> _pollEvents() async {
+    if (_disposed || _pollingEvents) return;
+    _pollingEvents = true;
+    final context = _serverContext;
+    try {
+      final events = await _backend.pollEventsAsync();
+      if (!_disposed && context == _serverContext) _applyPolledEvents(events);
+    } finally {
+      _pollingEvents = false;
+      _scheduleNextPoll();
+    }
+  }
+
+  void _applyPolledEvents(List<CoreEvent> events) {
     if (events.isEmpty) return;
 
     var shouldNotify = false;
@@ -4479,6 +4575,7 @@ class AgyController extends ChangeNotifier {
 
   void _resetWorkspaceWatch() {
     _workspaceGeneration++;
+    _gitRoots.clear();
     _gitWorkingTreeOp++;
     _gitWorkingTreeBusy = false;
     final stream = _vcsStreamId;
@@ -4875,12 +4972,15 @@ class AgyController extends ChangeNotifier {
 
   Future<bool> gitStage(String path, {VcsState? snapshot}) async {
     final ws = _settings.activeWorkspaceUri;
-    if (ws == null || !_serverStatus.isRunning ||
-        (snapshot != null && _gitRootForSnapshot(snapshot) == null)) {
-      return false;
-    }
+    if (ws == null || !_serverStatus.isRunning) return false;
     final context = _serverContext;
     final generation = _workspaceGeneration;
+    if (snapshot != null &&
+        (await _gitRootForSnapshot(snapshot) == null ||
+            context != _serverContext || generation != _workspaceGeneration ||
+            !isCurrentVcsSnapshot(snapshot))) {
+      return false;
+    }
     try {
       await rpc('GitStage', {
         'workspaceUri': ws,
@@ -4900,12 +5000,15 @@ class AgyController extends ChangeNotifier {
 
   Future<bool> gitUnstage(String path, {VcsState? snapshot}) async {
     final ws = _settings.activeWorkspaceUri;
-    if (ws == null || !_serverStatus.isRunning ||
-        (snapshot != null && _gitRootForSnapshot(snapshot) == null)) {
-      return false;
-    }
+    if (ws == null || !_serverStatus.isRunning) return false;
     final context = _serverContext;
     final generation = _workspaceGeneration;
+    if (snapshot != null &&
+        (await _gitRootForSnapshot(snapshot) == null ||
+            context != _serverContext || generation != _workspaceGeneration ||
+            !isCurrentVcsSnapshot(snapshot))) {
+      return false;
+    }
     try {
       await rpc('GitUnstage', {
         'workspaceUri': ws,
@@ -4970,31 +5073,39 @@ class AgyController extends ChangeNotifier {
     return fs.isNotEmpty ? fs : null;
   }
 
-  String? _resolveGitRoot(String workspace) {
+  Future<String?> _resolveGitRoot(String workspace) async {
+    final cached = _gitRoots[workspace];
+    if (cached != null) return cached;
+    final generation = _workspaceGeneration;
     try {
-      final result = Process.runSync(
+      final result = await (debugGitRootRunner?.call(workspace) ?? Process.run(
         'git',
         ['rev-parse', '--show-toplevel'],
         workingDirectory: workspace,
         stdoutEncoding: utf8,
-      );
-      if (result.exitCode == 0) {
-        final root = (result.stdout as String).replaceFirst(RegExp(r'\r?\n$'), '');
-        return Directory(root).resolveSymbolicLinksSync();
+      ));
+      if (result.exitCode != 0) return null;
+      final root = (result.stdout as String).replaceFirst(RegExp(r'\r?\n$'), '');
+      final resolved = await Directory(root).resolveSymbolicLinks();
+      if (!_disposed && generation == _workspaceGeneration) {
+        return _gitRoots[workspace] = resolved;
       }
     } catch (_) {}
     return null;
   }
 
-  String? _gitRootForSnapshot(VcsState snapshot) {
+  Future<String?> _gitRootForSnapshot(VcsState snapshot) async {
     if (!isCurrentVcsSnapshot(snapshot)) return null;
     final workspace = _activeRepoFsPath;
     if (workspace == null) return null;
-    final root = _resolveGitRoot(workspace);
+    final generation = _workspaceGeneration;
+    final root = await _resolveGitRoot(workspace);
+    if (generation != _workspaceGeneration || !isCurrentVcsSnapshot(snapshot)) return null;
     if (root == null || snapshot.repoPath.isEmpty) return root;
     try {
-      final declared = Directory(fileUriToPath(snapshot.repoPath)).resolveSymbolicLinksSync();
-      return p.equals(root, declared) ? root : null;
+      final declared = await Directory(fileUriToPath(snapshot.repoPath)).resolveSymbolicLinks();
+      return generation == _workspaceGeneration &&
+          isCurrentVcsSnapshot(snapshot) && p.equals(root, declared) ? root : null;
     } catch (_) {
       return null;
     }
@@ -5043,25 +5154,28 @@ class AgyController extends ChangeNotifier {
 
   Future<({bool ok, String output})> _runWorkingTreeGit(List<String> args) async {
     final workspace = _activeRepoFsPath;
-    final repo = workspace == null ? null : _resolveGitRoot(workspace);
-    if (repo == null) return (ok: false, output: 'No active Git repository');
+    if (_disposed || workspace == null) return (ok: false, output: 'No active Git repository');
     if (_gitWorkingTreeBusy || _savingFiles.isNotEmpty) {
       return (ok: false, output: 'Wait for the current file or Git operation to finish');
     }
     final context = _serverContext;
     final workspaceGeneration = _workspaceGeneration;
     final op = ++_gitWorkingTreeOp;
+    bool isCurrent() => !_disposed &&
+        context == _serverContext &&
+        workspaceGeneration == _workspaceGeneration &&
+        workspace == _activeRepoFsPath &&
+        op == _gitWorkingTreeOp;
     _gitWorkingTreeBusy = true;
     notifyListeners();
     try {
+      final repo = await _resolveGitRoot(workspace);
+      if (!isCurrent()) return (ok: false, output: 'The Git repository changed');
+      if (repo == null) return (ok: false, output: 'No active Git repository');
       final result = debugGitRunner != null
           ? await debugGitRunner!(args, repo)
           : await _runGit(args, repo: repo);
-      final stillValid = !_disposed &&
-          context == _serverContext &&
-          workspaceGeneration == _workspaceGeneration &&
-          op == _gitWorkingTreeOp;
-      if (!stillValid) {
+      if (!isCurrent()) {
         return (ok: false, output: 'The Git repository changed');
       }
       _workingTreeRevision++;
@@ -5069,9 +5183,7 @@ class AgyController extends ChangeNotifier {
       await refreshActiveDiffs();
       return result;
     } finally {
-      if (op == _gitWorkingTreeOp &&
-          context == _serverContext &&
-          workspaceGeneration == _workspaceGeneration) {
+      if (op == _gitWorkingTreeOp) {
         _gitWorkingTreeBusy = false;
       }
       if (!_disposed) notifyListeners();
@@ -5124,20 +5236,52 @@ class AgyController extends ChangeNotifier {
     Future<bool> Function()? confirmDelete,
   }) async {
     final workspace = _activeRepoFsPath;
+    if (workspace == null || _disposed ||
+        (snapshot != null && !isCurrentVcsSnapshot(snapshot))) {
+      return (ok: false, output: 'The Git repository changed');
+    }
     final generation = _workspaceGeneration;
-    final repo = snapshot != null
-        ? _gitRootForSnapshot(snapshot)
-        : workspace == null ? null : _resolveGitRoot(workspace);
-    if (repo == null) return (ok: false, output: 'The Git repository changed');
-    final path = p.normalize(p.join(repo, relPath));
-    final key = _fileKey(pathToFileUri(path));
-    bool canCommit() => !_disposed && generation == _workspaceGeneration &&
-        _activeRepoFsPath == workspace && !_gitWorkingTreeBusy &&
-        p.equals(_resolveGitRoot(workspace!) ?? '', repo) &&
-        !_fileEdits.containsKey(key) && !_savingFiles.contains(key) &&
-        !_savingTargets.contains(key) &&
-        !_fileEdits.values.any((edit) => edit.target == key);
     try {
+      // Protect changes made before discardGitFile can pin the working file.
+      final candidateRoot = _gitRoots[workspace] ?? _findDiscardRoot(workspace);
+      final parts = p.split(relPath);
+      final path = p.normalize(p.join(candidateRoot, relPath));
+      if (p.isAbsolute(relPath) || parts.contains('..') ||
+          parts.any((part) => part.toLowerCase() == '.git') ||
+          !p.isWithin(candidateRoot, path) ||
+          _hasSymlinkedAncestorWithin(candidateRoot, path)) {
+        return (ok: false, output: 'Expected a file inside the active workspace');
+      }
+      final file = File(path);
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type != FileSystemEntityType.file && type != FileSystemEntityType.notFound) {
+        return (ok: false, output: 'Only regular files can be discarded');
+      }
+      final beforeStat = file.statSync();
+      final before = type == FileSystemEntityType.file ? file.readAsBytesSync() : null;
+      final repo = snapshot == null
+          ? await _resolveGitRoot(workspace)
+          : await _gitRootForSnapshot(snapshot);
+      if (repo == null || !_isDiscardContextCurrent(workspace, generation, repo) ||
+          !p.equals(candidateRoot, repo) ||
+          (snapshot != null && !isCurrentVcsSnapshot(snapshot))) {
+        return (ok: false, output: 'The Git repository changed');
+      }
+      final afterType = FileSystemEntity.typeSync(path, followLinks: false);
+      if (_hasSymlinkedAncestorWithin(repo, path) || afterType != type) {
+        return (ok: false, output: 'File changed during discard');
+      }
+      final afterStat = file.statSync();
+      if (afterStat.changed != beforeStat.changed ||
+          afterStat.modified != beforeStat.modified || afterStat.mode != beforeStat.mode ||
+          (before != null && !listEquals(before, file.readAsBytesSync()))) {
+        return (ok: false, output: 'File changed during discard');
+      }
+      final key = _fileKey(pathToFileUri(path));
+      bool canCommit() => _isDiscardContextCurrent(workspace, generation, repo) &&
+          !_fileEdits.containsKey(key) && !_savingFiles.contains(key) &&
+          !_savingTargets.contains(key) &&
+          !_fileEdits.values.any((edit) => edit.target == key);
       final deleted = await discardGitFile(
         repo: repo,
         relativePath: relPath,
@@ -5160,6 +5304,24 @@ class AgyController extends ChangeNotifier {
       return (ok: false, output: e.toString());
     }
   }
+
+  String _findDiscardRoot(String workspace) {
+    var directory = Directory(Directory(workspace).resolveSymbolicLinksSync());
+    while (true) {
+      final marker = FileSystemEntity.typeSync(p.join(directory.path, '.git'));
+      if (marker == FileSystemEntityType.directory || marker == FileSystemEntityType.file) {
+        return directory.path;
+      }
+      final parent = directory.parent;
+      if (p.equals(parent.path, directory.path)) return workspace;
+      directory = parent;
+    }
+  }
+
+  bool _isDiscardContextCurrent(String workspace, int generation, String repo) =>
+      !_disposed && generation == _workspaceGeneration &&
+      _activeRepoFsPath == workspace && !_gitWorkingTreeBusy &&
+      p.equals(_gitRoots[workspace] ?? '', repo);
 
   Future<String> gitShowHeadFile(String relPath) async {
     final bytes = await gitShowHeadBytes(relPath);
@@ -5210,9 +5372,12 @@ class AgyController extends ChangeNotifier {
     VcsState snapshot,
     VcsChangeItem change,
   ) async {
-    final repo = _gitRootForSnapshot(snapshot);
-    if (repo == null) return null;
     final generation = _workspaceGeneration;
+    final repo = await _gitRootForSnapshot(snapshot);
+    if (repo == null || generation != _workspaceGeneration ||
+        !isCurrentVcsSnapshot(snapshot)) {
+      return null;
+    }
     final rel = change.path;
     final path = p.normalize(p.join(repo, rel));
     if (p.isAbsolute(rel) ||
@@ -6096,7 +6261,10 @@ class AgyController extends ChangeNotifier {
     _disposed = true;
     _clearWatches();
     _pollTimer?.cancel();
-    _settingsSyncTimer?.cancel();
+    for (final stop in _stopSettingsWatches) {
+      stop();
+    }
+    _stopSettingsWatches.clear();
     _followupTimer?.cancel();
     _cloudSyncTimer?.cancel();
     _noticeTimer?.cancel();
