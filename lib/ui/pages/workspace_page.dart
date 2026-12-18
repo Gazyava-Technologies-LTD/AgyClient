@@ -48,6 +48,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    return ListenableBuilder(
+      listenable: Listenable.merge([ctrl.workspaceChanges, ctrl.serverChanges]),
+      builder: (context, _) => _buildWorkspace(context, ctrl),
+    );
+  }
+
+  Widget _buildWorkspace(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     _syncEditorIfNeeded(ctrl);
 
@@ -60,147 +67,62 @@ class _WorkspacePageState extends State<WorkspacePage> {
             color: scheme.surfaceContainerLow,
             shape: Border(right: BorderSide(color: scheme.outlineVariant)),
             child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: _pickWorkspace,
-                        icon: const Icon(Icons.folder_open_rounded, size: 18),
-                        label: const Text('Open folder'),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: _pickWorkspace,
+                          icon: const Icon(Icons.folder_open_rounded, size: 18),
+                          label: const Text('Open folder'),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton(
-                      tooltip: 'Refresh directory',
-                      onPressed: ctrl.currentDirUri != null
-                          ? () => ctrl.loadDirectory(ctrl.currentDirUri!)
-                          : null,
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: SegmentedButton<int>(
-                  segments: [
-                    const ButtonSegment(
-                      value: 0,
-                      label: Text('Files'),
-                      icon: Icon(Icons.folder_outlined, size: 16),
-                    ),
-                    ButtonSegment(
-                      value: 1,
-                      label: Text(
-                        'Git (${ctrl.vcsState.workingChanges.length + ctrl.vcsState.stagedChanges.length})',
+                      const SizedBox(width: 6),
+                      IconButton(
+                        tooltip: 'Refresh directory',
+                        onPressed: ctrl.currentDirUri != null
+                            ? () => ctrl.loadDirectory(ctrl.currentDirUri!)
+                            : null,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
                       ),
-                      icon: const Icon(Icons.commit_rounded, size: 16),
-                    ),
-                  ],
-                  selected: {_sidebarTab},
-                  onSelectionChanged: (s) => setState(() => _sidebarTab = s.first),
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                child: _sidebarTab == 0
-                    ? _buildFilesSidebar(context, ctrl)
-                    : _buildVcsSidebar(context, ctrl),
-              ),
-            ],
-          ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: SegmentedButton<int>(
+                    segments: [
+                      const ButtonSegment(
+                        value: 0,
+                        label: Text('Files'),
+                        icon: Icon(Icons.folder_outlined, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: 1,
+                        label: Text(
+                          'Git (${ctrl.vcsState.workingChanges.length + ctrl.vcsState.stagedChanges.length})',
+                        ),
+                        icon: const Icon(Icons.commit_rounded, size: 16),
+                      ),
+                    ],
+                    selected: {_sidebarTab},
+                    onSelectionChanged: (s) =>
+                        setState(() => _sidebarTab = s.first),
+                  ),
+                ),
+                Expanded(
+                  child: _sidebarTab == 0
+                      ? _buildFilesSidebar(context, ctrl)
+                      : _buildVcsSidebar(context, ctrl),
+                ),
+              ],
+            ),
           ),
         ),
 
-        // Right code editor / viewer
-        Expanded(
-          child: Column(
-            children: [
-              Container(
-                height: 52,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.description_outlined,
-                      size: 18,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        ctrl.openedFileUri != null
-                            ? fileUriToPath(ctrl.openedFileUri!)
-                            : 'Select a file to view or edit',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontFamily: 'Consolas',
-                            ),
-                      ),
-                    ),
-                    if (ctrl.openedFileDirty)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: Text(
-                          'Modified',
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: scheme.primary,
-                              ),
-                        ),
-                      ),
-                    FilledButton.icon(
-                      onPressed: ctrl.openedFileUri != null && ctrl.openedFileDirty
-                          ? () => ctrl.saveOpenedFile()
-                          : null,
-                      icon: const Icon(Icons.save_outlined, size: 16),
-                      label: const Text('Save'),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: ctrl.openedFileUri == null
-                    ? Center(
-                        child: Text(
-                          ctrl.settings.activeWorkspaceUri == null
-                              ? 'Open a workspace folder to browse files and Git status'
-                              : 'Choose a file from the left tree',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      )
-                    : Container(
-                        color: scheme.surfaceContainerLowest,
-                        padding: const EdgeInsets.all(16),
-                        child: TextField(
-                          controller: _editorCtrl,
-                          onChanged: ctrl.updateOpenedFileContent,
-                          expands: true,
-                          maxLines: null,
-                          minLines: null,
-                          textAlignVertical: TextAlignVertical.top,
-                          style: TextStyle(
-                            fontFamily: 'Consolas',
-                            fontSize: ctrl.settings.codeFontSize,
-                            height: 1.45,
-                          ),
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                          ),
-                        ),
-                      ),
-              ),
-            ],
-          ),
-        ),
+        Expanded(child: _WorkspaceEditor(ctrl, _editorCtrl)),
       ],
     );
   }
@@ -458,6 +380,102 @@ class _WorkspacePageState extends State<WorkspacePage> {
               icon: const Icon(Icons.add_rounded),
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _WorkspaceEditor extends StatelessWidget {
+  const _WorkspaceEditor(this.ctrl, this.editorController);
+
+  final AgyController ctrl;
+  final TextEditingController editorController;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([ctrl.workspaceChanges, ctrl.settingsChanges]),
+    builder: (context, _) => _buildEditor(context),
+  );
+
+  Widget _buildEditor(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Container(
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.description_outlined,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  ctrl.openedFileUri != null
+                      ? fileUriToPath(ctrl.openedFileUri!)
+                      : 'Select a file to view or edit',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(fontFamily: 'Consolas'),
+                ),
+              ),
+              if (ctrl.openedFileDirty)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Text(
+                    'Modified',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: scheme.primary),
+                  ),
+                ),
+              FilledButton.icon(
+                onPressed: ctrl.openedFileUri != null && ctrl.openedFileDirty
+                    ? () => ctrl.saveOpenedFile()
+                    : null,
+                icon: const Icon(Icons.save_outlined, size: 16),
+                label: const Text('Save'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ctrl.openedFileUri == null
+              ? Center(
+                  child: Text(
+                    ctrl.settings.activeWorkspaceUri == null
+                        ? 'Open a workspace folder to browse files and Git status'
+                        : 'Choose a file from the left tree',
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                )
+              : Container(
+                  color: scheme.surfaceContainerLowest,
+                  padding: const EdgeInsets.all(16),
+                  child: TextField(
+                    controller: editorController,
+                    onChanged: ctrl.updateOpenedFileContent,
+                    expands: true,
+                    maxLines: null,
+                    minLines: null,
+                    textAlignVertical: TextAlignVertical.top,
+                    style: TextStyle(
+                      fontFamily: 'Consolas',
+                      fontSize: ctrl.settings.codeFontSize,
+                      height: 1.45,
+                    ),
+                    decoration: const InputDecoration(border: InputBorder.none),
+                  ),
+                ),
+        ),
       ],
     );
   }
