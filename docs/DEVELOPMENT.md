@@ -45,7 +45,7 @@
 При первом запуске клиент автоматически ищет бинарник в стандартных путях установки и в каталоге, указанном в `Settings → Application → Backends folder`. Для работы с отдельным воркспейсом из CLI можно передать:
 
 ```powershell
-agy_client.exe --workspace file:///path/to/project
+repultion.exe --workspace file:///path/to/project
 ```
 
 ## Проверки качества

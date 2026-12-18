@@ -35,8 +35,8 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
 
 | Platform | Archive | Start |
 | --- | --- | --- |
-| Windows x64 | `Repultion-windows-x64.zip` | `agy_client.exe` |
-| Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./agy_client` |
+| Windows x64 | `Repultion-windows-x64.zip` | `repultion.exe` |
+| Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./repultion` |
 
 On Ubuntu 24.04, install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
 
@@ -48,7 +48,7 @@ From a checkout on x86_64 Linux with flakes enabled, run:
 
 ```sh
 nix run .           # Build and launch Repultion
-nix build .         # Create ./result/bin/agy_client
+nix build .         # Create ./result/bin/repultion
 nix develop         # Enter the Flutter and Rust development shell
 ```
 
@@ -67,7 +67,7 @@ rustup toolchain install stable-x86_64-pc-windows-msvc
 cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml
 flutter pub get
 flutter build windows --release
-.\build\windows\x64\runner\Release\agy_client.exe
+.\build\windows\x64\runner\Release\repultion.exe
 ```
 
 Build Rust first so [CMake](windows/CMakeLists.txt) can copy `agy_core.dll` next to the executable. If you move the app, keep the entire `Release` directory together.
@@ -150,7 +150,7 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to re
 You can also open a workspace directly from the release directory.
 
 ```powershell
-.\agy_client.exe --workspace "file:///C:/Projects/atlas"
+.\repultion.exe --workspace "file:///C:/Projects/atlas"
 ```
 
 ## Architecture

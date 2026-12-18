@@ -83,7 +83,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           bundle=build/linux/x64/release/bundle
-          test -x "$bundle/agy_client"
+          test -x "$bundle/repultion"
           test -s "$bundle/lib/libagy_core.so"
           test -s "$bundle/lib/libcnativeapi.so"
           mkdir dist
@@ -93,7 +93,7 @@ jobs:
         shell: pwsh
         run: |
           $bundle = 'build/windows/x64/runner/Release'
-          foreach ($file in 'agy_client.exe', 'agy_core.dll', 'flutter_windows.dll') {
+          foreach ($file in 'repultion.exe', 'agy_core.dll', 'flutter_windows.dll') {
             if (!(Test-Path "$bundle/$file" -PathType Leaf)) { throw "Missing $file" }
           }
           New-Item -ItemType Directory dist

@@ -32,7 +32,7 @@
       packages.${system} = {
         inherit core;
         default = flutter350.buildFlutterApplication {
-          pname = "agyclient";
+          pname = "repultion";
           inherit version;
           src = ./.;
           pubspecLock = lib.importJSON ./nix/pubspec.lock.json;
@@ -44,13 +44,13 @@
             cp ${core}/lib/libagy_core.so rust/target/release/
           '';
           postInstall = ''
-            test -x "$out/bin/agy_client"
-            test -s "$out/app/agyclient/lib/libagy_core.so"
+            test -x "$out/bin/repultion"
+            test -s "$out/app/repultion/lib/libagy_core.so"
           '';
           extraWrapProgramArgs = [
             "--suffix" "PATH" ":" (lib.makeBinPath [ pkgs.git pkgs.xdg-utils ])
           ];
-          meta.mainProgram = "agy_client";
+          meta.mainProgram = "repultion";
         };
       };
 
