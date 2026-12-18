@@ -382,70 +382,23 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 ),
               ),
             ),
-            // View Usage flyout trigger (hover opens side card, leave closes it)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
-              child: MouseRegion(
-                onEnter: (_) {
-                  _hoveringUsageTrigger = true;
+            _ModelUsageTrigger(
+              open: _usageFlyoutOpen,
+              onEnter: () {
+                _hoveringUsageTrigger = true;
+                _openUsageFlyout(refresh: true);
+              },
+              onExit: () {
+                _hoveringUsageTrigger = false;
+                _scheduleCloseUsageFlyout();
+              },
+              onTap: () {
+                if (_usageFlyoutOpen) {
+                  _closeUsageFlyoutNow();
+                } else {
                   _openUsageFlyout(refresh: true);
-                },
-                onExit: (_) {
-                  _hoveringUsageTrigger = false;
-                  _scheduleCloseUsageFlyout();
-                },
-                child: Material(
-                  color: _usageFlyoutOpen
-                      ? scheme.secondaryContainer
-                      : scheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () {
-                      if (_usageFlyoutOpen) {
-                        _closeUsageFlyoutNow();
-                      } else {
-                        _openUsageFlyout(refresh: true);
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.speed_rounded,
-                            size: 15,
-                            color: _usageFlyoutOpen
-                                ? scheme.onSecondaryContainer
-                                : scheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'View Usage',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    color: _usageFlyoutOpen
-                                        ? scheme.onSecondaryContainer
-                                        : scheme.onSurface,
-                                  ),
-                            ),
-                          ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 16,
-                            color: _usageFlyoutOpen
-                                ? scheme.onSecondaryContainer
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+                }
+              },
             ),
             if (widget.planName.isNotEmpty)
               Padding(
@@ -517,66 +470,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 5,
-                          runSpacing: 2,
-                          children: [
-                            Text(
-                              group.familyName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    fontSize: 12.5,
-                                    fontWeight: isSelectedFamily
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: isSelectedFamily
-                                        ? scheme.onSecondaryContainer
-                                        : scheme.onSurface,
-                                  ),
-                            ),
-                            if (activeVariant.variantLabel.isNotEmpty)
-                              Text(
-                                activeVariant.variantLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      fontSize: 11.5,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                              ),
-                            if (group.tagTitle.isNotEmpty)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHighest,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  group.tagTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                ),
-                              ),
-                            if (group.description.isNotEmpty)
-                              Tooltip(
-                                message: group.description,
-                                child: Icon(
-                                  Icons.info_outline_rounded,
-                                  size: 12.5,
-                                  color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                                ),
-                              ),
-                          ],
+                        child: _ModelFamilyLabel(
+                          group: group,
+                          activeVariant: activeVariant,
+                          selected: isSelectedFamily,
                         ),
                       ),
                       if (isSelectedFamily) ...[
@@ -890,6 +787,147 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     if (fraction < 0.12) return Theme.of(context).colorScheme.error;
     if (fraction < 0.30) return AppTheme.orange(context);
     return AppTheme.green(context);
+  }
+}
+
+class _ModelUsageTrigger extends StatelessWidget {
+  const _ModelUsageTrigger({
+    required this.open,
+    required this.onEnter,
+    required this.onExit,
+    required this.onTap,
+  });
+
+  final bool open;
+  final VoidCallback onEnter;
+  final VoidCallback onExit;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
+      child: MouseRegion(
+        onEnter: (_) => onEnter(),
+        onExit: (_) => onExit(),
+        child: Material(
+          color: open ? scheme.secondaryContainer : scheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(12),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 7.5,
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.speed_rounded,
+                    size: 15,
+                    color: open
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'View Usage',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: open
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: open
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelFamilyLabel extends StatelessWidget {
+  const _ModelFamilyLabel({
+    required this.group,
+    required this.activeVariant,
+    required this.selected,
+  });
+
+  final ModelFamilyGroup group;
+  final ModelOption activeVariant;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 5,
+      runSpacing: 2,
+      children: [
+        Text(
+          group.familyName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            fontSize: 12.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? scheme.onSecondaryContainer : scheme.onSurface,
+          ),
+        ),
+        if (activeVariant.variantLabel.isNotEmpty)
+          Text(
+            activeVariant.variantLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(fontSize: 11.5, color: scheme.onSurfaceVariant),
+          ),
+        if (group.tagTitle.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              group.tagTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w600,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        if (group.description.isNotEmpty)
+          Tooltip(
+            message: group.description,
+            child: Icon(
+              Icons.info_outline_rounded,
+              size: 12.5,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+            ),
+          ),
+      ],
+    );
   }
 }
 
