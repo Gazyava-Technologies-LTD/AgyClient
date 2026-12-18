@@ -1,0 +1,186 @@
+import 'dart:io';
+
+import 'package:agy_client/ui/pages/extensions_page.dart';
+import 'package:agy_client/ui/pages/settings_page.dart';
+import 'package:agy_client/ui/theme.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../helpers/layout_fixtures.dart';
+
+class _UnavailableMarketplace implements HttpClient {
+  @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    throw const HttpException('Unavailable in test');
+  }
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Future<void> _pumpPage(
+  WidgetTester tester, {
+  required Size size,
+  required double scale,
+  bool extensions = false,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final controller = LayoutSweepController();
+  addTearDown(controller.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildAgyTheme(
+        brightness: Brightness.light,
+        seedColor: const Color(kAgyDefaultSeedArgb),
+      ),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(scale)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: extensions
+            ? ExtensionsPage(
+                controller: controller,
+                sidebarCollapsed: false,
+                onToggleSidebar: () {},
+                onBackToChat: () {},
+              )
+            : Dialog(
+                insetPadding: const EdgeInsets.all(24),
+                constraints: const BoxConstraints(
+                  maxWidth: 1020,
+                  maxHeight: 740,
+                ),
+                child: SettingsPage(
+                  controller: controller,
+                  sidebarCollapsed: false,
+                  onToggleSidebar: () {},
+                  onBackToChat: () {},
+                ),
+              ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openSection(
+  WidgetTester tester,
+  String label,
+  Finder content,
+) async {
+  final nav = find.byType(ListView).first;
+  final item = label == sweepAccountEmail
+      ? find.text(label).first
+      : find.descendant(of: nav, matching: find.text(label));
+  if (label != sweepAccountEmail) {
+    await tester.scrollUntilVisible(
+      item,
+      140,
+      scrollable: find.descendant(of: nav, matching: find.byType(Scrollable)),
+    );
+    await Scrollable.ensureVisible(tester.element(item), alignment: 0.5);
+    await tester.pumpAndSettle();
+  }
+  expect(item.hitTestable(), findsOneWidget);
+  await tester.tap(item.hitTestable());
+  await tester.pumpAndSettle();
+  expect(content, findsOneWidget);
+  await tester.ensureVisible(content);
+  await tester.pumpAndSettle();
+  expect(content.hitTestable(), findsOneWidget);
+}
+
+Future<void> _visitExtensions(WidgetTester tester) async {
+  final tabs = find.descendant(
+    of: find.byType(SingleChildScrollView),
+    matching: find.byType(Scrollable),
+  );
+  for (final (label, content) in [
+    (
+      'MCP Servers (0)',
+      find.text('No MCP servers reported by language_server.'),
+    ),
+    ('Plugins (1)', find.text(sweepPluginName)),
+    ('Customizations (0)', find.text('Skills (0)')),
+    ('Automation (0)', find.text('Scheduled Triggers (0)')),
+    ('Marketplace', find.textContaining('Failed to load Marketplace:')),
+  ]) {
+    final tab = find.text(label);
+    await tester.scrollUntilVisible(tab, 120, scrollable: tabs.first);
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
+    expect(content.hitTestable(), findsOneWidget);
+  }
+}
+
+void main() {
+  const sections = {
+    'General': 'Queued messages',
+    'Application': 'Notification settings',
+    'Appearance': 'Conversation width',
+    'Shortcuts': 'Toggle inspector',
+    'Notifications': 'Agent completed task',
+    'Models': 'Available Models (2)',
+    'Environment': 'Download Logs for Support',
+    'Browser': 'Use AI Credits',
+    'Conversations': 'Other Customizations',
+    sweepAccountEmail: 'Account & Authentication',
+    sweepProjectName: 'New Conversation',
+  };
+  for (final entry in sections.entries) {
+    testWidgets('Settings smoke / ${entry.key}', (tester) async {
+      await _pumpPage(tester, size: const Size(1340, 860), scale: 1);
+      await _openSection(tester, entry.key, find.text(entry.value));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final size in [
+    const Size(920, 620),
+    const Size(1340, 860),
+    const Size(1920, 1080),
+    const Size(2560, 1440),
+  ]) {
+    final targets = size.width == 920
+        ? [
+            'General',
+            'Application',
+            'Appearance',
+            'Environment',
+            'Conversations',
+          ]
+        : ['Application', 'Environment'];
+    for (final section in targets) {
+      testWidgets('Settings layout / $section / $size at 2x', (tester) async {
+        await _pumpPage(tester, size: size, scale: 2);
+        final content = find.text(sections[section]!);
+        await _openSection(tester, section, content);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final (size, scale) in [
+    (const Size(1340, 860), 1.0),
+    (const Size(920, 620), 2.0),
+  ]) {
+    testWidgets('Extensions tabs / $size at ${scale}x', (tester) async {
+      await HttpOverrides.runZoned(() async {
+        await _pumpPage(tester, size: size, scale: scale, extensions: true);
+        await _visitExtensions(tester);
+      }, createHttpClient: (_) => _UnavailableMarketplace());
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
