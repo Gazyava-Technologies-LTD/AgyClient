@@ -1,0 +1,310 @@
+import 'package:agy_client/core/agy_controller.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
+import 'package:agy_client/ui/pages/terminal_page.dart';
+import 'package:agy_client/ui/pages/workspace_page.dart';
+import 'package:agy_client/ui/theme.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../helpers/fake_backend.dart';
+
+class _InspectorController extends AgyController {
+  _InspectorController() : super(backend: FakeNativeBackend());
+
+  bool fileOpen = false;
+  FilePreviewKind fileKind = FilePreviewKind.notebook;
+  bool gitReady = false;
+  List<TerminalSession> sessions = const [];
+
+  @override
+  ContextUsage? activeContextUsage;
+
+  @override
+  String? get openedFileUri =>
+      fileOpen ? 'file:///workspace/notes.ipynb' : null;
+
+  @override
+  String get openedFileContent => fileKind == FilePreviewKind.notebook
+      ? '''
+        {"cells": [{
+          "cell_type": "code",
+          "execution_count": 1,
+          "source": ["print('Notebook output')"],
+          "outputs": [{"output_type": "stream", "text": ["Notebook output"]}]
+        }]}
+        '''
+      : 'Workspace notes';
+
+  @override
+  FilePreviewKind get openedFileKind => fileKind;
+
+  @override
+  bool get openedFileDirty => fileOpen;
+
+  @override
+  VcsState get vcsState => gitReady
+      ? const VcsState(
+          currentRef: 'feature/workspace-layout',
+          commitsAhead: 3,
+          commitsBehind: 2,
+          workingChanges: [
+            VcsChangeItem(
+              path: 'lib/ui/pages/inspector_panel.dart',
+              status: 'M',
+            ),
+          ],
+        )
+      : super.vcsState;
+
+  @override
+  List<TerminalSession> get terminals => sessions;
+
+  @override
+  TerminalSession? get activeTerminal => sessions.firstOrNull;
+
+  void showTerminals(List<TerminalSession> next) {
+    sessions = next;
+    notifyListeners();
+  }
+
+  @override
+  String get activeCascadeId => 'main';
+
+  @override
+  List<ChatStep> get activeSteps => const [
+    ChatStep(
+      index: 0,
+      kind: ChatStepKind.runCommand,
+      rawType: 'RUN_COMMAND',
+      status: 'DONE',
+      title: 'Run the workspace checks',
+    ),
+  ];
+
+  @override
+  List<({String cascadeId, String title})> get sideQuestions => const [
+    (cascadeId: 'side', title: 'A question about the workspace'),
+  ];
+
+  @override
+  List<FileDiffItem> get activeDiffs => const [
+    FileDiffItem(
+      uri: 'file:///workspace/review.txt',
+      originalContent: 'before\n',
+      modifiedContent: 'after\n',
+    ),
+  ];
+}
+
+void main() {
+  const tabs = {
+    InspectorTab.overview: 'Side Questions',
+    InspectorTab.diffs: 'Uncommitted',
+    InspectorTab.files: 'Open a folder to browse files',
+    InspectorTab.git: 'No Git repo detected',
+    InspectorTab.terminal: 'Tap New to open an interactive ANSI PTY terminal',
+    InspectorTab.sidecars: 'Device Hub',
+  };
+
+  for (final entry in tabs.entries) {
+    testWidgets('smoke: Inspector ${entry.key.name}', (tester) async {
+      final ctrl = _InspectorController();
+      addTearDown(ctrl.dispose);
+      await _pumpPage(tester, _inspector(ctrl, entry.key, 540));
+      expect(find.text(entry.value), findsOneWidget);
+    });
+
+    testWidgets('layout: Inspector ${entry.key.name} at 920x620 and 2x', (
+      tester,
+    ) async {
+      final ctrl = _InspectorController();
+      addTearDown(ctrl.dispose);
+      await _pumpPage(tester, _inspector(ctrl, entry.key, 340), textScale: 2);
+      expect(find.text(entry.value), findsOneWidget);
+      if (entry.key == InspectorTab.overview) {
+        await tester.ensureVisible(find.text('Background Tasks'));
+        await tester.tap(find.text('Background Tasks'));
+        await tester.pumpAndSettle();
+        expect(find.text('Run the workspace checks'), findsOneWidget);
+      }
+      if (entry.key == InspectorTab.sidecars) {
+        await tester.tap(find.text('Compose Preview'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Rescan @Preview'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final (size, width, scale) in const [
+    (Size(920, 620), 340.0, 1.3),
+    (Size(1340, 860), 460.0, 2.0),
+    (Size(1920, 1080), 460.0, 2.0),
+    (Size(2560, 1440), 460.0, 2.0),
+  ]) {
+    testWidgets('layout: Overview tasks at ${size.width} and ${scale}x', (
+      tester,
+    ) async {
+      final ctrl = _InspectorController();
+      addTearDown(ctrl.dispose);
+      await _pumpPage(
+        tester,
+        _inspector(ctrl, InspectorTab.overview, width),
+        size: size,
+        textScale: scale,
+      );
+      expect(find.text('Background Tasks').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('layout: Overview context usage at 2x', (tester) async {
+    final ctrl = _InspectorController()
+      ..activeContextUsage = const ContextUsage(
+        estimatedTokensUsed: 64000,
+        maxContextTokens: 64000,
+      );
+    addTearDown(ctrl.dispose);
+    await _pumpPage(
+      tester,
+      _inspector(ctrl, InspectorTab.overview, 340),
+      textScale: 2,
+    );
+    expect(find.text('Context Window').hitTestable(), findsOneWidget);
+    expect(find.text('100%').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('smoke: TerminalPage', (tester) async {
+    final ctrl = _InspectorController();
+    addTearDown(ctrl.dispose);
+    await _pumpPage(tester, TerminalPage(controller: ctrl));
+    expect(find.text('New terminal'), findsOneWidget);
+    expect(find.text('No active terminal sessions'), findsOneWidget);
+  });
+
+  testWidgets('smoke: WorkspacePage', (tester) async {
+    final ctrl = _InspectorController();
+    addTearDown(ctrl.dispose);
+    await _pumpPage(tester, WorkspacePage(controller: ctrl));
+    expect(find.text('Open folder'), findsOneWidget);
+    expect(find.text('Files'), findsOneWidget);
+    expect(find.text('Select a file to view or edit'), findsOneWidget);
+  });
+
+  testWidgets('layout: opened notebook with unsaved edits at 2x', (
+    tester,
+  ) async {
+    final ctrl = _InspectorController()..fileOpen = true;
+    addTearDown(ctrl.dispose);
+    await _pumpPage(
+      tester,
+      _inspector(ctrl, InspectorTab.files, 340),
+      textScale: 2,
+    );
+    expect(find.text('Raw JSON').hitTestable(), findsOneWidget);
+    expect(find.text('Save').hitTestable(), findsOneWidget);
+    expect(find.text('In [1]'), findsOneWidget);
+    expect(find.text('Notebook output'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('layout: Find & Replace in a file at 2x', (tester) async {
+    final ctrl = _InspectorController()
+      ..fileOpen = true
+      ..fileKind = FilePreviewKind.text;
+    addTearDown(ctrl.dispose);
+    await _pumpPage(
+      tester,
+      _inspector(ctrl, InspectorTab.files, 340),
+      textScale: 2,
+    );
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Find & Replace in file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Replace').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('layout: Git branch and changed file at 2x', (tester) async {
+    final ctrl = _InspectorController()..gitReady = true;
+    addTearDown(ctrl.dispose);
+    await _pumpPage(
+      tester,
+      _inspector(ctrl, InspectorTab.git, 340),
+      textScale: 2,
+    );
+    expect(find.text('feature/workspace-layout'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Stage'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byTooltip('Stage').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'layout: terminal sessions arriving in a standalone panel at 2x',
+    (tester) async {
+      final ctrl = _InspectorController();
+      addTearDown(ctrl.dispose);
+      await _pumpPage(
+        tester,
+        _inspector(ctrl, InspectorTab.terminal, 340),
+        textScale: 2,
+      );
+      ctrl.showTerminals(const [
+        TerminalSession(terminalId: 'one', title: 'Workspace checks'),
+        TerminalSession(terminalId: 'two', title: 'Run tests'),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Workspace checks'), findsOneWidget);
+      expect(find.byTooltip('Split terminals').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+Widget _inspector(AgyController ctrl, InspectorTab tab, double width) => Align(
+  alignment: Alignment.centerRight,
+  child: SizedBox(
+    width: width,
+    child: InspectorPanel(
+      controller: ctrl,
+      activeTab: tab,
+      onTabChanged: (_) {},
+      onToggleExpandWidth: () {},
+      onClose: () {},
+    ),
+  ),
+);
+
+Future<void> _pumpPage(
+  WidgetTester tester,
+  Widget body, {
+  Size size = const Size(920, 620),
+  double textScale = 1,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildAgyTheme(
+        brightness: Brightness.light,
+        seedColor: const Color(kAgyDefaultSeedArgb),
+      ),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: Scaffold(body: body),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
