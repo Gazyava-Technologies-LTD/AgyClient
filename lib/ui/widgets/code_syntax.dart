@@ -1503,52 +1503,11 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                 ),
               ),
               if (isCommenting)
-                Container(
-                  margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: scheme.primary.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _commentCtrl,
-                          autofocus: true,
-                          onSubmitted: (_) => _submitComment(),
-                          style: Theme.of(context).textTheme.bodySmall,
-                          decoration: InputDecoration(
-                            hintText: 'Comment on line $lineNo for agent…',
-                            border: InputBorder.none,
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      FilledButton.tonal(
-                        onPressed: _submitComment,
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                        ),
-                        child: const Text('Add'),
-                      ),
-                      const SizedBox(width: 2),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 15,
-                        onPressed: () => setState(() => _commentingLine = null),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
+                _DiffLineComment(
+                  lineNo: lineNo,
+                  controller: _commentCtrl,
+                  onSubmit: _submitComment,
+                  onCancel: () => setState(() => _commentingLine = null),
                 ),
             ],
           );
@@ -2035,77 +1994,16 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                     ),
                   ),
                 ],
-                if (widget.onAcceptFile != null) ...[
-                  const SizedBox(width: 6),
-                  Tooltip(
-                    message: f.accepted ? 'Accepted (click to unmark)' : 'Accept file',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: () => widget.onAcceptFile!(f.uri),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(
-                          f.accepted
-                              ? Icons.check_circle_rounded
-                              : Icons.check_rounded,
-                          size: 14,
-                          color: f.accepted
-                              ? const Color(0xFF4CAF50)
-                              : scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-                if (widget.onRevertFile != null) ...[
-                  const SizedBox(width: 2),
-                  Tooltip(
-                    message: 'Revert file changes',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: () => widget.onRevertFile!(f.uri),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(
-                          Icons.undo_rounded,
-                          size: 14,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(width: 4),
-                Tooltip(
-                  message: 'Copy path',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () => widget.onCopyPath(f.filePath),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.content_copy_rounded,
-                        size: 13,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 2),
-                Tooltip(
-                  message: 'Open file',
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () => widget.onOpenFile(f.uri),
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: Icon(
-                        Icons.open_in_new_rounded,
-                        size: 13,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
+                _ReviewFileActions(
+                  f: f,
+                  onAcceptFile: widget.onAcceptFile == null
+                      ? null
+                      : () => widget.onAcceptFile!(f.uri),
+                  onRevertFile: widget.onRevertFile == null
+                      ? null
+                      : () => widget.onRevertFile!(f.uri),
+                  onCopyPath: () => widget.onCopyPath(f.filePath),
+                  onOpenFile: () => widget.onOpenFile(f.uri),
                 ),
               ],
             ),
@@ -2216,6 +2114,264 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     );
   }
 
+  void _appendReviewFile(
+    BuildContext context,
+    ReviewDiffFile f,
+    List<Widget> slivers, {
+    required EdgeInsets hPad,
+    required ({
+      ColorScheme scheme,
+      Brightness brightness,
+      Color added,
+      Color removed,
+    })
+    colors,
+    required TextStyle gutterStyle,
+    required TextStyle codeStyle,
+    required double rowH,
+  }) {
+    final scheme = colors.scheme;
+    if (f.customCardBuilder != null) {
+      slivers.add(
+        SliverPadding(
+          padding: hPad,
+          sliver: SliverToBoxAdapter(child: f.customCardBuilder!(context)),
+        ),
+      );
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
+      return;
+    }
+    final lang = languageFromPath(f.filePath);
+    final visible = _visibleRowsFor(f);
+    final acceptedHunkIndices = _acceptedHunksByUri[f.uri]?.indices;
+    // Map the first visible row index of each contiguous change block to its hunk index.
+    final hunkStartRowToIdx = <int, int>{};
+    if (widget.onRevertHunk != null && visible.isNotEmpty) {
+      var hIdx = 0;
+      var inChange = false;
+      for (var vi = 0; vi < visible.length; vi++) {
+        final k = visible[vi].kind;
+        if (k == DiffRowKind.added || k == DiffRowKind.removed) {
+          if (!inChange) {
+            hunkStartRowToIdx[vi] = hIdx++;
+            inChange = true;
+          }
+        } else {
+          inChange = false;
+        }
+      }
+    }
+    slivers.add(
+      SliverPadding(
+        padding: hPad,
+        sliver: SliverToBoxAdapter(child: _buildFileHeader(context, f)),
+      ),
+    );
+    if (!f.collapsed && f.loading) {
+      slivers.add(
+        SliverPadding(
+          padding: hPad,
+          sliver: SliverToBoxAdapter(
+            child: Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(12),
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: scheme.primary,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Computing diff…',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    } else if (!f.collapsed && visible.isNotEmpty) {
+      slivers.add(
+        SliverPadding(
+          padding: hPad,
+          sliver: SliverList.builder(
+            itemCount: visible.length,
+            itemBuilder: (context, idx) {
+              final row = visible[idx];
+              if (row.kind == DiffRowKind.collapsed) {
+                return _buildCollapsedBar(context, f.uri, row);
+              }
+              final hunk = hunkStartRowToIdx[idx];
+              return _reviewRow(
+                f,
+                row,
+                hunk: hunk,
+                hunkAccepted:
+                    hunk != null &&
+                    (acceptedHunkIndices?.contains(hunk) ?? false),
+                lang: lang,
+                colors: colors,
+                gutterStyle: gutterStyle,
+                codeStyle: codeStyle,
+                rowH: rowH,
+              );
+            },
+          ),
+        ),
+      );
+      slivers.add(
+        SliverPadding(
+          padding: hPad,
+          sliver: SliverToBoxAdapter(
+            child: Container(
+              height: 8,
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(12),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
+  }
+
+  Widget _reviewRow(
+    ReviewDiffFile f,
+    DiffRow row, {
+    required int? hunk,
+    required bool hunkAccepted,
+    required String lang,
+    required ({
+      ColorScheme scheme,
+      Brightness brightness,
+      Color added,
+      Color removed,
+    })
+    colors,
+    required TextStyle gutterStyle,
+    required TextStyle codeStyle,
+    required double rowH,
+  }) {
+    final scheme = colors.scheme;
+    final bg = switch (row.kind) {
+      DiffRowKind.added => colors.added,
+      DiffRowKind.removed => colors.removed,
+      _ => scheme.surface,
+    };
+    final sign = switch (row.kind) {
+      DiffRowKind.added => '+',
+      DiffRowKind.removed => '-',
+      _ => ' ',
+    };
+    final signColor = switch (row.kind) {
+      DiffRowKind.added => const Color(0xFF4CAF50),
+      DiffRowKind.removed => scheme.error,
+      _ => Colors.transparent,
+    };
+    final wordHiBg = switch (row.kind) {
+      DiffRowKind.added =>
+        colors.brightness == Brightness.dark
+            ? const Color(0xFF2EA043).withValues(alpha: 0.42)
+            : const Color(0xFF86EFAC),
+      DiffRowKind.removed =>
+        colors.brightness == Brightness.dark
+            ? const Color(0xFFF85149).withValues(alpha: 0.42)
+            : const Color(0xFFFCA5A5),
+      _ => null,
+    };
+    final lineNo = row.newLine ?? row.oldLine;
+    final isCommenting =
+        lineNo != null &&
+        _commentTarget?.uri == f.uri &&
+        _commentTarget?.kind == row.kind &&
+        _commentTarget?.oldLine == row.oldLine &&
+        _commentTarget?.newLine == row.newLine;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hunk != null && widget.onRevertHunk != null)
+          _ReviewHunkActions(
+            index: hunk,
+            hunkAccepted: hunkAccepted,
+            onAccept: () => setState(() {
+              final set = _acceptedHunksByUri
+                  .putIfAbsent(f.uri, () => (diff: f.diff, indices: <int>{}))
+                  .indices;
+              if (!set.add(hunk)) {
+                set.remove(hunk);
+              }
+            }),
+            onRevert: () => widget.onRevertHunk!(f.uri, hunk),
+          ),
+        ColoredBox(
+          color: scheme.surface,
+          child: _DiffLineRow(
+            row: row,
+            bg: bg,
+            wordHighlightBg: wordHiBg,
+            hScrollOffset: _hScrollOffset,
+            sign: sign,
+            signColor: signColor,
+            lineNo: lineNo,
+            canComment: lineNo != null,
+            isCommenting: isCommenting,
+            brightness: colors.brightness,
+            lang: lang,
+            gutterStyle: gutterStyle,
+            codeStyle: codeStyle,
+            height: rowH,
+            onToggleComment: lineNo != null
+                ? () => setState(() {
+                    if (isCommenting) {
+                      _commentTarget = null;
+                    } else {
+                      _commentTarget = (
+                        uri: f.uri,
+                        kind: row.kind,
+                        oldLine: row.oldLine,
+                        newLine: row.newLine,
+                        lineNo: lineNo,
+                      );
+                      _commentCtrl.clear();
+                      widget.onStartLineComment?.call();
+                    }
+                  })
+                : null,
+          ),
+        ),
+        if (isCommenting)
+          ColoredBox(
+            color: scheme.surface,
+            child: _DiffLineComment(
+              lineNo: lineNo,
+              controller: _commentCtrl,
+              onSubmit: () => _submitComment(f),
+              onCancel: () => setState(() => _commentTarget = null),
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -2250,345 +2406,23 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         SliverToBoxAdapter(child: SizedBox(height: widget.padding.top)),
     ];
 
-    for (final f in widget.files) {
-      if (f.customCardBuilder != null) {
-        slivers.add(
-          SliverPadding(
-            padding: hPad,
-            sliver: SliverToBoxAdapter(
-              child: f.customCardBuilder!(context),
-            ),
-          ),
-        );
-        slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
-        continue;
-      }
-      final lang = languageFromPath(f.filePath);
-      final visible = _visibleRowsFor(f);
-      final acceptedHunkIndices = _acceptedHunksByUri[f.uri]?.indices;
-      // Map the first visible row index of each contiguous change block to its hunk index.
-      final hunkStartRowToIdx = <int, int>{};
-      if (widget.onRevertHunk != null && visible.isNotEmpty) {
-        var hIdx = 0;
-        var inChange = false;
-        for (var vi = 0; vi < visible.length; vi++) {
-          final k = visible[vi].kind;
-          if (k == DiffRowKind.added || k == DiffRowKind.removed) {
-            if (!inChange) {
-              hunkStartRowToIdx[vi] = hIdx++;
-              inChange = true;
-            }
-          } else {
-            inChange = false;
-          }
-        }
-      }
-      slivers.add(
-        SliverPadding(
-          padding: hPad,
-          sliver: SliverToBoxAdapter(
-            child: _buildFileHeader(context, f),
-          ),
-        ),
+    final colors = (
+      scheme: scheme,
+      brightness: brightness,
+      added: addedBg,
+      removed: removedBg,
+    );
+    for (final file in widget.files) {
+      _appendReviewFile(
+        context,
+        file,
+        slivers,
+        hPad: hPad,
+        colors: colors,
+        gutterStyle: gutterStyle,
+        codeStyle: codeStyle,
+        rowH: rowH,
       );
-      if (!f.collapsed && f.loading) {
-        slivers.add(
-          SliverPadding(
-            padding: hPad,
-            sliver: SliverToBoxAdapter(
-              child: Container(
-                height: 44,
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  borderRadius: const BorderRadius.vertical(
-                    bottom: Radius.circular(12),
-                  ),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 13,
-                      height: 13,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.8,
-                        color: scheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Computing diff…',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      } else if (!f.collapsed && visible.isNotEmpty) {
-        slivers.add(
-          SliverPadding(
-            padding: hPad,
-            sliver: SliverList.builder(
-              itemCount: visible.length,
-              itemBuilder: (context, idx) {
-                final row = visible[idx];
-                if (row.kind == DiffRowKind.collapsed) {
-                  return _buildCollapsedBar(context, f.uri, row);
-                }
-                final hunkIdxForRow = hunkStartRowToIdx[idx];
-                final hunkAccepted = hunkIdxForRow != null &&
-                    (acceptedHunkIndices?.contains(hunkIdxForRow) ?? false);
-                final bg = switch (row.kind) {
-                  DiffRowKind.added => addedBg,
-                  DiffRowKind.removed => removedBg,
-                  _ => scheme.surface,
-                };
-                final sign = switch (row.kind) {
-                  DiffRowKind.added => '+',
-                  DiffRowKind.removed => '-',
-                  _ => ' ',
-                };
-                final signColor = switch (row.kind) {
-                  DiffRowKind.added => const Color(0xFF4CAF50),
-                  DiffRowKind.removed => scheme.error,
-                  _ => Colors.transparent,
-                };
-                final wordHiBg = switch (row.kind) {
-                  DiffRowKind.added => isDark
-                      ? const Color(0xFF2EA043).withValues(alpha: 0.42)
-                      : const Color(0xFF86EFAC),
-                  DiffRowKind.removed => isDark
-                      ? const Color(0xFFF85149).withValues(alpha: 0.42)
-                      : const Color(0xFFFCA5A5),
-                  _ => null,
-                };
-                final lineNo = row.newLine ?? row.oldLine;
-                final isCommenting = lineNo != null &&
-                    _commentTarget?.uri == f.uri &&
-                    _commentTarget?.kind == row.kind &&
-                    _commentTarget?.oldLine == row.oldLine &&
-                    _commentTarget?.newLine == row.newLine;
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (hunkIdxForRow != null && widget.onRevertHunk != null)
-                      SelectionContainer.disabled(
-                        child: Container(
-                          color: scheme.surfaceContainerLow,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 2,
-                          ),
-                          child: Wrap(
-                            alignment: WrapAlignment.spaceBetween,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 6,
-                            runSpacing: 4,
-                            children: [
-                              Text(
-                                'Hunk ${hunkIdxForRow + 1}',
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      fontSize: 10.5,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                              ),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(5),
-                                onTap: () => setState(() {
-                                  final set = _acceptedHunksByUri.putIfAbsent(
-                                    f.uri,
-                                    () => (diff: f.diff, indices: <int>{}),
-                                  ).indices;
-                                  if (!set.add(hunkIdxForRow)) {
-                                    set.remove(hunkIdxForRow);
-                                  }
-                                }),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        hunkAccepted
-                                            ? Icons.check_circle_rounded
-                                            : Icons.check_rounded,
-                                        size: 12,
-                                        color: const Color(0xFF4CAF50),
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        hunkAccepted ? 'Accepted' : 'Accept',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall
-                                            ?.copyWith(
-                                              fontSize: 10.5,
-                                              color: const Color(0xFF4CAF50),
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(5),
-                                onTap: () => widget.onRevertHunk!(f.uri, hunkIdxForRow),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.undo_rounded,
-                                        size: 12,
-                                        color: scheme.error,
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Text(
-                                        'Revert',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall
-                                            ?.copyWith(
-                                              fontSize: 10.5,
-                                              color: scheme.error,
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ColoredBox(
-                      color: scheme.surface,
-                      child: _DiffLineRow(
-                        row: row,
-                        bg: bg,
-                        wordHighlightBg: wordHiBg,
-                        hScrollOffset: _hScrollOffset,
-                        sign: sign,
-                        signColor: signColor,
-                        lineNo: lineNo,
-                        canComment: lineNo != null,
-                        isCommenting: isCommenting,
-                        brightness: brightness,
-                        lang: lang,
-                        gutterStyle: gutterStyle,
-                        codeStyle: codeStyle,
-                        height: rowH,
-                        onToggleComment: lineNo != null
-                            ? () => setState(() {
-                                  if (isCommenting) {
-                                    _commentTarget = null;
-                                  } else {
-                                    _commentTarget = (
-                                      uri: f.uri,
-                                      kind: row.kind,
-                                      oldLine: row.oldLine,
-                                      newLine: row.newLine,
-                                      lineNo: lineNo,
-                                    );
-                                    _commentCtrl.clear();
-                                    widget.onStartLineComment?.call();
-                                  }
-                                })
-                            : null,
-                      ),
-                    ),
-                    if (isCommenting)
-                      ColoredBox(
-                        color: scheme.surface,
-                        child: Container(
-                          margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: scheme.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: scheme.primary.withValues(alpha: 0.45),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: _commentCtrl,
-                                  autofocus: true,
-                                  onSubmitted: (_) => _submitComment(f),
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                  decoration: InputDecoration(
-                                    hintText: 'Comment on line $lineNo for agent…',
-                                    border: InputBorder.none,
-                                    isDense: true,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              FilledButton.tonal(
-                                onPressed: () => _submitComment(f),
-                                style: FilledButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 4,
-                                  ),
-                                ),
-                                child: const Text('Add'),
-                              ),
-                              const SizedBox(width: 2),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 15,
-                                onPressed: () =>
-                                    setState(() => _commentTarget = null),
-                                icon: const Icon(Icons.close_rounded),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-          ),
-        );
-        slivers.add(
-          SliverPadding(
-            padding: hPad,
-            sliver: SliverToBoxAdapter(
-              child: Container(
-                height: 8,
-                decoration: BoxDecoration(
-                  color: scheme.surface,
-                  borderRadius: const BorderRadius.vertical(
-                    bottom: Radius.circular(12),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: _kFileGap)));
     }
 
     if (widget.padding.bottom > 0) {
@@ -2615,6 +2449,247 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         child: CustomScrollView(
           controller: _scrollCtrl,
           slivers: slivers,
+        ),
+      ),
+    );
+  }
+}
+
+class _DiffLineComment extends StatelessWidget {
+  const _DiffLineComment({
+    required this.lineNo,
+    required this.controller,
+    required this.onSubmit,
+    required this.onCancel,
+  });
+
+  final int lineNo;
+  final TextEditingController controller;
+  final VoidCallback onSubmit;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(44, 4, 12, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.primary.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              onSubmitted: (_) => onSubmit(),
+              style: Theme.of(context).textTheme.bodySmall,
+              decoration: InputDecoration(
+                hintText: 'Comment on line $lineNo for agent…',
+                border: InputBorder.none,
+                isDense: true,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          FilledButton.tonal(
+            onPressed: onSubmit,
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            ),
+            child: const Text('Add'),
+          ),
+          const SizedBox(width: 2),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 15,
+            onPressed: onCancel,
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ReviewFileActions extends StatelessWidget {
+  const _ReviewFileActions({
+    required this.f,
+    required this.onAcceptFile,
+    required this.onRevertFile,
+    required this.onCopyPath,
+    required this.onOpenFile,
+  });
+
+  final ReviewDiffFile f;
+  final VoidCallback? onAcceptFile;
+  final VoidCallback? onRevertFile;
+  final VoidCallback onCopyPath;
+  final VoidCallback onOpenFile;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (onAcceptFile != null) ...[
+          const SizedBox(width: 6),
+          Tooltip(
+            message: f.accepted ? 'Accepted (click to unmark)' : 'Accept file',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => onAcceptFile!(),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  f.accepted ? Icons.check_circle_rounded : Icons.check_rounded,
+                  size: 14,
+                  color: f.accepted
+                      ? const Color(0xFF4CAF50)
+                      : scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (onRevertFile != null) ...[
+          const SizedBox(width: 2),
+          Tooltip(
+            message: 'Revert file changes',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => onRevertFile!(),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.undo_rounded,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Copy path',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: onCopyPath,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(
+                Icons.content_copy_rounded,
+                size: 13,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 2),
+        Tooltip(
+          message: 'Open file',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: onOpenFile,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(
+                Icons.open_in_new_rounded,
+                size: 13,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ReviewHunkActions extends StatelessWidget {
+  const _ReviewHunkActions({
+    required this.index,
+    required this.hunkAccepted,
+    required this.onAccept,
+    required this.onRevert,
+  });
+
+  final int index;
+  final bool hunkAccepted;
+  final VoidCallback onAccept;
+  final VoidCallback onRevert;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SelectionContainer.disabled(
+      child: Container(
+        color: scheme.surfaceContainerLow,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            Text(
+              'Hunk ${index + 1}',
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(fontSize: 10.5, color: scheme.onSurfaceVariant),
+            ),
+            InkWell(
+              borderRadius: BorderRadius.circular(5),
+              onTap: onAccept,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      hunkAccepted
+                          ? Icons.check_circle_rounded
+                          : Icons.check_rounded,
+                      size: 12,
+                      color: const Color(0xFF4CAF50),
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      hunkAccepted ? 'Accepted' : 'Accept',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontSize: 10.5,
+                        color: const Color(0xFF4CAF50),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            InkWell(
+              borderRadius: BorderRadius.circular(5),
+              onTap: onRevert,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.undo_rounded, size: 12, color: scheme.error),
+                    const SizedBox(width: 3),
+                    Text(
+                      'Revert',
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(fontSize: 10.5, color: scheme.error),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
