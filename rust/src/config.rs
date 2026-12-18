@@ -10,7 +10,6 @@ use serde_json::{Map, Value};
 pub const DEFAULT_IDE_VERSION: &str = "2.39.0";
 pub const DEFAULT_APP_DATA_DIR_NAME: &str = "antigravity";
 pub const LS_API_SERVER_URL: &str = "https://generativelanguage.googleapis.com";
-pub const LS_CLOUD_CODE_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub const LS_SERVICE: &str = "exa.language_server_pb.LanguageServerService";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,8 +80,6 @@ pub struct ClientSettings {
     pub execution_mode: String,
     #[serde(default = "default_true")]
     pub kill_on_exit_job: bool,
-    #[serde(default)]
-    pub alpha_channel_override: bool,
     #[serde(default = "default_conversation_width")]
     pub conversation_width: String,
     #[serde(default = "default_true")]
@@ -155,7 +152,6 @@ impl Default for ClientSettings {
             notify_sound: false,
             execution_mode: default_execution_mode(),
             kill_on_exit_job: true,
-            alpha_channel_override: false,
             conversation_width: default_conversation_width(),
             show_context_window: true,
         }
@@ -322,7 +318,9 @@ pub fn save_settings(
         .iter()
         .filter(|(key, value)| before_value.get(*key) != Some(*value))
         .collect::<Vec<_>>();
-    if changes.is_empty() {
+    let has_changes = !changes.is_empty();
+    let removed_retired_setting = document.remove("alphaChannelOverride").is_some();
+    if !has_changes && !removed_retired_setting {
         return Ok(settings);
     }
 
@@ -344,7 +342,8 @@ pub fn save_settings(
     }
 
     settings = serde_json::from_value(Value::Object(document.clone())).map_err(invalid_settings)?;
-    if settings.active_account_id != "default"
+    if has_changes
+        && settings.active_account_id != "default"
         && !settings.accounts.iter().any(|a| a.id == settings.active_account_id)
     {
         settings.active_account_id = default_account_id();
@@ -807,8 +806,6 @@ pub fn build_ls_args(
         app_data_dir.to_string(),
         "--api_server_url".to_string(),
         LS_API_SERVER_URL.to_string(),
-        "--cloud_code_endpoint".to_string(),
-        LS_CLOUD_CODE_ENDPOINT.to_string(),
         "--enable_sidecars".to_string(),
     ];
     if let Some(dir) = gemini_dir.filter(|s| !s.trim().is_empty()) {
@@ -827,6 +824,7 @@ mod tests {
         let args = build_ls_args("2.39.0", 0, "antigravity", None);
         assert!(args.contains(&"--standalone".to_string()));
         assert!(args.contains(&"--enable_sidecars".to_string()));
+        assert!(!args.iter().any(|arg| arg == "--cloud_code_endpoint"));
         assert!(!args.contains(&"--gemini_dir".to_string()));
         let idx = args
             .iter()

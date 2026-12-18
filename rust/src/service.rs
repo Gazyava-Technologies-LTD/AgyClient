@@ -464,14 +464,6 @@ impl AgyService {
         .map(|p| p.to_string_lossy().to_string())
     }
 
-    pub fn get_alpha_gate_status(&self) -> crate::alpha_patch::AlphaGateStatus {
-        crate::alpha_patch::AlphaGateStatus {
-            state: "read_only".to_string(),
-            can_restore: false,
-            binary_path: self.discover_binary(),
-        }
-    }
-
     fn resolve_profile_isolation(
         &self,
         profile_id: Option<&str>,
@@ -693,7 +685,6 @@ impl AgyService {
                 gemini_dir,
                 force_file_storage,
                 settings.kill_on_exit_job,
-                settings.alpha_channel_override,
                 on_event,
                 async {
                     let _ = cancelled.wait_for(|cancelled| *cancelled).await;
