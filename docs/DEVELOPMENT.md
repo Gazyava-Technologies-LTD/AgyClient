@@ -15,7 +15,8 @@
   ```
 
 ### Linux / macOS
-- Стандартный C/C++ тулчейн (`clang`, `cmake`, `ninja-build`, `pkg-config`, GTK3 dev-пакеты на Linux; Xcode Command Line Tools на macOS).
+- На Debian и Ubuntu для сборки и тестов установите `clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev`. Заголовки GTK 3, X11 и Xi нужны хуку нативной сборки `cnativeapi`, от которого зависит `window_manager`.
+- На macOS установите Xcode Command Line Tools.
 
 ### Опционально (для панели Sidecars)
 - `adb` и `emulator` (Android SDK Platform-Tools / Emulator) в `PATH` — для **Android Device Hub**.
@@ -47,24 +48,24 @@ agy_client.exe --workspace file:///path/to/project
 
 ## Проверки качества
 
-Перед отправкой изменений в репозиторий выполните:
+Перед отправкой изменений выполните из корня репозитория:
 
 ```powershell
 # Rust
-cd rust
-cargo +stable-x86_64-pc-windows-msvc clippy --all-targets -- -D warnings
-cargo +stable-x86_64-pc-windows-msvc test --lib
-cargo +stable-x86_64-pc-windows-msvc build --release
-cd ..
+cargo test --locked --manifest-path rust/Cargo.toml
+cargo clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 
 # Flutter / Dart
-flutter analyze
-flutter test -r expanded
-cd packages/kequi
-flutter pub get
-flutter analyze
-flutter test
-cd ../..
+flutter pub get --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub
+```
+
+Проверки отдельного пакета Kequi и снимка зависимостей Nix запустите в Bash. Для сравнения снимка нужны `yq` v4 и `jq`.
+
+```bash
+(cd packages/kequi && flutter pub get && flutter analyze --no-pub && flutter test --no-pub)
+diff -u <(yq -o=json '.' pubspec.lock | jq -S .) <(jq -S . nix/pubspec.lock.json)
 ```
 
 Если в релизной сборке под Windows добавлялись или менялись иконки Material, перед `flutter build windows` удалите кэш `build/flutter_assets`, чтобы `--tree-shake-icons` пересобрал шрифт иконок.

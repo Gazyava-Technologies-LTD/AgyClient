@@ -75,6 +75,8 @@ Build Rust first so [CMake](windows/CMakeLists.txt) can copy `agy_core.dll` next
 <details>
 <summary>Linux and macOS development builds</summary>
 
+macOS is not built or tested in CI.
+
 Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup) or [macOS](https://docs.flutter.dev/platform-integration/macos/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
 
 From the repository root, run the following commands. On macOS, replace `linux` with `macos`.
