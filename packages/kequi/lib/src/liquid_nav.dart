@@ -1,4 +1,4 @@
-﻿import 'dart:math' as math;
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -499,25 +499,32 @@ class _KequiLiquidBottomNavState extends State<KequiLiquidBottomNav>
             final jumpShare = widget.jumpTabIndex == null
                 ? 0.0
                 : 1 - (page - widget.jumpTabIndex!).abs().clamp(0.0, 1.0);
-            final leftSide = (look.jumpWidth + look.sideGap) * jumpShare;
+            final leftSide =
+                (look.jumpWidth + look.sideGap) * math.max(jumpShare, jumpT);
             final rightSide = (look.plusWidth + look.sideGap) * (1 - absorbed);
-            final budgets = _labelBudgets(
-              ts,
-              width -
-                  2 * FloatingBar.margin -
-                  leftSide -
-                  rightSide -
-                  _seam * (_count - 1),
+            final seams = _seam * (_count - 1);
+            final maxStripWidth = math.max(
+              0.0,
+              width - 2 * FloatingBar.margin - leftSide - rightSide,
             );
+            final maxTabsWidth = math.max(0.0, maxStripWidth - seams);
+            final budgets = _labelBudgets(ts, maxTabsWidth);
             // ÑˆÐ¸Ñ€Ð¸Ð½Ð° Ð±ÐµÑ€Ñ‘Ñ‚ Ð¸ Ð¿ÐµÑ€ÐµÐ»Ñ‘Ñ‚ Ð¿Ñ€ÑƒÐ¶Ð¸Ð½Ñ‹: Ð²Ñ‹Ð±Ñ€Ð°Ð½Ð½Ð°Ñ Ñ‡ÑƒÑ‚ÑŒ ÑˆÐ¸Ñ€Ðµ Ð½ÑƒÐ¶Ð½Ð¾Ð³Ð¾, Ð±Ñ‹Ð²ÑˆÐ°Ñ Ñ‡ÑƒÑ‚ÑŒ ÑƒÐ¶Ðµ
-            final widths = [
+            final rawWidths = <double>[
               for (var i = 0; i < _count; i++)
                 _tabWidth +
                     _ctrls[i].value.clamp(-0.25, 1.25) *
                         (_grow + math.min(labels[i], budgets[i])),
             ];
+            final rawTabsWidth = rawWidths.fold<double>(0.0, (a, b) => a + b);
+            final tabScale = rawTabsWidth > maxTabsWidth && rawTabsWidth > 0
+                ? maxTabsWidth / rawTabsWidth
+                : 1.0;
+            final widths = tabScale == 1.0
+                ? rawWidths
+                : <double>[for (final w in rawWidths) w * tabScale];
             final stripWidth =
-                widths.fold(0.0, (a, b) => a + b) + _seam * (_count - 1);
+                widths.fold<double>(0.0, (a, b) => a + b) + seams;
 
             final restY =
                 box.maxHeight -
@@ -538,10 +545,12 @@ class _KequiLiquidBottomNavState extends State<KequiLiquidBottomNav>
 
             // Ñ€Ð°ÑÐºÐ»Ð°Ð´ÐºÐ° ÑÐ»ÐµÐ²Ð° Ð½Ð°Ð¿Ñ€Ð°Ð²Ð¾, Ð² RTL Ð·ÐµÑ€ÐºÐ°Ð»Ð¸Ð¼ Ñ†ÐµÐ»Ð¸ÐºÐ¾Ð¼
             final centered = (width - stripWidth) / 2;
-            final left = math.min(
-              math.max(centered, FloatingBar.margin + leftSide),
+            final minLeft = FloatingBar.margin + leftSide;
+            final maxLeft = math.max(
+              minLeft,
               width - FloatingBar.margin - rightSide - stripWidth,
             );
+            final left = centered.clamp(minLeft, maxLeft);
             Rect place(double x, double y, double w, double h) =>
                 Rect.fromLTWH(rtl ? width - x - w : x, y, w, h);
 
@@ -575,10 +584,9 @@ class _KequiLiquidBottomNavState extends State<KequiLiquidBottomNav>
             final strip = tabs.reduce((a, b) => a.expandToInclude(b));
 
             final grab = _grab.value.clamp(0.0, 1.0);
-            final finger = _finger.value.clamp(
-              strip.left + 24,
-              strip.right - 24,
-            );
+            final finger = strip.width <= 48
+                ? strip.center.dx
+                : _finger.value.clamp(strip.left + 24, strip.right - 24);
             // ÑƒÐ²ÐµÐ»Ð¸Ñ‡ÐµÐ½Ð¸Ðµ Ð½Ðµ ÑÐºÐ°Ñ‡ÐºÐ¾Ð¼ Ð¿Ð¾ Ð³Ñ€Ð°Ð½Ð¸Ñ†Ðµ Ð²ÐºÐ»Ð°Ð´ÐºÐ¸: Ð·Ð° ÐµÑ‘ ÐºÑ€Ð°ÐµÐ¼ Ð³Ð°ÑÐ½ÐµÑ‚ Ð½Ð° ~30 dp
             final hovers = [
               for (final r in tabs)

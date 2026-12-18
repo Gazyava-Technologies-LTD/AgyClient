@@ -8,10 +8,11 @@ const String kPresetAuto = 'AGENT_PERMISSION_PRESET_AUTO';
 const String kPresetTurbo = 'AGENT_PERMISSION_PRESET_TURBO';
 
 /// Antigravity 2.0 local permissions selector (`Request Review` / `Auto` / `Turbo`)
-/// anchored to its composer pill via [OverlayPortal] + [CompositedTransformTarget/Follower].
+/// anchored to its composer pill within the nearest overlay.
 class PermissionPickerButton extends StatefulWidget {
   const PermissionPickerButton({
     super.key,
+    this.compact = false,
     required this.effectivePreset,
     required this.globalPreset,
     required this.onSelected,
@@ -21,12 +22,13 @@ class PermissionPickerButton extends StatefulWidget {
   final String globalPreset;
   final ValueChanged<String> onSelected;
 
+  final bool compact;
+
   @override
   State<PermissionPickerButton> createState() => _PermissionPickerButtonState();
 }
 
 class _PermissionPickerButtonState extends State<PermissionPickerButton> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
 
   void _toggle() {
@@ -50,55 +52,76 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
     final scheme = Theme.of(context).colorScheme;
     final meta = _metaFor(widget.effectivePreset);
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: _toggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(meta.icon, size: 15, color: scheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Text(
-                    meta.label,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w500,
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context, layoutInfo),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _toggle,
+          child: widget.compact
+              ? Tooltip(
+                  message: meta.label,
+                  child: SizedBox.square(
+                    dimension: 32,
+                    child: Center(
+                      child: Icon(
+                        meta.icon,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(meta.icon, size: 15, color: scheme.onSurfaceVariant),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          meta.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w500,
+                              ),
                         ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        _portalCtrl.isShowing
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    _portalCtrl.isShowing
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
-          ),
+                ),
         ),
       ),
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final scheme = Theme.of(context).colorScheme;
-    const items = [
-      kPresetRequestReview,
-      kPresetAuto,
-      kPresetTurbo,
-    ];
+    const items = [kPresetRequestReview, kPresetAuto, kPresetTurbo];
 
     return Stack(
       children: [
@@ -108,23 +131,24 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
             onTap: _close,
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topRight,
-          followerAnchor: Alignment.bottomRight,
-          offset: const Offset(0, -10),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
+          alignRight: true,
           child: PopoverMotion(
             alignment: Alignment.bottomRight,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 332, maxWidth: 348),
+              constraints: const BoxConstraints(
+                minWidth: 332,
+                maxWidth: 348,
+                maxHeight: 420,
+              ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
                 elevation: 12,
                 shadowColor: Colors.black.withValues(alpha: 0.4),
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(8),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -178,11 +202,15 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             meta.label,
-                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
                                   fontWeight: FontWeight.w600,
                                   color: selected
                                       ? scheme.onSecondaryContainer
@@ -190,7 +218,6 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                                 ),
                           ),
                           if (isFromSettings) ...[
-                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 7,
@@ -203,15 +230,19 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    'From settings',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(
-                                          fontSize: 10.5,
-                                          color: scheme.onSurfaceVariant,
-                                        ),
+                                  Flexible(
+                                    child: Text(
+                                      'From settings',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall
+                                          ?.copyWith(
+                                            fontSize: 10.5,
+                                            color: scheme.onSurfaceVariant,
+                                          ),
+                                    ),
                                   ),
                                   const SizedBox(width: 3),
                                   Icon(
@@ -229,9 +260,9 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                       Text(
                         meta.description,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              height: 1.3,
-                            ),
+                          color: scheme.onSurfaceVariant,
+                          height: 1.3,
+                        ),
                       ),
                     ],
                   ),
@@ -249,22 +280,22 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
   }
 
   _PresetMeta _metaFor(String preset) => switch (preset) {
-        kPresetRequestReview => const _PresetMeta(
-            label: 'Request Review',
-            description: 'Run commands in sandbox; ask before sensitive operations.',
-            icon: Icons.lock_outline_rounded,
-          ),
-        kPresetTurbo => const _PresetMeta(
-            label: 'Turbo',
-            description: 'Run all commands without restrictions.',
-            icon: Icons.gpp_maybe_outlined,
-          ),
-        _ => const _PresetMeta(
-            label: 'Auto',
-            description: 'Automatically decide if commands run.',
-            icon: Icons.shield_outlined,
-          ),
-      };
+    kPresetRequestReview => const _PresetMeta(
+      label: 'Request Review',
+      description: 'Run commands in sandbox; ask before sensitive operations.',
+      icon: Icons.lock_outline_rounded,
+    ),
+    kPresetTurbo => const _PresetMeta(
+      label: 'Turbo',
+      description: 'Run all commands without restrictions.',
+      icon: Icons.gpp_maybe_outlined,
+    ),
+    _ => const _PresetMeta(
+      label: 'Auto',
+      description: 'Automatically decide if commands run.',
+      icon: Icons.shield_outlined,
+    ),
+  };
 }
 
 class _PresetMeta {

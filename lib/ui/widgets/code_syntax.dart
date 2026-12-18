@@ -797,7 +797,8 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
   final Set<int> _expandedHunks = {};
   final Map<int, ({int top, int bottom})> _partialHunks = {};
   late ComputedDiff _diff;
-  int? _commentingLine;
+  ({DiffRowKind kind, int? oldLine, int? newLine, int lineNo})?
+      _commentTarget;
   final TextEditingController _commentCtrl = TextEditingController();
 
   @override
@@ -822,7 +823,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
         oldWidget.filePath != widget.filePath) {
       _expandedHunks.clear();
       _partialHunks.clear();
-      _commentingLine = null;
+      _commentTarget = null;
       _diff = widget.precomputedDiff ??
           computeUnifiedDiff(widget.original, widget.modified);
     }
@@ -843,13 +844,13 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
   }
 
   void _submitComment() {
-    final line = _commentingLine;
+    final target = _commentTarget;
     final text = _commentCtrl.text.trim();
-    if (line != null && text.isNotEmpty) {
-      widget.onAddLineComment?.call(line, text);
+    if (target != null && text.isNotEmpty) {
+      widget.onAddLineComment?.call(target.lineNo, text);
     }
     setState(() {
-      _commentingLine = null;
+      _commentTarget = null;
       _commentCtrl.clear();
     });
   }
@@ -896,32 +897,38 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
               ],
               Icon(badge.icon, size: 15, color: badge.color),
               const SizedBox(width: 7),
-              Flexible(
-                flex: 0,
-                child: Text(
-                  fileName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurface,
-                  ),
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      flex: 2,
+                      child: Text(
+                        fileName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (dirPath.isNotEmpty) ...[
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          dirPath,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color:
+                                scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              if (dirPath.isNotEmpty) ...[
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    dirPath,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                    ),
-                  ),
-                ),
-              ] else
-                const Spacer(),
               const SizedBox(width: 8),
               if (_diff.addedCount > 0)
                 Text(
@@ -1116,7 +1123,10 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
     };
     final lineNo = row.newLine ?? row.oldLine;
     final canComment = widget.onAddLineComment != null && lineNo != null;
-    final isCommenting = canComment && _commentingLine == lineNo;
+    final isCommenting = canComment &&
+        _commentTarget?.kind == row.kind &&
+        _commentTarget?.oldLine == row.oldLine &&
+        _commentTarget?.newLine == row.newLine;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1136,10 +1146,15 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
           codeStyle: codeStyle,
           onToggleComment: canComment
               ? () => setState(() {
-                    if (_commentingLine == lineNo) {
-                      _commentingLine = null;
+                    if (isCommenting) {
+                      _commentTarget = null;
                     } else {
-                      _commentingLine = lineNo;
+                      _commentTarget = (
+                        kind: row.kind,
+                        oldLine: row.oldLine,
+                        newLine: row.newLine,
+                        lineNo: lineNo,
+                      );
                       _commentCtrl.clear();
                     }
                   })
@@ -1187,7 +1202,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   iconSize: 15,
-                  onPressed: () => setState(() => _commentingLine = null),
+                  onPressed: () => setState(() => _commentTarget = null),
                   icon: const Icon(Icons.close_rounded),
                 ),
               ],
@@ -1299,6 +1314,7 @@ class HighlightedCodeViewer extends StatefulWidget {
     this.highlightStartLine,
     this.highlightEndLine,
     this.addedLineNumbers = const {},
+    this.onStartLineComment,
     this.onAddLineComment,
   });
 
@@ -1308,6 +1324,7 @@ class HighlightedCodeViewer extends StatefulWidget {
   final int? highlightStartLine;
   final int? highlightEndLine;
   final Set<int> addedLineNumbers;
+  final VoidCallback? onStartLineComment;
   final void Function(int lineNumber, String comment)? onAddLineComment;
 
   @override
@@ -1446,6 +1463,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                                         } else {
                                           _commentingLine = lineNo;
                                           _commentCtrl.clear();
+                                          widget.onStartLineComment?.call();
                                         }
                                       }),
                               child: SizedBox(
@@ -1671,18 +1689,21 @@ class _DiffLineRowState extends State<_DiffLineRow> {
             const SizedBox(width: 4),
             Expanded(
               child: ClipRect(
-                child: widget.hScrollOffset == null
-                    ? codeWidget
-                    : ValueListenableBuilder<double>(
-                        valueListenable: widget.hScrollOffset!,
-                        child: codeWidget,
-                        builder: (_, dx, child) => dx == 0
-                            ? child!
-                            : Transform.translate(
-                                offset: Offset(-dx, 0),
-                                child: child,
-                              ),
-                      ),
+                child: UnconstrainedBox(
+                  alignment: Alignment.centerLeft,
+                  constrainedAxis: Axis.vertical,
+                  clipBehavior: Clip.hardEdge,
+                  child: widget.hScrollOffset == null
+                      ? codeWidget
+                      : ValueListenableBuilder<double>(
+                          valueListenable: widget.hScrollOffset!,
+                          child: codeWidget,
+                          builder: (_, dx, child) => Transform.translate(
+                            offset: Offset(-dx, 0),
+                            child: child,
+                          ),
+                        ),
+                ),
               ),
             ),
           ],
@@ -1731,6 +1752,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
     required this.onOpenFile,
     required this.onCopyPath,
     required this.onAddLineComment,
+    this.onStartLineComment,
     this.onAcceptFile,
     this.onRevertFile,
     this.onRevertHunk,
@@ -1744,6 +1766,7 @@ class VirtualizedReviewDiffList extends StatefulWidget {
   final ValueChanged<String> onToggleFileCollapse;
   final ValueChanged<String> onOpenFile;
   final ValueChanged<String> onCopyPath;
+  final VoidCallback? onStartLineComment;
   final void Function(String uri, String filePath, int lineNumber, String comment)
       onAddLineComment;
   final ValueChanged<String>? onAcceptFile;
@@ -1768,8 +1791,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   final Map<String, Map<int, ({int top, int bottom})>> _partialHunksByUri = {};
   final Map<String, ({ComputedDiff diff, Set<int> indices})>
       _acceptedHunksByUri = {};
-  String? _commentingUri;
-  int? _commentingLine;
+  ({
+    String uri,
+    DiffRowKind kind,
+    int? oldLine,
+    int? newLine,
+    int lineNo,
+  })? _commentTarget;
   final TextEditingController _commentCtrl = TextEditingController();
   final ValueNotifier<double> _hScrollOffset = ValueNotifier<double>(0.0);
 
@@ -1800,6 +1828,23 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       _expandedHunksByUri.clear();
       _partialHunksByUri.clear();
     }
+    if (_commentTarget != null) {
+      final target = _commentTarget!;
+      final stillValid = widget.files.any(
+        (f) =>
+            f.uri == target.uri &&
+            !f.collapsed &&
+            f.diff.rawRows.any(
+              (r) =>
+                  r.kind == target.kind &&
+                  r.oldLine == target.oldLine &&
+                  r.newLine == target.newLine,
+            ),
+      );
+      if (!stillValid) {
+        _commentTarget = null;
+      }
+    }
   }
 
   @override
@@ -1819,6 +1864,42 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       expandedHunks: _expandedHunksByUri[f.uri] ?? const {},
       partialHunkExpansions: _partialHunksByUri[f.uri] ?? const {},
     );
+  }
+
+  double _maxHorizontalScroll(BuildContext context) {
+    var longest = '';
+    for (final f in widget.files) {
+      if (f.collapsed) continue;
+      for (final r in f.diff.rawRows) {
+        if (r.text.length > longest.length) {
+          longest = r.text;
+        }
+      }
+    }
+    if (longest.isEmpty) return 0.0;
+    final baseStyle = DefaultTextStyle.of(context).style.merge(
+          TextStyle(
+            fontFamily: 'Consolas',
+            fontSize: widget.fontSize,
+            height: 1.45,
+          ),
+        );
+    final painter = TextPainter(
+      text: TextSpan(text: longest, style: baseStyle),
+      maxLines: 1,
+      textDirection: Directionality.maybeOf(context) ?? TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final contentWidth = painter.width;
+    painter.dispose();
+
+    final boxWidth = (context.findRenderObject() as RenderBox?)?.size.width;
+    if (boxWidth == null || !boxWidth.isFinite) {
+      return math.max(1600.0, contentWidth);
+    }
+    final viewportCodeWidth =
+        math.max(0.0, boxWidth - widget.padding.horizontal - 74.0);
+    return math.max(0.0, contentWidth - viewportCodeWidth + 24.0);
   }
 
   /// Smoothly scrolls to [uri] in O(N_files) using exact row/header heights
@@ -1858,14 +1939,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   }
 
   void _submitComment(ReviewDiffFile file) {
-    final line = _commentingLine;
+    final target = _commentTarget;
     final text = _commentCtrl.text.trim();
-    if (line != null && text.isNotEmpty) {
-      widget.onAddLineComment(file.uri, file.filePath, line, text);
+    if (target != null && target.uri == file.uri && text.isNotEmpty) {
+      widget.onAddLineComment(file.uri, file.filePath, target.lineNo, text);
     }
     setState(() {
-      _commentingUri = null;
-      _commentingLine = null;
+      _commentTarget = null;
       _commentCtrl.clear();
     });
   }
@@ -1900,32 +1980,38 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                 const SizedBox(width: 4),
                 Icon(badge.icon, size: 15, color: badge.color),
                 const SizedBox(width: 7),
-                Flexible(
-                  flex: 0,
-                  child: Text(
-                    f.fileName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurface,
-                    ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        flex: 2,
+                        child: Text(
+                          f.fileName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurface,
+                          ),
+                        ),
+                      ),
+                      if (f.displayDir.isNotEmpty) ...[
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            f.displayDir,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.labelSmall?.copyWith(
+                              color:
+                                  scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                if (f.displayDir.isNotEmpty) ...[
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      f.displayDir,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                      ),
-                    ),
-                  ),
-                ] else
-                  const Spacer(),
                 const SizedBox(width: 8),
                 if (f.diff.addedCount > 0)
                   Text(
@@ -2281,8 +2367,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   _ => null,
                 };
                 final lineNo = row.newLine ?? row.oldLine;
-                final isCommenting =
-                    lineNo != null && _commentingUri == f.uri && _commentingLine == lineNo;
+                final isCommenting = lineNo != null &&
+                    _commentTarget?.uri == f.uri &&
+                    _commentTarget?.kind == row.kind &&
+                    _commentTarget?.oldLine == row.oldLine &&
+                    _commentTarget?.newLine == row.newLine;
 
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2296,7 +2385,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                             horizontal: 10,
                             vertical: 2,
                           ),
-                          child: Row(
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 4,
                             children: [
                               Text(
                                 'Hunk ${hunkIdxForRow + 1}',
@@ -2305,7 +2398,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                                       color: scheme.onSurfaceVariant,
                                     ),
                               ),
-                              const Spacer(),
                               InkWell(
                                 borderRadius: BorderRadius.circular(5),
                                 onTap: () => setState(() {
@@ -2347,7 +2439,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 6),
                               InkWell(
                                 borderRadius: BorderRadius.circular(5),
                                 onTap: () => widget.onRevertHunk!(f.uri, hunkIdxForRow),
@@ -2402,14 +2493,18 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                         height: rowH,
                         onToggleComment: lineNo != null
                             ? () => setState(() {
-                                  if (_commentingUri == f.uri &&
-                                      _commentingLine == lineNo) {
-                                    _commentingUri = null;
-                                    _commentingLine = null;
+                                  if (isCommenting) {
+                                    _commentTarget = null;
                                   } else {
-                                    _commentingUri = f.uri;
-                                    _commentingLine = lineNo;
+                                    _commentTarget = (
+                                      uri: f.uri,
+                                      kind: row.kind,
+                                      oldLine: row.oldLine,
+                                      newLine: row.newLine,
+                                      lineNo: lineNo,
+                                    );
                                     _commentCtrl.clear();
+                                    widget.onStartLineComment?.call();
                                   }
                                 })
                             : null,
@@ -2462,10 +2557,8 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                               IconButton(
                                 visualDensity: VisualDensity.compact,
                                 iconSize: 15,
-                                onPressed: () => setState(() {
-                                  _commentingUri = null;
-                                  _commentingLine = null;
-                                }),
+                                onPressed: () =>
+                                    setState(() => _commentTarget = null),
                                 icon: const Icon(Icons.close_rounded),
                               ),
                             ],
@@ -2512,7 +2605,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
               ? signal.scrollDelta.dx
               : (isShift ? signal.scrollDelta.dy : 0.0);
           if (dx != 0) {
-            _hScrollOffset.value = (_hScrollOffset.value + dx).clamp(0.0, 1600.0);
+            final maxScroll = _maxHorizontalScroll(context);
+            _hScrollOffset.value =
+                (_hScrollOffset.value + dx).clamp(0.0, maxScroll);
           }
         }
       },

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import 'chat_composer_shortcuts.dart';
 
 class _PaletteAction {
   const _PaletteAction({
@@ -81,16 +82,20 @@ class _CommandPaletteDialog extends StatefulWidget {
 }
 
 class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
+  static const _maxFilteredResults = 24;
+
   final TextEditingController _queryCtrl = TextEditingController();
   final FocusNode _focusNode = FocusNode();
+  final List<GlobalKey> _rowKeys = List.generate(
+    _maxFilteredResults,
+    (_) => GlobalKey(),
+  );
   int _selected = 0;
+  bool _executing = false;
 
   @override
   void initState() {
     super.initState();
-    _queryCtrl.addListener(() {
-      if (mounted) setState(() => _selected = 0);
-    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
     });
@@ -152,52 +157,79 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     ];
 
     for (final conv in ctrl.conversations) {
-      items.add(_PaletteAction(
-        category: conv.isCloud ? 'Cloud' : 'Chat',
-        title: conv.title,
-        subtitle: [
-          if (conv.workspaceName.isNotEmpty) conv.workspaceName,
-          if (conv.shortAgeLabel.isNotEmpty) conv.shortAgeLabel,
-        ].join(' · '),
-        icon: conv.isCloud
-            ? Icons.cloud_outlined
-            : Icons.chat_bubble_outline_rounded,
-        onSelect: () => widget.onSelectConversation(conv.cascadeId),
-      ));
+      items.add(
+        _PaletteAction(
+          category: conv.isCloud ? 'Cloud' : 'Chat',
+          title: conv.title,
+          subtitle: [
+            if (conv.workspaceName.isNotEmpty) conv.workspaceName,
+            if (conv.shortAgeLabel.isNotEmpty) conv.shortAgeLabel,
+          ].join(' · '),
+          icon: conv.isCloud
+              ? Icons.cloud_outlined
+              : Icons.chat_bubble_outline_rounded,
+          onSelect: () => widget.onSelectConversation(conv.cascadeId),
+        ),
+      );
     }
 
     for (final proj in ctrl.projects) {
-      items.add(_PaletteAction(
-        category: 'Project',
-        title: proj.name,
-        subtitle: '${proj.conversationIds.length} conversations',
-        icon: proj.isCloud ? Icons.cloud_queue_rounded : Icons.folder_outlined,
-        onSelect: () => widget.onSelectProject(proj),
-      ));
+      items.add(
+        _PaletteAction(
+          category: 'Project',
+          title: proj.name,
+          subtitle: '${proj.conversationIds.length} conversations',
+          icon: proj.isCloud
+              ? Icons.cloud_queue_rounded
+              : Icons.folder_outlined,
+          onSelect: () => widget.onSelectProject(proj),
+        ),
+      );
     }
 
     for (final entry in ctrl.dirEntries) {
       if (entry.isDirectory) continue;
-      items.add(_PaletteAction(
-        category: 'File',
-        title: entry.name,
-        subtitle: fileUriToPath(entry.uri),
-        icon: Icons.description_outlined,
-        onSelect: () => widget.onOpenFile(entry.uri),
-      ));
+      items.add(
+        _PaletteAction(
+          category: 'File',
+          title: entry.name,
+          subtitle: fileUriToPath(entry.uri),
+          icon: Icons.description_outlined,
+          onSelect: () => widget.onOpenFile(entry.uri),
+        ),
+      );
     }
 
     if (q.isEmpty) return items.take(18).toList();
     return items
-        .where((it) =>
-            it.title.toLowerCase().contains(q) ||
-            it.subtitle.toLowerCase().contains(q) ||
-            it.category.toLowerCase().contains(q))
-        .take(24)
+        .where(
+          (it) =>
+              it.title.toLowerCase().contains(q) ||
+              it.subtitle.toLowerCase().contains(q) ||
+              it.category.toLowerCase().contains(q),
+        )
+        .take(_maxFilteredResults)
         .toList();
   }
 
+  void _select(int index, {required bool forward}) {
+    setState(() => _selected = index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _selected != index) return;
+      final row = _rowKeys[index].currentContext;
+      if (row == null) return;
+      Scrollable.ensureVisible(
+        row,
+        alignmentPolicy: forward
+            ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+            : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    });
+  }
+
   void _execute(_PaletteAction item) {
+    if (_executing || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _executing = true;
     Navigator.of(context).pop();
     item.onSelect();
   }
@@ -226,17 +258,26 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
               if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
                 return KeyEventResult.ignored;
               }
+              if (event.logicalKey == LogicalKeyboardKey.tab) {
+                return KeyEventResult.handled;
+              }
+              if (isImeComposing(_queryCtrl.value)) {
+                return KeyEventResult.ignored;
+              }
               if (items.isNotEmpty) {
                 if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                  setState(() => _selected = (safeIdx + 1) % items.length);
+                  final next = (safeIdx + 1) % items.length;
+                  _select(next, forward: next > safeIdx);
                   return KeyEventResult.handled;
                 }
                 if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                  setState(() => _selected = (safeIdx - 1 + items.length) % items.length);
+                  final next = (safeIdx - 1 + items.length) % items.length;
+                  _select(next, forward: next > safeIdx);
                   return KeyEventResult.handled;
                 }
-                if (event.logicalKey == LogicalKeyboardKey.enter ||
-                    event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+                if (event is KeyDownEvent &&
+                    (event.logicalKey == LogicalKeyboardKey.enter ||
+                        event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
                   _execute(items[safeIdx]);
                   return KeyEventResult.handled;
                 }
@@ -260,9 +301,11 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                         child: TextField(
                           controller: _queryCtrl,
                           focusNode: _focusNode,
+                          onChanged: (_) => _select(0, forward: false),
                           style: textTheme.bodyMedium,
                           decoration: InputDecoration(
-                            hintText: 'Search chats, projects, files, or commands…',
+                            hintText:
+                                'Search chats, projects, files, or commands…',
                             hintStyle: textTheme.bodyMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
@@ -306,91 +349,99 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                             ),
                           ),
                         )
-                      : ListView.builder(
-                          shrinkWrap: true,
+                      : SingleChildScrollView(
                           padding: const EdgeInsets.symmetric(vertical: 6),
-                          itemCount: items.length,
-                          itemBuilder: (context, index) {
-                            final item = items[index];
-                            final active = index == safeIdx;
-                            return InkWell(
-                              onTap: () => _execute(item),
-                              onHover: (hovering) {
-                                if (hovering && _selected != index) {
-                                  setState(() => _selected = index);
-                                }
-                              },
-                              child: Container(
-                                color: active
-                                    ? scheme.surfaceContainerHighest
-                                        .withValues(alpha: 0.75)
-                                    : Colors.transparent,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 9,
+                          child: Column(
+                            children: [
+                              for (final (index, item) in items.indexed)
+                                _buildResult(
+                                  context,
+                                  item,
+                                  index,
+                                  active: index == safeIdx,
                                 ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      item.icon,
-                                      size: 16,
-                                      color: active
-                                          ? scheme.primary
-                                          : scheme.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            item.title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.bodySmall?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                              color: scheme.onSurface,
-                                            ),
-                                          ),
-                                          if (item.subtitle.isNotEmpty)
-                                            Text(
-                                              item.subtitle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: textTheme.labelSmall?.copyWith(
-                                                color: scheme.onSurfaceVariant,
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: scheme.surfaceContainer,
-                                        borderRadius: BorderRadius.circular(999),
-                                      ),
-                                      child: Text(
-                                        item.category,
-                                        style: textTheme.labelSmall?.copyWith(
-                                          fontSize: 10.5,
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
+                            ],
+                          ),
                         ),
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResult(
+    BuildContext context,
+    _PaletteAction item,
+    int index, {
+    required bool active,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return MouseRegion(
+      key: _rowKeys[index],
+      onHover: (_) {
+        if (_selected != index) setState(() => _selected = index);
+      },
+      child: InkWell(
+        canRequestFocus: false,
+        onTap: () => _execute(item),
+        child: Container(
+          color: active
+              ? scheme.surfaceContainerHighest.withValues(alpha: 0.75)
+              : Colors.transparent,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          child: Row(
+            children: [
+              Icon(
+                item.icon,
+                size: 16,
+                color: active ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    if (item.subtitle.isNotEmpty)
+                      Text(
+                        item.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  item.category,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontSize: 10.5,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

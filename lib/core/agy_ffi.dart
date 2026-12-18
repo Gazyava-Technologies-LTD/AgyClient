@@ -28,6 +28,7 @@ abstract class AgyCoreBackend {
   List<String> getServerLogs();
   ClientSettings getClientSettings();
   ClientSettings saveClientSettings(ClientSettings settings);
+  ClientSettings saveClientSettingsChanges(ClientSettings previous, ClientSettings next);
   void rpcAsync(String requestId, String service, String method, Map<String, dynamic> body);
   void startStream(String streamId, String service, String method, Map<String, dynamic> body);
   void stopStream(String streamId);
@@ -70,6 +71,9 @@ class AgyCoreFfi implements AgyCoreBackend {
     _serverLogs = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_logs');
     _getSettings = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_client_settings');
     _saveSettings = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_save_client_settings');
+    _saveSettingsChanges = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+      'agy_core_save_client_settings_changes',
+    );
     _rpcAsync = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_rpc_async');
     _streamStart = _lib.lookupFunction<_Str4Native, _Str4Dart>('agy_core_stream_start');
     _streamStop = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_stream_stop');
@@ -91,6 +95,7 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _NoArgDart _serverLogs;
   late final _NoArgDart _getSettings;
   late final _Str1Dart _saveSettings;
+  late final _Str1Dart _saveSettingsChanges;
   late final _Str4Dart _rpcAsync;
   late final _Str4Dart _streamStart;
   late final _Str1Dart _streamStop;
@@ -241,6 +246,15 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
+  ClientSettings saveClientSettingsChanges(ClientSettings previous, ClientSettings next) {
+    final data = _call1(_saveSettingsChanges, jsonEncode({
+      'before': previous.toJson(),
+      'after': next.toJson(),
+    }));
+    return ClientSettings.fromJson(data as Map<String, dynamic>);
+  }
+
+  @override
   void rpcAsync(
     String requestId,
     String service,
@@ -366,6 +380,10 @@ class MockAgyCoreBackend implements AgyCoreBackend {
     _settings = settings;
     return _settings;
   }
+
+  @override
+  ClientSettings saveClientSettingsChanges(ClientSettings previous, ClientSettings next) =>
+      saveClientSettings(next);
 
   @override
   void rpcAsync(

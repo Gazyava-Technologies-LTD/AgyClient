@@ -10,6 +10,7 @@ import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../../core/update_checker.dart';
 import '../theme.dart';
+import '../widgets/dialog_lifecycle.dart';
 import '../widgets/permission_picker_popover.dart';
 
 enum _SettingsPageId {
@@ -105,15 +106,10 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _openInExplorer(String fsPath) async {
-    if (fsPath.isEmpty) return;
+    final cmd = buildExternalFileOpenCommand(fsPath);
+    if (cmd == null) return;
     try {
-      if (Platform.isWindows) {
-        await Process.start('explorer.exe', [fsPath]);
-      } else if (Platform.isMacOS) {
-        await Process.start('open', [fsPath]);
-      } else {
-        await Process.start('xdg-open', [fsPath]);
-      }
+      await Process.start(cmd.executable, cmd.arguments);
     } catch (_) {}
   }
 
@@ -185,22 +181,27 @@ class _SettingsPageState extends State<SettingsPage> {
         _showAllProjects || q.isNotEmpty ? projects : projects.take(3).toList();
 
     final navEntries = <(_SettingsPageId, String, String)>[
-      (_SettingsPageId.general, 'General', 'permissions layout input voice'),
-      (_SettingsPageId.application, 'Application', 'sleep remote version server logs updates'),
-      (_SettingsPageId.appearance, 'Appearance', 'theme dark light dynamic color font'),
-      (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter'),
-      (_SettingsPageId.notifications, 'Notifications', 'alerts sound'),
+      (_SettingsPageId.general, 'General', 'permissions interface layout knowledge work software engineering input box voice '
+          'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
+          'non-workspace file access queue queued messages send message ctrl+enter'),
+      (_SettingsPageId.application, 'Application', 'prevent sleep auto-start language_server remote control version server logs updates '
+          'notifications wsl ssh connect host backends folder binary path region fix'),
+      (_SettingsPageId.appearance, 'Appearance', 'theme mode dark light use system dynamic color code font size chat display '
+          'thinking blocks tool execution steps context window indicator conversation width'),
+      (_SettingsPageId.shortcuts, 'Shortcuts', 'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash'),
+      (_SettingsPageId.notifications, 'Notifications', 'alerts sound agent completed task permission question prompts'),
       (_SettingsPageId.models, 'Models', 'quota usage gemini claude default'),
-      (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli'),
-      (_SettingsPageId.browser, 'Browser', 'web subagent headless credits'),
+      (_SettingsPageId.environment, 'Environment', 'local cloud workspace cli default execution target language server logs diagnostics'),
+      (_SettingsPageId.browser, 'Browser', 'web subagent headless use ai credits billing'),
     ];
 
-    final filteredNav = navEntries
-        .where((e) =>
-            q.isEmpty ||
-            e.$2.toLowerCase().contains(q) ||
-            e.$3.contains(q))
-        .toList();
+    final terms = q.split(RegExp(r'[\s_+\-]+')).where((t) => t.isNotEmpty).toList();
+    bool matches(String label) => terms.every(label.toLowerCase().contains);
+    final filteredNav = navEntries.where((e) => matches('${e.$2} ${e.$3}')).toList();
+    final filteredProjects =
+        shownProjects.where((proj) => matches(proj.name)).toList();
+    final showNotInProject =
+        matches('conversations customizations skills rules workflows');
 
     final auth = ctrl.authStatus;
     final activeAcct = ctrl.activeAccount;
@@ -242,32 +243,33 @@ class _SettingsPageState extends State<SettingsPage> {
         Expanded(
           child: ListView(
             children: [
-              _navSectionTitle(context, 'Settings'),
-              for (final entry in filteredNav)
-                _leftNavItem(
-                  context,
-                  label: entry.$2,
-                  selected: _activePage == entry.$1,
-                  onTap: () => setState(() {
-                    _activePage = entry.$1;
-                    _selectedProjectId = null;
-                  }),
-                ),
-              if (projects.isNotEmpty) ...[
-                const SizedBox(height: 12),
+              if (filteredNav.isNotEmpty) ...[
+                _navSectionTitle(context, 'Settings'),
+                for (final entry in filteredNav)
+                  _leftNavItem(
+                    context,
+                    label: entry.$2,
+                    selected: _activePage == entry.$1,
+                    onTap: () => setState(() {
+                      _activePage = entry.$1;
+                      _selectedProjectId = null;
+                    }),
+                  ),
+              ],
+              if (filteredProjects.isNotEmpty) ...[
+                if (filteredNav.isNotEmpty) const SizedBox(height: 12),
                 _navSectionTitle(context, 'Projects'),
-                for (final proj in shownProjects)
-                  if (q.isEmpty || proj.name.toLowerCase().contains(q))
-                    _leftNavItem(
-                      context,
-                      label: proj.name,
-                      selected: _activePage == _SettingsPageId.project &&
-                          _selectedProjectId == proj.id,
-                      onTap: () => setState(() {
-                        _activePage = _SettingsPageId.project;
-                        _selectedProjectId = proj.id;
-                      }),
-                    ),
+                for (final proj in filteredProjects)
+                  _leftNavItem(
+                    context,
+                    label: proj.name,
+                    selected: _activePage == _SettingsPageId.project &&
+                        _selectedProjectId == proj.id,
+                    onTap: () => setState(() {
+                      _activePage = _SettingsPageId.project;
+                      _selectedProjectId = proj.id;
+                    }),
+                  ),
                 if (projects.length > 3 && q.isEmpty)
                   _leftNavItem(
                     context,
@@ -278,17 +280,20 @@ class _SettingsPageState extends State<SettingsPage> {
                         setState(() => _showAllProjects = !_showAllProjects),
                   ),
               ],
-              const SizedBox(height: 12),
-              _navSectionTitle(context, 'Not in Project'),
-              _leftNavItem(
-                context,
-                label: 'Conversations',
-                selected: _activePage == _SettingsPageId.conversations,
-                onTap: () => setState(() {
-                  _activePage = _SettingsPageId.conversations;
-                  _selectedProjectId = null;
-                }),
-              ),
+              if (showNotInProject) ...[
+                if (filteredNav.isNotEmpty || filteredProjects.isNotEmpty)
+                  const SizedBox(height: 12),
+                _navSectionTitle(context, 'Not in Project'),
+                _leftNavItem(
+                  context,
+                  label: 'Conversations',
+                  selected: _activePage == _SettingsPageId.conversations,
+                  onTap: () => setState(() {
+                    _activePage = _SettingsPageId.conversations;
+                    _selectedProjectId = null;
+                  }),
+                ),
+              ],
             ],
           ),
         ),
@@ -1385,8 +1390,8 @@ class _SettingsPageState extends State<SettingsPage> {
               context,
               title: 'Region fix (experimental)',
               subtitle: _alphaGateSubtitle(ctrl, settings),
-              value: ctrl.effectiveAlphaOverride,
-              onChanged: ctrl.setAlphaChannelOverride,
+              value: ctrl.alphaGateState != 'read_only' && ctrl.effectiveAlphaOverride,
+              onChanged: ctrl.alphaGateState == 'read_only' ? null : ctrl.setAlphaChannelOverride,
             ),
           ],
         ),
@@ -1688,7 +1693,16 @@ class _SettingsPageState extends State<SettingsPage> {
     final scheme = Theme.of(context).colorScheme;
     final ctrlEnter = ctrl.settings.sendKeyMode == 'ctrl_enter';
     final rows = [
+      ('Command palette', 'Ctrl + K'),
+      ('New conversation', 'Ctrl + N'),
+      ('New window', 'Ctrl + Shift + N'),
+      ('Settings', 'Ctrl + ,'),
       ('Toggle sidebar', 'Ctrl + B'),
+      ('Toggle inspector', r'Ctrl + \'),
+      ('Terminal', 'Ctrl + J'),
+      ('Overview', 'Ctrl + Shift + O'),
+      ('Find in chat or editor', 'Ctrl + F'),
+      ('Save in editor', 'Ctrl + S'),
       ('Send message', ctrlEnter ? 'Ctrl + Enter' : 'Enter'),
       ('Insert new line', ctrlEnter ? 'Enter' : 'Shift + Enter'),
       ('Close settings / return to chat', 'Esc'),
@@ -2926,6 +2940,8 @@ class _SettingsPageState extends State<SettingsPage> {
   String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
     final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
     return switch (ctrl.alphaGateState) {
+      'read_only' =>
+        'Unavailable in this build. AgyClient leaves the server executable unchanged.',
       'patched' when !ctrl.alphaGateCanRestore =>
         'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
       'patched' when settings.alphaChannelOverride =>
@@ -2946,7 +2962,7 @@ class _SettingsPageState extends State<SettingsPage> {
     required String title,
     required String subtitle,
     required bool value,
-    required ValueChanged<bool> onChanged,
+    required ValueChanged<bool>? onChanged,
   }) {
     final scheme = Theme.of(context).colorScheme;
     return ExpressiveGroupTile(
@@ -3386,36 +3402,27 @@ class _SettingsPageState extends State<SettingsPage> {
     if (home.isEmpty) return const [];
     final cfg = File('$home${Platform.pathSeparator}.ssh${Platform.pathSeparator}config');
     if (!cfg.existsSync()) return const [];
-    final hosts = <String>[];
     try {
-      for (final raw in cfg.readAsLinesSync()) {
-        final line = raw.trim();
-        if (line.toLowerCase().startsWith('host ')) {
-          for (final part in line.substring(5).trim().split(RegExp(r'\s+'))) {
-            if (part.isNotEmpty && !part.contains('*') && !part.contains('?')) {
-              if (!hosts.contains(part)) hosts.add(part);
-            }
-          }
-        }
-      }
-    } catch (_) {}
-    return hosts;
+      return parseSshConfigHosts(cfg.readAsStringSync());
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<void> _launchSshSession(BuildContext context, String host) async {
     final trimmed = host.trim();
     if (trimmed.isEmpty) return;
-    try {
-      if (Platform.isWindows) {
-        await Process.start('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', 'ssh', trimmed]);
-      } else if (Platform.isMacOS) {
-        await Process.start('osascript', [
-          '-e',
-          'tell application "Terminal" to do script "ssh $trimmed"',
-        ]);
-      } else {
-        await Process.start('x-terminal-emulator', ['-e', 'ssh', trimmed]);
+    final cmd = buildSshLaunchCommand(trimmed);
+    if (cmd == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Invalid SSH host or destination.')),
+        );
       }
+      return;
+    }
+    try {
+      await Process.start(cmd.executable, cmd.arguments);
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3450,7 +3457,7 @@ class _SettingsPageState extends State<SettingsPage> {
               FilledButton.tonalIcon(
                 onPressed: () async {
                   final hostCtrl = TextEditingController();
-                  final target = await showDialog<String>(
+                  final target = await showManagedDialog<String>(
                     context: context,
                     builder: (ctx) => AlertDialog(
                       title: const Text('Connect over SSH'),
@@ -3526,7 +3533,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     Future<void> promptAdd() async {
       final ctrl = TextEditingController();
-      final added = await showDialog<String>(
+      final added = await showManagedDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text('Add to $title'),
@@ -3549,7 +3556,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       );
       ctrl.dispose();
-      if (added != null && added.isNotEmpty && !items.contains(added)) {
+      if (mounted && added != null && added.isNotEmpty && !items.contains(added)) {
         onChanged([...items, added]);
       }
     }
@@ -3607,51 +3614,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _exportSupportLogs(BuildContext context, AgyController ctrl) async {
-    String redact(String input) {
-      return input
-          .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9._\-]+'), 'Bearer [REDACTED]')
-          .replaceAll(RegExp(r'AIza[0-9A-Za-z\-_]{20,}'), '[REDACTED_API_KEY]')
-          .replaceAll(
-            RegExp(r'(csrf[_-]?token["=:\s]+)[^\s",}]+', caseSensitive: false),
-            r'$1[REDACTED]',
-          );
-    }
-
-    final buf = StringBuffer()
-      ..writeln('=== AgyClient Support Diagnostics (Redacted) ===')
-      ..writeln('Timestamp: ${DateTime.now().toUtc().toIso8601String()}')
-      ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
-      ..writeln('Server state: ${ctrl.serverStatus.state}')
-      ..writeln('Backend version: ${ctrl.backendUpdateStatus.currentVersion}')
-      ..writeln('Execution mode: ${ctrl.executionMode}')
-      ..writeln('Models loaded: ${ctrl.models.length}')
-      ..writeln('Conversations: ${ctrl.conversations.length}')
-      ..writeln('MCP servers: ${ctrl.mcpServers.length}')
-      ..writeln('')
-      ..writeln('=== Language Server Logs (${ctrl.logs.length} lines) ===');
-    for (final line in ctrl.logs) {
-      buf.writeln(redact(line));
-    }
-
     try {
-      final bytes = Uint8List.fromList(utf8.encode(buf.toString()));
-      final saveUri = await FilePicker.saveFile(
-        dialogTitle: 'Save Redacted Support Diagnostics',
-        fileName: 'agy_client_diagnostics.txt',
-        bytes: bytes,
-      );
-      if (saveUri == null) return;
-      final outPath = fileUriToPath(saveUri.toString());
-      if (outPath.isNotEmpty) {
-        final f = File(outPath);
-        if (!await f.exists() || await f.length() == 0) {
-          await f.writeAsBytes(bytes);
-        }
-      }
+      final savedTarget = await exportSupportDiagnostics(ctrl);
+      if (savedTarget == null) return;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Saved diagnostics to ${outPath.isNotEmpty ? outPath : saveUri}'),
+            content: Text('Saved diagnostics to $savedTarget'),
             duration: const Duration(seconds: 3),
           ),
         );
@@ -3688,4 +3657,190 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+final RegExp _supportLogBearerPattern = RegExp(
+  r'\bBearer(?:[ \t]+|%20)(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
+  caseSensitive: false,
+);
+final RegExp _supportLogGoogleApiKeyPattern = RegExp(
+  r'\bAIza[0-9A-Za-z\-_]{20,}',
+);
+final RegExp _supportLogGoogleOAuthTokenPattern = RegExp(
+  r'\bya29\.(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2})+',
+);
+final RegExp _supportLogGitHubTokenPattern = RegExp(
+  r'\b(?:gh[pousr]_[A-Za-z0-9_]{4,}|github_pat_[A-Za-z0-9_]{4,})',
+);
+final RegExp _supportLogSensitiveFieldPattern = RegExp(
+  r'''\b((?:csrf[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|api[_-]?key|client[_-]?secret|authorization|token)(?:\\?["'])?[ \t]*[:=][ \t]*(?:\\?["'])?)(?!(?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?\[REDACTED)((?:(?:Bearer|Basic|Token|ApiKey)(?:[ \t]+|%20))?)[^\s"',}\]\)>&;#\\]+''',
+  caseSensitive: false,
+);
+
+@visibleForTesting
+String redactSupportLogLine(String input) {
+  return input
+      .replaceAll(_supportLogBearerPattern, 'Bearer [REDACTED]')
+      .replaceAll(_supportLogGoogleApiKeyPattern, '[REDACTED_API_KEY]')
+      .replaceAll(_supportLogGoogleOAuthTokenPattern, '[REDACTED]')
+      .replaceAll(_supportLogGitHubTokenPattern, '[REDACTED]')
+      .replaceAllMapped(
+        _supportLogSensitiveFieldPattern,
+        (match) => '${match.group(1) ?? ''}${match.group(2) ?? ''}[REDACTED]',
+      );
+}
+
+@visibleForTesting
+String formatSupportDiagnostics(AgyController ctrl, {DateTime? now}) {
+  final timestamp = (now ?? DateTime.now()).toUtc().toIso8601String();
+  final buf = StringBuffer()
+    ..writeln('=== AgyClient Support Diagnostics (Redacted) ===')
+    ..writeln('Timestamp: $timestamp')
+    ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
+    ..writeln('Server state: ${ctrl.serverStatus.state}')
+    ..writeln('Backend version: ${ctrl.backendUpdateStatus.currentVersion}')
+    ..writeln('Execution mode: ${ctrl.executionMode}')
+    ..writeln('Models loaded: ${ctrl.models.length}')
+    ..writeln('Conversations: ${ctrl.conversations.length}')
+    ..writeln('MCP servers: ${ctrl.mcpServers.length}')
+    ..writeln('')
+    ..writeln('=== Language Server Logs (${ctrl.logs.length} lines) ===');
+  for (final line in ctrl.logs) {
+    buf.writeln(redactSupportLogLine(line));
+  }
+  return buf.toString();
+}
+
+@visibleForTesting
+Future<String?> exportSupportDiagnostics(
+  AgyController ctrl, {
+  Future<Uri?> Function({
+    required String dialogTitle,
+    required String fileName,
+    required Uint8List bytes,
+  })? saveFilePicker,
+  DateTime? now,
+}) async {
+  final diagnostics = formatSupportDiagnostics(ctrl, now: now);
+  final bytes = Uint8List.fromList(utf8.encode(diagnostics));
+  final pickSaveUri = saveFilePicker ??
+      ({
+        required String dialogTitle,
+        required String fileName,
+        required Uint8List bytes,
+      }) =>
+          FilePicker.saveFile(
+            dialogTitle: dialogTitle,
+            fileName: fileName,
+            bytes: bytes,
+          );
+  final saveUri = await pickSaveUri(
+    dialogTitle: 'Save Redacted Support Diagnostics',
+    fileName: 'agy_client_diagnostics.txt',
+    bytes: bytes,
+  );
+  if (saveUri == null) return null;
+  final outPath = saveUri.isScheme('file')
+      ? fileUriToPath(saveUri.toString())
+      : (saveUri.scheme.isEmpty && saveUri.path.isNotEmpty
+          ? saveUri.toFilePath(windows: Platform.isWindows)
+          : '');
+  if (outPath.isNotEmpty) {
+    // Unconditionally overwrite the user-selected file: FilePicker.saveFile may
+    // ignore bytes or leave stale bytes intact when overwriting an existing file.
+    await File(outPath).writeAsBytes(bytes, flush: true);
+    return outPath;
+  }
+  return saveUri.toString();
+}
+
+final RegExp _kSshControlCharRe = RegExp(r'[\x00-\x1f\x7f]');
+final RegExp _kSshHostLineRe = RegExp(
+  r'^host(?:[ \t]+|=)(.+)$',
+  caseSensitive: false,
+);
+final RegExp _kSshDestinationRe = RegExp(
+  r'^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$',
+);
+
+@visibleForTesting
+bool isValidSshDestination(String raw) {
+  if (_kSshControlCharRe.hasMatch(raw)) return false;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.startsWith('-')) return false;
+  final atIdx = trimmed.indexOf('@');
+  final hostPart = atIdx >= 0 ? trimmed.substring(atIdx + 1) : trimmed;
+  if (hostPart.isEmpty || hostPart.startsWith('-')) return false;
+  final match = _kSshDestinationRe.firstMatch(trimmed);
+  if (match == null) return false;
+  final portStr = match.group(1);
+  if (portStr != null) {
+    final port = int.tryParse(portStr);
+    if (port == null || port < 1 || port > 65535) return false;
+  }
+  return true;
+}
+
+@visibleForTesting
+List<String> parseSshConfigHosts(String configContents) {
+  final hosts = <String>[];
+  for (final raw in LineSplitter.split(configContents)) {
+    final hashIdx = raw.indexOf('#');
+    final line = (hashIdx >= 0 ? raw.substring(0, hashIdx) : raw).trim();
+    if (line.isEmpty) continue;
+    final match = _kSshHostLineRe.firstMatch(line);
+    if (match == null) continue;
+    final rest = match.group(1) ?? '';
+    for (final part in rest.trim().split(RegExp(r'\s+'))) {
+      if (part.isEmpty ||
+          part.startsWith('!') ||
+          part.startsWith('-') ||
+          part.contains('*') ||
+          part.contains('?') ||
+          part.contains('%')) {
+        continue;
+      }
+      if (isValidSshDestination(part) && !hosts.contains(part)) {
+        hosts.add(part);
+      }
+    }
+  }
+  return hosts;
+}
+
+@visibleForTesting
+String escapeAppleScriptString(String value) {
+  return value
+      .replaceAll(r'\', r'\\')
+      .replaceAll('"', r'\"')
+      .replaceAll('\r', r'\r')
+      .replaceAll('\n', r'\n');
+}
+
+@visibleForTesting
+({String executable, List<String> arguments})? buildSshLaunchCommand(
+  String host, {
+  bool? isWindows,
+  bool? isMacOS,
+}) {
+  if (_kSshControlCharRe.hasMatch(host)) return null;
+  final trimmed = host.trim();
+  if (!isValidSshDestination(trimmed)) return null;
+  final win = isWindows ?? Platform.isWindows;
+  final mac = isMacOS ?? Platform.isMacOS;
+  if (win) {
+    return (
+      executable: 'cmd.exe',
+      arguments: ['/c', 'start', '', 'cmd.exe', '/k', 'ssh', '--', trimmed],
+    );
+  }
+  if (mac) {
+    final script =
+        'tell application "Terminal" to do script "${escapeAppleScriptString('ssh -- $trimmed')}"';
+    return (executable: 'osascript', arguments: ['-e', script]);
+  }
+  return (
+    executable: 'x-terminal-emulator',
+    arguments: ['-e', 'ssh', '--', trimmed],
+  );
 }

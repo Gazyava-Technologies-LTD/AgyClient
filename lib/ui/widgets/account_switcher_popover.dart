@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -22,7 +24,6 @@ class AccountSwitcherPill extends StatefulWidget {
 }
 
 class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
 
   void _toggle() {
@@ -61,55 +62,57 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
         : (activeAcct.email.isNotEmpty ? activeAcct.email : 'Not signed in');
     final badge = auth.planBadge.isNotEmpty ? auth.planBadge : activeAcct.planBadge;
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: _buildOverlay,
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: scheme.surfaceContainerLow,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: _toggle,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-              child: Row(
-                children: [
-                  Stack(
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
+        onDismiss: _close,
+        child: _buildOverlay(context, layoutInfo),
+      ),
+      child: Material(
+        color: scheme.surfaceContainerLow,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _toggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            child: Row(
+              children: [
+                Stack(
+                  children: [
+                    CircleAvatar(
+                      radius: 15,
+                      backgroundColor: scheme.primaryContainer,
+                      child: Text(
+                        _initials(displayName),
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: scheme.onPrimaryContainer,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ),
+                    Positioned(
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: statusDot,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircleAvatar(
-                        radius: 15,
-                        backgroundColor: scheme.primaryContainer,
-                        child: Text(
-                          _initials(displayName),
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: scheme.onPrimaryContainer,
-                                fontWeight: FontWeight.w700,
-                              ),
-                        ),
-                      ),
-                      Positioned(
-                        right: 0,
-                        bottom: 0,
-                        child: Container(
-                          width: 9,
-                          height: 9,
-                          decoration: BoxDecoration(
-                            color: statusDot,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
+                      LayoutBuilder(
+                        builder: (context, constraints) => Row(
                           children: [
                             Flexible(
                               child: Text(
@@ -123,35 +126,42 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                             ),
                             if (badge.isNotEmpty) ...[
                               const SizedBox(width: 6),
-                              _planPill(context, badge, highlight: auth.isPro || activeAcct.isPro),
+                              _planPill(
+                                context,
+                                badge,
+                                highlight: auth.isPro || activeAcct.isPro,
+                                maxWidth: math.min(84.0, constraints.maxWidth * 0.45),
+                              ),
                             ],
                           ],
                         ),
-                        Text(
-                          ctrl.loginInProgress
-                              ? 'Waiting for browser sign-in…'
-                              : (status.isRunning
-                                  ? 'LS :${status.port}'
-                                  : (status.isStarting
-                                      ? 'Switching profile…'
-                                      : 'LS ${status.state}')),
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: ctrl.loginInProgress
-                                    ? scheme.primary
-                                    : scheme.onSurfaceVariant,
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                        ),
-                      ],
-                    ),
+                      ),
+                      Text(
+                        ctrl.loginInProgress
+                            ? 'Waiting for browser sign-in…'
+                            : (status.isRunning
+                                ? 'LS :${status.port}'
+                                : (status.isStarting
+                                    ? 'Switching profile…'
+                                    : 'LS ${status.state}')),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                              color: ctrl.loginInProgress
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                      ),
+                    ],
                   ),
-                  Icon(
-                    Icons.unfold_more_rounded,
-                    size: 17,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
+                ),
+                Icon(
+                  Icons.unfold_more_rounded,
+                  size: 17,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
             ),
           ),
         ),
@@ -159,7 +169,10 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     final accounts = ctrl.sortedAccounts;
@@ -175,16 +188,16 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
             onTap: _close,
           ),
         ),
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -8),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
           child: PopoverMotion(
             alignment: Alignment.bottomLeft,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 268, maxWidth: 288),
+              constraints: const BoxConstraints(
+                minWidth: 268,
+                maxWidth: 288,
+                maxHeight: 420,
+              ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
                 elevation: 10,
@@ -201,111 +214,131 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                         padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
                         child: Row(
                           children: [
-                            Text(
-                              'Accounts',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                            Expanded(
+                              child: Text(
+                                'Accounts',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
                             ),
-                            const Spacer(),
-                            if (ctrl.proAccounts.isNotEmpty)
+                            if (ctrl.proAccounts.isNotEmpty) ...[
+                              const SizedBox(width: 8),
                               Text(
                                 '${ctrl.proAccounts.length} Pro',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                       color: scheme.primary,
                                       fontWeight: FontWeight.w600,
                                     ),
                               ),
+                            ],
                           ],
                         ),
                       ),
-                      if (ctrl.loginInProgress) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.surfaceContainer,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              children: [
-                                SizedBox(
-                                  width: 13,
-                                  height: 13,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: scheme.primary,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Finish sign-in in browser',
-                                    style: Theme.of(context).textTheme.labelSmall,
-                                  ),
-                                ),
-                                if (ctrl.loginUrl != null)
-                                  TextButton(
-                                    onPressed: ctrl.reopenLoginUrl,
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (ctrl.loginInProgress)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
                                     ),
-                                    child: const Text('Open'),
+                                    decoration: BoxDecoration(
+                                      color: scheme.surfaceContainer,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: scheme.primary,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Finish sign-in in browser',
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context).textTheme.labelSmall,
+                                          ),
+                                        ),
+                                        if (ctrl.loginUrl != null)
+                                          TextButton(
+                                            onPressed: ctrl.reopenLoginUrl,
+                                            style: TextButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                                            ),
+                                            child: const Text('Open'),
+                                          ),
+                                        IconButton(
+                                          tooltip: 'Cancel sign-in',
+                                          visualDensity: VisualDensity.compact,
+                                          iconSize: 15,
+                                          onPressed: ctrl.cancelLogin,
+                                          icon: const Icon(Icons.close_rounded),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                IconButton(
-                                  tooltip: 'Cancel sign-in',
-                                  visualDensity: VisualDensity.compact,
-                                  iconSize: 15,
-                                  onPressed: ctrl.cancelLogin,
-                                  icon: const Icon(Icons.close_rounded),
                                 ),
-                              ],
-                            ),
+                              if (!ctrl.activeAccount.isPro &&
+                                  !ctrl.authStatus.isPro &&
+                                  otherPro != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: FilledButton.tonalIcon(
+                                    onPressed: () {
+                                      _close();
+                                      ctrl.switchAccount(otherPro.id);
+                                    },
+                                    style: FilledButton.styleFrom(
+                                      alignment: Alignment.centerLeft,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                    icon: const Icon(Icons.bolt_rounded, size: 16),
+                                    label: Text(
+                                      'Switch to Pro (${otherPro.displayTitle})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ),
+                              for (final acct in accounts)
+                                _accountRow(
+                                  context,
+                                  account: acct,
+                                  selected: acct.id == activeId,
+                                  onTap: () {
+                                    _close();
+                                    ctrl.switchAccount(acct.id);
+                                  },
+                                ),
+                            ],
                           ),
                         ),
-                      ],
-                      if (!ctrl.activeAccount.isPro && !ctrl.authStatus.isPro && otherPro != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: FilledButton.tonalIcon(
-                            onPressed: () {
-                              _close();
-                              ctrl.switchAccount(otherPro.id);
-                            },
-                            style: FilledButton.styleFrom(
-                              alignment: Alignment.centerLeft,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            icon: const Icon(Icons.bolt_rounded, size: 16),
-                            label: Text(
-                              'Switch to Pro (${otherPro.displayTitle})',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ),
-                      for (final acct in accounts)
-                        _accountRow(
-                          context,
-                          account: acct,
-                          selected: acct.id == activeId,
-                          onTap: () {
-                            _close();
-                            ctrl.switchAccount(acct.id);
-                          },
-                        ),
+                      ),
                       const SizedBox(height: 4),
                       _actionRow(
                         context,
@@ -380,27 +413,34 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              account.displayTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                    fontWeight:
-                                        selected ? FontWeight.w700 : FontWeight.w500,
-                                    color: selected
-                                        ? scheme.onSecondaryContainer
-                                        : scheme.onSurface,
-                                  ),
+                      LayoutBuilder(
+                        builder: (context, constraints) => Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                account.displayTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                      fontWeight:
+                                          selected ? FontWeight.w700 : FontWeight.w500,
+                                      color: selected
+                                          ? scheme.onSecondaryContainer
+                                          : scheme.onSurface,
+                                    ),
+                              ),
                             ),
-                          ),
-                          if (badge.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            _planPill(context, badge, highlight: account.isPro),
+                            if (badge.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              _planPill(
+                                context,
+                                badge,
+                                highlight: account.isPro,
+                                maxWidth: math.min(84.0, constraints.maxWidth * 0.45),
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                       if (account.planName.isNotEmpty)
                         Text(
@@ -415,8 +455,10 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                     ],
                   ),
                 ),
-                if (selected)
+                if (selected) ...[
+                  const SizedBox(width: 6),
                   Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                ],
               ],
             ),
           ),
@@ -444,12 +486,16 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
             children: [
               Icon(icon, size: 16, color: scheme.onSurfaceVariant),
               const SizedBox(width: 9),
-              Text(
-                label,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: scheme.onSurface,
-                      fontWeight: FontWeight.w500,
-                    ),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w500,
+                      ),
+                ),
               ),
             ],
           ),
@@ -458,27 +504,39 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     );
   }
 
-  Widget _planPill(BuildContext context, String label, {required bool highlight}) {
+  Widget _planPill(
+    BuildContext context,
+    String label, {
+    required bool highlight,
+    double maxWidth = 84.0,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
-      decoration: BoxDecoration(
-        color: highlight ? scheme.primaryContainer : scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              color: highlight ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-            ),
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: highlight ? scheme.primaryContainer : scheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w700,
+                color: highlight ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+              ),
+        ),
       ),
     );
   }
 
   String _initials(String src) {
     final t = src.trim();
-    return t.isEmpty ? 'A' : t.substring(0, 1).toUpperCase();
+    if (t.isEmpty) return 'A';
+    final first = t.characters.firstOrNull;
+    return (first == null || first.isEmpty) ? 'A' : first.toUpperCase();
   }
 }

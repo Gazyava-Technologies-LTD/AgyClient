@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -29,11 +30,19 @@ String antigravityDownloadUrlForPlatform() {
 /// Builds the official GCS download URL for a specific Antigravity 2.0 (`hub`)
 /// release package on the current OS/architecture.
 String hubPackageDownloadUrl(String version, String executionId) {
+  if (!_releaseVersion.hasMatch(version) ||
+      !_executionId.hasMatch(executionId)) {
+    throw const FormatException(
+      'Invalid Antigravity package version or execution ID',
+    );
+  }
   final base = '$kAntigravityStorageOrigin/$version-$executionId';
   final arch = _normalizedCpuArch();
   if (Platform.isWindows) {
     if (arch == 'arm64') {
-      final file = version == '2.0.0' ? 'Antigravity.exe' : 'Antigravity-arm64.exe';
+      final file = version == '2.0.0'
+          ? 'Antigravity.exe'
+          : 'Antigravity-arm64.exe';
       return '$base/windows-arm/$file';
     }
     final file = version == '2.0.0' ? 'Antigravity.exe' : 'Antigravity-x64.exe';
@@ -47,16 +56,18 @@ String hubPackageDownloadUrl(String version, String executionId) {
   return '$base/$plat/Antigravity.tar.gz';
 }
 
-String _normalizedCpuArch() {
-  final envArch = (Platform.environment['PROCESSOR_ARCHITECTURE'] ??
-          Platform.environment['HOSTTYPE'] ??
-          '')
-      .toLowerCase();
-  if (envArch.contains('arm64') || envArch.contains('aarch64')) {
-    return 'arm64';
-  }
-  return 'x64';
-}
+final _releaseVersion = RegExp(
+  r'^v?\d+(?:\.\d+)+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$',
+);
+final _executionId = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+String _normalizedCpuArch() => switch (Abi.current()) {
+  Abi.windowsArm64 || Abi.macosArm64 || Abi.linuxArm64 => 'arm64',
+  Abi.windowsX64 || Abi.macosX64 || Abi.linuxX64 => 'x64',
+  _ => throw UnsupportedError(
+    'Standalone Antigravity packages are unavailable for ${Abi.current()}',
+  ),
+};
 
 String languageServerBinaryName() =>
     Platform.isWindows ? 'language_server.exe' : 'language_server';
@@ -231,17 +242,25 @@ List<InstalledBackendVersion> scanInstalledBackends({
   Directory? managedRootOverride,
 }) {
   final byPath = <String, InstalledBackendVersion>{};
+  final managedRoot = managedRootOverride ?? managedBackendsRootDir();
 
-  void addCandidate(String? pathStr, String source, {String? fallbackVersion}) {
+  void addCandidate(String? pathStr, String source) {
     final trimmed = pathStr?.trim() ?? '';
     if (trimmed.isEmpty) return;
     final file = File(trimmed);
-    if (!file.existsSync()) return;
+    try {
+      if (!file.existsSync() || file.lengthSync() == 0) return;
+    } on FileSystemException {
+      return;
+    }
     final norm = p.normalize(file.path);
+    if (p.isWithin(p.absolute(managedRoot.path), p.absolute(norm)) &&
+        !_isManagedBackendReady(Directory(p.dirname(norm)))) {
+      return;
+    }
     final key = Platform.isWindows ? norm.toLowerCase() : norm;
     if (byPath.containsKey(key)) return;
-    final detected = detectInstalledAntigravityVersion(norm);
-    final version = detected.isNotEmpty ? detected : (fallbackVersion ?? '');
+    final version = detectInstalledAntigravityVersion(norm);
     byPath[key] = InstalledBackendVersion(
       version: version,
       binaryPath: norm,
@@ -249,17 +268,12 @@ List<InstalledBackendVersion> scanInstalledBackends({
     );
   }
 
-  final managedRoot = managedRootOverride ?? managedBackendsRootDir();
   if (managedRoot.existsSync()) {
     try {
       final binName = languageServerBinaryName();
-      for (final entity in managedRoot.listSync()) {
-        if (entity is Directory) {
-          final folderName = p.basename(entity.path);
-          final candidate = File(p.join(entity.path, binName));
-          if (candidate.existsSync()) {
-            addCandidate(candidate.path, 'managed', fallbackVersion: folderName);
-          }
+      for (final entity in managedRoot.listSync(followLinks: false)) {
+        if (entity is Directory && _isManagedBackendReady(entity)) {
+          addCandidate(p.join(entity.path, binName), 'managed');
         }
       }
     } catch (_) {}
@@ -281,6 +295,47 @@ List<InstalledBackendVersion> scanInstalledBackends({
     return a.source.compareTo(b.source);
   });
   return list;
+}
+
+bool _isManagedBackendReady(Directory dir) {
+  try {
+    if (FileSystemEntity.typeSync(dir.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return false;
+    }
+    final version = p.basename(dir.path);
+    if (!_releaseVersion.hasMatch(version)) return false;
+    final markerPath = p.join(dir.path, 'version.txt');
+    if (FileSystemEntity.typeSync(markerPath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    if (File(markerPath).readAsStringSync().trim() != version) return false;
+    final binPath = p.join(dir.path, languageServerBinaryName());
+    if (FileSystemEntity.typeSync(binPath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
+    final stat = File(binPath).statSync();
+    if (stat.type != FileSystemEntityType.file || stat.size == 0) return false;
+    final sizeMarkerPath = p.join(dir.path, '.install-size');
+    final sizeType = FileSystemEntity.typeSync(
+      sizeMarkerPath,
+      followLinks: false,
+    );
+    if (sizeType == FileSystemEntityType.notFound) {
+      return true; // Installations from older clients.
+    }
+    if (sizeType != FileSystemEntityType.file) {
+      return false;
+    }
+    return int.tryParse(File(sizeMarkerPath).readAsStringSync().trim()) ==
+        stat.size;
+  } on IOException {
+    return false;
+  } on FormatException {
+    return false;
+  }
 }
 
 class ParsedReleaseNotes {
@@ -640,28 +695,124 @@ Future<BackendUpdateStatus> checkAntigravityBackendUpdates({
   );
 }
 
-/// Finds a working `7z` executable on Windows.
-String? _findSevenZipWindows() {
-  final candidates = <String>[
-    '7z',
-    r'C:\Program Files\7-Zip\7z.exe',
-    r'C:\Program Files (x86)\7-Zip\7z.exe',
-    if (Platform.environment['LOCALAPPDATA'] != null)
-      p.join(
-        Platform.environment['LOCALAPPDATA']!,
-        'Microsoft',
-        'WindowsApps',
-        '7z.exe',
-      ),
-  ];
+String? _lookupEnvCaseInsensitive(Map<String, String> env, String key) {
+  final exact = env[key];
+  if (exact != null) return exact;
+  final target = key.toLowerCase();
+  for (final entry in env.entries) {
+    if (entry.key.toLowerCase() == target) {
+      return entry.value;
+    }
+  }
+  return null;
+}
+
+String? _cleanAbsoluteDir(String? raw, p.Context pathContext) {
+  if (raw == null) return null;
+  var cleaned = raw.trim();
+  if (cleaned.length >= 2 &&
+      cleaned.startsWith('"') &&
+      cleaned.endsWith('"')) {
+    cleaned = cleaned.substring(1, cleaned.length - 1).trim();
+  }
+  if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+    return null;
+  }
+  if (pathContext.style == p.Style.windows) {
+    final isDriveOrUnc = RegExp(
+      r'^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)',
+    ).hasMatch(cleaned);
+    if (!isDriveOrUnc) return null;
+  }
+  if (!pathContext.isAbsolute(cleaned)) {
+    return null;
+  }
+  return pathContext.normalize(cleaned);
+}
+
+/// Builds deduplicated absolute candidate paths for `7z.exe` on Windows,
+/// ignoring bare names, empty entries, `.`, and any relative paths.
+List<String> windowsSevenZipCandidates({
+  Map<String, String>? environment,
+  p.Context? pathContext,
+  String pathSeparator = ';',
+}) {
+  final env = environment ?? Platform.environment;
+  final ctx = pathContext ?? p.windows;
+  final candidates = <String>[];
+  final seen = <String>{};
+
+  void addCandidate(String? dirPath, [List<String> subSegments = const []]) {
+    final absDir = _cleanAbsoluteDir(dirPath, ctx);
+    if (absDir == null) return;
+    final exePath = ctx.normalize(
+      ctx.joinAll([absDir, ...subSegments, '7z.exe']),
+    );
+    final dedupeKey = ctx.style == p.Style.windows
+        ? exePath.toLowerCase()
+        : exePath;
+    if (seen.add(dedupeKey)) {
+      candidates.add(exePath);
+    }
+  }
+
+  final programFiles = _lookupEnvCaseInsensitive(env, 'ProgramFiles');
+  if (_cleanAbsoluteDir(programFiles, ctx) != null) {
+    addCandidate(programFiles, const ['7-Zip']);
+  } else if (ctx.style == p.Style.windows) {
+    addCandidate(r'C:\Program Files', const ['7-Zip']);
+  }
+
+  addCandidate(_lookupEnvCaseInsensitive(env, 'ProgramW6432'), const ['7-Zip']);
+
+  final programFilesX86 = _lookupEnvCaseInsensitive(env, 'ProgramFiles(x86)');
+  if (_cleanAbsoluteDir(programFilesX86, ctx) != null) {
+    addCandidate(programFilesX86, const ['7-Zip']);
+  } else if (ctx.style == p.Style.windows) {
+    addCandidate(r'C:\Program Files (x86)', const ['7-Zip']);
+  }
+
+  final localAppData = _lookupEnvCaseInsensitive(env, 'LOCALAPPDATA');
+  addCandidate(localAppData, const ['Programs', '7-Zip']);
+  addCandidate(localAppData, const ['Microsoft', 'WindowsApps']);
+
+  final rawPath = _lookupEnvCaseInsensitive(env, 'PATH') ?? '';
+  for (final entry in rawPath.split(pathSeparator)) {
+    addCandidate(entry);
+  }
+
+  return candidates;
+}
+
+/// Finds a working `7z.exe` executable from explicit installation locations
+/// and absolute `PATH` directories.
+String? findSevenZipWindows({
+  Map<String, String>? environment,
+  p.Context? pathContext,
+  String pathSeparator = ';',
+  bool Function(String executablePath)? probeExecutable,
+}) {
+  final candidates = windowsSevenZipCandidates(
+    environment: environment,
+    pathContext: pathContext,
+    pathSeparator: pathSeparator,
+  );
+  final probe = probeExecutable ?? _probeSevenZipExecutable;
   for (final cand in candidates) {
     try {
-      final res = Process.runSync(cand, const ['--help']);
-      if (res.exitCode == 0) return cand;
+      if (probe(cand)) return cand;
     } catch (_) {}
   }
   return null;
 }
+
+bool _probeSevenZipExecutable(String executablePath) {
+  final res = Process.runSync(executablePath, const ['--help']);
+  return res.exitCode == 0;
+}
+
+/// Finds a working `7z` executable on Windows.
+String? _findSevenZipWindows() => findSevenZipWindows();
 
 /// Downloads the official Antigravity release archive for [release] and extracts
 /// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
@@ -678,35 +829,49 @@ Future<String> installLanguageServerVersion(
     );
   }
 
+  final packageUrl = hubPackageDownloadUrl(
+    release.version,
+    release.executionId,
+  );
   final root = managedRootOverride ?? managedBackendsRootDir();
   final destDir = Directory(p.join(root.path, release.version));
   final binName = languageServerBinaryName();
   final finalBin = File(p.join(destDir.path, binName));
+  final targetNames = <String>[binName, '.install-size', 'version.txt'];
+
+  _assertNoSymlinkedInstallTargets(destDir, targetNames);
 
   // Already extracted locally.
-  if (finalBin.existsSync() && finalBin.lengthSync() > 0) {
-    File(p.join(destDir.path, 'version.txt')).writeAsStringSync(release.version);
+  if (_isManagedBackendReady(destDir)) {
     return finalBin.path;
   }
 
-  if (Platform.isWindows && _findSevenZipWindows() == null) {
+  final sevenZip = Platform.isWindows ? _findSevenZipWindows() : null;
+  if (Platform.isWindows && sevenZip == null) {
     throw StateError(
       '7-Zip (7z.exe) is required on Windows to extract language_server.exe without running the Electron installer. '
       'Install it via "winget install 7zip.7zip" and retry.',
     );
   }
 
-  final packageUrl = hubPackageDownloadUrl(release.version, release.executionId);
   final tmpDir = Directory.systemTemp.createTempSync('agy_ls_install_');
   final archiveName = p.basename(Uri.parse(packageUrl).path);
   final archiveFile = File(p.join(tmpDir.path, archiveName));
 
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+  final client = HttpClient()
+    ..autoUncompress = false
+    ..connectionTimeout = const Duration(seconds: 20);
+  Directory? staging;
   try {
-    onProgress?.call('Downloading Antigravity v${release.version} package…', 0.0);
-    final req = await client.getUrl(Uri.parse(packageUrl));
+    onProgress?.call(
+      'Downloading Antigravity v${release.version} package…',
+      0.0,
+    );
+    final req = await client
+        .getUrl(Uri.parse(packageUrl))
+        .timeout(const Duration(seconds: 30));
     req.headers.set(HttpHeaders.userAgentHeader, 'AgyClient');
-    final resp = await req.close();
+    final resp = await req.close().timeout(const Duration(seconds: 30));
     if (resp.statusCode != HttpStatus.ok) {
       throw HttpException(
         'Failed to download package (HTTP ${resp.statusCode})',
@@ -718,7 +883,7 @@ Future<String> installLanguageServerVersion(
     var receivedBytes = 0;
     final sink = archiveFile.openWrite();
     try {
-      await for (final chunk in resp) {
+      await for (final chunk in resp.timeout(const Duration(seconds: 30))) {
         sink.add(chunk);
         receivedBytes += chunk.length;
         if (totalBytes > 0) {
@@ -730,32 +895,64 @@ Future<String> installLanguageServerVersion(
           );
         } else {
           final mbDone = (receivedBytes / (1024 * 1024)).toStringAsFixed(1);
-          onProgress?.call('Downloading v${release.version} ($mbDone MB)…', null);
+          onProgress?.call(
+            'Downloading v${release.version} ($mbDone MB)…',
+            null,
+          );
         }
       }
       await sink.flush();
     } finally {
       await sink.close();
     }
+    if (receivedBytes == 0 ||
+        (totalBytes >= 0 && receivedBytes != totalBytes)) {
+      throw const FormatException('Incomplete Antigravity package download');
+    }
 
     onProgress?.call('Extracting $binName only (skipping Electron app)…', null);
-    destDir.createSync(recursive: true);
+    root.createSync(recursive: true);
+    staging = root.createTempSync('.agy-backend-');
+    final prepared = Directory(p.join(staging.path, release.version))
+      ..createSync();
 
-    if (Platform.isWindows) {
-      await _extractWindowsLanguageServer(archiveFile, tmpDir, destDir);
+    if (sevenZip != null) {
+      await _extractWindowsLanguageServer(
+        sevenZip,
+        archiveFile,
+        tmpDir,
+        prepared,
+      );
     } else if (Platform.isLinux) {
-      await _extractLinuxLanguageServer(archiveFile, tmpDir, destDir);
+      await _extractLinuxLanguageServer(archiveFile, tmpDir, prepared);
     } else if (Platform.isMacOS) {
-      await _extractMacOsLanguageServer(archiveFile, tmpDir, destDir);
+      await _extractMacOsLanguageServer(archiveFile, tmpDir, prepared);
     } else {
       throw UnsupportedError('Unsupported platform for standalone extraction');
     }
 
-    if (!finalBin.existsSync() || finalBin.lengthSync() == 0) {
-      throw StateError('Extracted archive did not contain $binName');
-    }
+    final binary = File(p.join(prepared.path, binName));
+    _validateExtractedBinary(binary);
+    File(p.join(prepared.path, '.install-size'))
+        .writeAsStringSync('${binary.lengthSync()}', flush: true);
+    File(p.join(prepared.path, 'version.txt'))
+        .writeAsStringSync(release.version, flush: true);
 
-    File(p.join(destDir.path, 'version.txt')).writeAsStringSync(release.version);
+    final lock = File(p.join(root.path, '.agy-install.lock'))
+        .openSync(mode: FileMode.append);
+    try {
+      lock.lockSync(FileLock.blockingExclusive);
+      _assertNoSymlinkedInstallTargets(destDir, targetNames);
+      if (_isManagedBackendReady(destDir)) return finalBin.path;
+      commitPreparedBackend(
+        prepared: prepared,
+        destDir: destDir,
+        binName: binName,
+        backupParent: root,
+      );
+    } finally {
+      lock.closeSync();
+    }
     return finalBin.path;
   } finally {
     client.close(force: true);
@@ -764,19 +961,270 @@ Future<String> installLanguageServerVersion(
         tmpDir.deleteSync(recursive: true);
       }
     } catch (_) {}
+    try {
+      staging?.deleteSync(recursive: true);
+    } catch (_) {}
+  }
+}
+
+void _assertNoSymlinkedInstallTargets(
+  Directory destDir,
+  List<String> targetNames,
+) {
+  if (FileSystemEntity.isLinkSync(destDir.path)) {
+    throw FileSystemException(
+      'Cannot replace a linked backend directory',
+      destDir.path,
+    );
+  }
+  final destType = FileSystemEntity.typeSync(destDir.path, followLinks: false);
+  if (destType == FileSystemEntityType.notFound) return;
+  if (destType != FileSystemEntityType.directory) {
+    throw FileSystemException(
+      'Backend destination path is not a directory',
+      destDir.path,
+    );
+  }
+  for (final name in targetNames) {
+    final targetPath = p.join(destDir.path, name);
+    if (FileSystemEntity.isLinkSync(targetPath)) {
+      throw FileSystemException(
+        'Cannot replace a linked backend file',
+        targetPath,
+      );
+    }
+    final entryType = FileSystemEntity.typeSync(
+      targetPath,
+      followLinks: false,
+    );
+    if (entryType != FileSystemEntityType.notFound &&
+        entryType != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'Backend target path is not a regular file',
+        targetPath,
+      );
+    }
+  }
+}
+
+void _moveFileSafe(File source, String destinationPath) {
+  if (FileSystemEntity.isLinkSync(source.path)) {
+    throw FileSystemException('Refusing to move symlinked file', source.path);
+  }
+  if (FileSystemEntity.isLinkSync(destinationPath)) {
+    throw FileSystemException(
+      'Cannot replace a linked backend file',
+      destinationPath,
+    );
+  }
+  try {
+    source.renameSync(destinationPath);
+  } on FileSystemException catch (error) {
+    final exdevCode = Platform.isWindows ? 17 : 18;
+    if (error.osError?.errorCode != exdevCode) rethrow;
+    // Cross-volume fallback: stage inside destination directory, then rename atomically.
+    final destDir = Directory(p.dirname(destinationPath));
+    final tempDir = destDir.createTempSync('.agy-move-');
+    try {
+      final tempCopy = File(
+        p.join(tempDir.path, p.basename(destinationPath)),
+      );
+      source.copySync(tempCopy.path);
+      tempCopy.renameSync(destinationPath);
+      try {
+        source.deleteSync();
+      } catch (_) {}
+    } finally {
+      try {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    }
+  }
+}
+
+/// Atomically installs or repairs a staged backend directory into [destDir],
+/// refusing symlinks and rolling back backed-up targets if any move fails.
+void commitPreparedBackend({
+  required Directory prepared,
+  required Directory destDir,
+  required String binName,
+  Directory? backupParent,
+  void Function(File source, String destinationPath)? moveFile,
+}) {
+  final targetNames = <String>[binName, '.install-size', 'version.txt'];
+  _assertNoSymlinkedInstallTargets(destDir, targetNames);
+  for (final name in targetNames) {
+    final srcPath = p.join(prepared.path, name);
+    if (FileSystemEntity.isLinkSync(srcPath) ||
+        FileSystemEntity.typeSync(srcPath, followLinks: false) !=
+            FileSystemEntityType.file) {
+      throw FileSystemException('Missing staged backend file', srcPath);
+    }
+  }
+
+  final destType = FileSystemEntity.typeSync(destDir.path, followLinks: false);
+  if (destType == FileSystemEntityType.notFound) {
+    prepared.renameSync(destDir.path);
+    return;
+  }
+
+  // Repair old partial installs while keeping unrelated files in place.
+  final move = moveFile ?? _moveFileSafe;
+  final backupRoot = (backupParent ?? destDir.parent).createTempSync(
+    '.agy-repair-backup-',
+  );
+  final backedUp = <String>[];
+  final stagedIntoDest = <String>[];
+  var canDeleteBackupRoot = false;
+
+  try {
+    // Phase 1: move existing target files into backupRoot before mutating destDir.
+    for (final name in targetNames) {
+      final destPath = p.join(destDir.path, name);
+      if (FileSystemEntity.isLinkSync(destPath)) {
+        throw FileSystemException(
+          'Cannot replace a linked backend file',
+          destPath,
+        );
+      }
+      final entryType = FileSystemEntity.typeSync(
+        destPath,
+        followLinks: false,
+      );
+      if (entryType == FileSystemEntityType.notFound) continue;
+      if (entryType != FileSystemEntityType.file) {
+        throw FileSystemException(
+          'Backend target path is not a regular file',
+          destPath,
+        );
+      }
+      move(File(destPath), p.join(backupRoot.path, name));
+      backedUp.add(name);
+    }
+
+    // Phase 2: move prepared target files into destDir.
+    for (final name in targetNames) {
+      final destPath = p.join(destDir.path, name);
+      if (FileSystemEntity.isLinkSync(destPath)) {
+        throw FileSystemException(
+          'Cannot replace a linked backend file',
+          destPath,
+        );
+      }
+      stagedIntoDest.add(name);
+      move(File(p.join(prepared.path, name)), destPath);
+    }
+    canDeleteBackupRoot = true;
+  } catch (error) {
+    for (final name in stagedIntoDest.reversed) {
+      final destPath = p.join(destDir.path, name);
+      try {
+        if (FileSystemEntity.typeSync(destPath, followLinks: false) ==
+            FileSystemEntityType.file) {
+          File(destPath).deleteSync();
+        }
+      } catch (_) {}
+    }
+    final restoreErrors = <Object>[];
+    for (final name in backedUp.reversed) {
+      final backupPath = p.join(backupRoot.path, name);
+      final destPath = p.join(destDir.path, name);
+      try {
+        if (FileSystemEntity.typeSync(backupPath, followLinks: false) ==
+            FileSystemEntityType.file) {
+          move(File(backupPath), destPath);
+        }
+      } catch (restoreError) {
+        restoreErrors.add(restoreError);
+      }
+    }
+    if (restoreErrors.isEmpty) {
+      canDeleteBackupRoot = true;
+      rethrow;
+    }
+    throw StateError(
+      'Backend repair failed ($error) and rollback could not restore all '
+      'files (${restoreErrors.first}); backups retained at ${backupRoot.path}',
+    );
+  } finally {
+    if (canDeleteBackupRoot) {
+      try {
+        if (backupRoot.existsSync()) {
+          backupRoot.deleteSync(recursive: true);
+        }
+      } catch (_) {}
+    }
+  }
+}
+
+void _validateExtractedBinary(File file) {
+  final binary = file.openSync();
+  try {
+    final bytes = binary.readSync(64);
+    final header = ByteData.sublistView(bytes);
+    final arm = _normalizedCpuArch() == 'arm64';
+    var valid = false;
+    if (bytes.length == 64 &&
+        Platform.isWindows &&
+        header.getUint16(0) == 0x4d5a) {
+      final offset = header.getUint32(60, Endian.little);
+      if (offset >= 64 && offset + 24 <= binary.lengthSync()) {
+        binary.setPositionSync(offset);
+        final pe = ByteData.sublistView(binary.readSync(24));
+        valid =
+            pe.lengthInBytes == 24 &&
+            pe.getUint32(0) == 0x50450000 &&
+            pe.getUint16(4, Endian.little) == (arm ? 0xaa64 : 0x8664);
+      }
+    } else if (bytes.length == 64 && Platform.isLinux) {
+      final type = header.getUint16(16, Endian.little);
+      valid =
+          header.getUint32(0) == 0x7f454c46 &&
+          bytes[4] == 2 &&
+          bytes[5] == 1 &&
+          (type == 2 || type == 3) &&
+          header.getUint16(18, Endian.little) == (arm ? 183 : 62);
+    } else if (bytes.length == 64 && Platform.isMacOS) {
+      final cpu = arm ? 0x0100000c : 0x01000007;
+      final magic = header.getUint32(0);
+      if (magic == 0xcffaedfe) {
+        valid =
+            header.getUint32(4, Endian.little) == cpu &&
+            header.getUint32(12, Endian.little) == 2; // MH_EXECUTE
+      } else if (magic == 0xcafebabe || magic == 0xcafebabf) {
+        final count = header.getUint32(4);
+        final entrySize = magic == 0xcafebabf ? 32 : 20;
+        if (count > 0 &&
+            count <= 32 &&
+            8 + count * entrySize < binary.lengthSync()) {
+          binary.setPositionSync(8);
+          final entries = ByteData.sublistView(
+            binary.readSync(count * entrySize),
+          );
+          for (var index = 0; index < count; index++) {
+            if (entries.getUint32(index * entrySize) == cpu) valid = true;
+          }
+        }
+      }
+    }
+    if (!valid) {
+      throw const FormatException(
+        'Invalid language_server executable for this platform',
+      );
+    }
+  } finally {
+    binary.closeSync();
   }
 }
 
 Future<void> _extractWindowsLanguageServer(
+  String sevenZip,
   File installerExe,
   Directory tmpDir,
   Directory destDir,
 ) async {
-  final sevenZip = _findSevenZipWindows();
-  if (sevenZip == null) {
-    throw StateError('7-Zip (7z.exe) not found');
-  }
-
   final stage1 = Directory(p.join(tmpDir.path, 'stage1'))..createSync();
   // Step 1: Extract embedded .7z payload (e.g. $PLUGINSDIR/app-64.7z) or direct language_server.exe.
   final res1 = await Process.run(sevenZip, [
@@ -798,27 +1246,66 @@ Future<void> _extractWindowsLanguageServer(
     return;
   }
 
-  // Find the largest embedded .7z archive (app-64.7z / app-arm64.7z).
+  final payloadName = _normalizedCpuArch() == 'arm64'
+      ? 'app-arm64.7z'
+      : 'app-64.7z';
   final payloads = stage1
       .listSync()
       .whereType<File>()
       .where((f) => f.path.toLowerCase().endsWith('.7z'))
-      .toList()
-    ..sort((a, b) => b.lengthSync().compareTo(a.lengthSync()));
-  if (payloads.isEmpty) {
-    throw StateError('Installer did not contain an embedded app .7z payload');
+      .toList();
+  final payload =
+      payloads
+          .where((f) => p.basename(f.path).toLowerCase() == payloadName)
+          .firstOrNull ??
+      (payloads.length == 1 ? payloads.single : null);
+  if (payload == null) {
+    throw StateError('Installer did not contain a matching app .7z payload');
   }
 
   final res2 = await Process.run(sevenZip, [
     'e',
-    payloads.first.path,
+    payload.path,
     '-o${destDir.path}',
     'resources/bin/language_server.exe',
     '-y',
   ]);
   if (res2.exitCode != 0) {
-    throw StateError('7z failed to extract language_server.exe: ${res2.stderr}');
+    throw StateError(
+      '7z failed to extract language_server.exe: ${res2.stderr}',
+    );
   }
+}
+
+bool _isMacOsResourcesBinFile(Directory root, String filePath) {
+  final relDir = p.dirname(
+    p.relative(p.normalize(filePath), from: p.normalize(root.path)),
+  );
+  final parts = p.split(relDir);
+  for (var i = 0; i + 1 < parts.length; i++) {
+    if (parts[i] == 'Resources' && parts[i + 1] == 'bin') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Finds a non-symlink `language_server` binary under [root] without following
+/// directory or file symlinks (such as macOS DMG `Applications -> /Applications`).
+File? findExtractedLanguageServer(
+  Directory root, {
+  bool macOsBundleLayout = false,
+}) {
+  for (final entity in root.listSync(recursive: true, followLinks: false)) {
+    if (entity is Link || entity is! File) continue;
+    if (FileSystemEntity.isLinkSync(entity.path)) continue;
+    if (p.basename(entity.path) != 'language_server') continue;
+    if (macOsBundleLayout && !_isMacOsResourcesBinFile(root, entity.path)) {
+      continue;
+    }
+    return entity;
+  }
+  return null;
 }
 
 Future<void> _extractLinuxLanguageServer(
@@ -838,19 +1325,13 @@ Future<void> _extractLinuxLanguageServer(
   if (res.exitCode != 0) {
     throw StateError('tar failed to extract language_server: ${res.stderr}');
   }
-  File? found;
-  for (final entity in stage.listSync(recursive: true)) {
-    if (entity is File && p.basename(entity.path) == 'language_server') {
-      found = entity;
-      break;
-    }
-  }
+  final found = findExtractedLanguageServer(stage);
   if (found == null) {
     throw StateError('language_server not found inside Linux archive');
   }
   final outPath = p.join(destDir.path, 'language_server');
   found.copySync(outPath);
-  await Process.run('chmod', ['+x', outPath]);
+  await _makeExecutable(outPath);
 }
 
 Future<void> _extractMacOsLanguageServer(
@@ -871,22 +1352,34 @@ Future<void> _extractMacOsLanguageServer(
     throw StateError('hdiutil attach failed: ${attach.stderr}');
   }
   try {
-    File? found;
-    for (final entity in mountPoint.listSync(recursive: true)) {
-      if (entity is File &&
-          p.basename(entity.path) == 'language_server' &&
-          entity.path.contains('Resources/bin')) {
-        found = entity;
-        break;
-      }
-    }
+    final found = findExtractedLanguageServer(
+      mountPoint,
+      macOsBundleLayout: true,
+    );
     if (found == null) {
       throw StateError('language_server not found inside macOS DMG');
     }
     final outPath = p.join(destDir.path, 'language_server');
     found.copySync(outPath);
-    await Process.run('chmod', ['+x', outPath]);
+    await _makeExecutable(outPath);
   } finally {
-    await Process.run('hdiutil', ['detach', mountPoint.path, '-quiet']);
+    try {
+      await Process.run('hdiutil', [
+        'detach',
+        mountPoint.path,
+        '-force',
+        '-quiet',
+      ]);
+    } catch (_) {}
+  }
+}
+
+Future<void> _makeExecutable(String path) async {
+  final result = await Process.run('chmod', ['+x', path]);
+  if (result.exitCode != 0) {
+    throw FileSystemException(
+      'Could not mark language_server executable',
+      path,
+    );
   }
 }

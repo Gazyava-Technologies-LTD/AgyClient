@@ -8,13 +8,11 @@ use directories::BaseDirs;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 
-use crate::config::{
-    build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE,
-};
+use crate::config::{build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE};
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
 
@@ -89,6 +87,8 @@ pub struct RunningServer {
     pub csrf_token: String,
     pub binary_path: PathBuf,
     pub client: ConnectClient,
+    #[cfg(unix)]
+    pub(crate) process_group: Option<ProcessGroup>,
     #[cfg(target_os = "windows")]
     _job_guard: Option<WinJobGuard>,
 }
@@ -172,7 +172,11 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
             lp_job_object_information: *const c_void,
             cb_job_object_information_length: u32,
         ) -> i32;
-        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut c_void;
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
         fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
         fn CloseHandle(h_object: *mut c_void) -> i32;
     }
@@ -211,11 +215,100 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
 
 impl RunningServer {
     pub async fn terminate(&mut self) {
-        terminate_child(&mut self.child).await;
+        terminate_child(
+            &mut self.child,
+            #[cfg(unix)]
+            &mut self.process_group,
+        )
+        .await;
     }
 }
 
-async fn terminate_child(child: &mut Child) {
+#[cfg(unix)]
+pub(crate) struct ProcessGroup {
+    id: libc::pid_t,
+    kill_on_drop: bool,
+}
+
+#[cfg(unix)]
+impl ProcessGroup {
+    fn new(id: u32) -> Option<Self> {
+        let pid: libc::pid_t = id.try_into().ok()?;
+        if pid <= 0 {
+            return None;
+        }
+        Some(Self {
+            id: pid,
+            kill_on_drop: true,
+        })
+    }
+
+    fn signal(&self, signal: libc::c_int) -> std::io::Result<()> {
+        if self.id <= 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to signal non-positive process group",
+            ));
+        }
+        // The child's PID is positive. Its negative value addresses the whole process group.
+        if unsafe { libc::kill(-self.id, signal) } == 0 {
+            return Ok(());
+        }
+        Err(std::io::Error::last_os_error())
+    }
+
+    fn exists(&self) -> bool {
+        if self.id <= 0 {
+            return false;
+        }
+        match self.signal(0) {
+            Ok(()) => true,
+            Err(error) => error.raw_os_error() != Some(libc::ESRCH),
+        }
+    }
+
+    async fn wait_until_gone(&self, child: &mut Child, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, async {
+            loop {
+                // Reap the direct child so it stops counting as a member of the group.
+                let _ = child.try_wait();
+                if !self.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if self.kill_on_drop {
+            let _ = self.signal(libc::SIGKILL);
+        }
+    }
+}
+
+async fn terminate_child(child: &mut Child, #[cfg(unix)] process_group: &mut Option<ProcessGroup>) {
+    #[cfg(unix)]
+    if let Some(mut group) = process_group.take() {
+        let _ = group.signal(libc::SIGTERM);
+        if !group
+            .wait_until_gone(child, Duration::from_millis(250))
+            .await
+        {
+            let _ = group.signal(libc::SIGKILL);
+            // Orphaned zombies can remain visible until the OS reaps them.
+            group
+                .wait_until_gone(child, Duration::from_millis(500))
+                .await;
+        }
+        // The group has already been signalled, and its ID can be reused after it exits.
+        group.kill_on_drop = false;
+    }
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
         let mut cmd = Command::new("taskkill");
@@ -245,6 +338,33 @@ pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
             buf.pop_front();
         }
         buf.push_back(bounded_log_line(line).to_string());
+    }
+}
+
+/// Keeps only a bounded prefix, consuming the remainder through the next newline.
+async fn read_log_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    prefix: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
+    prefix.clear();
+    let mut truncated = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok((!prefix.is_empty()).then_some(truncated));
+        }
+        let newline = buf.iter().position(|byte| *byte == b'\n');
+        let line_end = newline.unwrap_or(buf.len());
+        let retain = line_end.min(MAX_LOG_BYTES - prefix.len());
+        prefix.extend_from_slice(&buf[..retain]);
+        truncated |= retain < line_end;
+        reader.consume(line_end + usize::from(newline.is_some()));
+        if newline.is_some() {
+            if !truncated && prefix.last() == Some(&b'\r') {
+                prefix.pop();
+            }
+            return Ok(Some(truncated));
+        }
     }
 }
 
@@ -303,7 +423,7 @@ pub async fn spawn_language_server<F>(
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
     alpha_channel_override: bool,
-    data_dir: Option<PathBuf>,
+    _data_dir: Option<PathBuf>,
     logs: Arc<Mutex<VecDeque<String>>>,
     on_event: Arc<F>,
 ) -> CoreResult<RunningServer>
@@ -317,7 +437,6 @@ where
         force_file_token_storage,
         kill_on_exit_job,
         alpha_channel_override,
-        data_dir,
         Arc::new(move |event| {
             if let ServerEvent::LogLine(line) = &event {
                 append_log(&logs, line);
@@ -337,7 +456,6 @@ pub(crate) async fn spawn_language_server_cancellable<F>(
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
     alpha_channel_override: bool,
-    data_dir: Option<PathBuf>,
     on_event: Arc<F>,
     cancelled: impl std::future::Future<Output = ()>,
 ) -> CoreResult<RunningServer>
@@ -374,27 +492,11 @@ where
         native_gemini_str.as_deref(),
     );
 
-    if alpha_channel_override || data_dir.as_deref().is_some_and(|d| d.join("alpha_gate_backup.json").is_file()) {
-        let log_line = match crate::alpha_patch::sync_alpha_override_on_disk(
-            &binary_path,
-            data_dir.as_deref(),
-            alpha_channel_override,
-        ) {
-            Ok(crate::alpha_patch::AlphaDiskOutcome::Updated { enabled, file_offset }) => {
-                Some(format!(
-                    "[alpha-override] Disk binary set to {} at file+0x{file_offset:X}",
-                    if enabled { 1 } else { 0 }
-                ))
-            }
-            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(true)) => {
-                Some("[alpha-override] Disk binary already set to 1".to_string())
-            }
-            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(false)) => None,
-            Err(err) => Some(format!("[alpha-override] Skipped: {err}")),
-        };
-        if let Some(msg) = log_line {
-            on_event(ServerEvent::LogLine(msg));
-        }
+    // The existing backup is not tied to a specific binary and cannot safely restore it.
+    if alpha_channel_override {
+        on_event(ServerEvent::LogLine(
+            "[alpha-override] Disabled: no verified recovery for this installation".to_string(),
+        ));
     }
 
     let mut cmd = Command::new(&binary_path);
@@ -419,6 +521,9 @@ where
         }
     }
 
+    #[cfg(unix)]
+    cmd.process_group(0);
+
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -432,6 +537,8 @@ where
     })?;
 
     let pid = child.id();
+    #[cfg(unix)]
+    let mut process_group = pid.and_then(ProcessGroup::new);
 
     #[cfg(target_os = "windows")]
     let job_guard = if kill_on_exit_job {
@@ -461,19 +568,24 @@ where
                         port_tx: Arc<Mutex<Option<oneshot::Sender<u16>>>>,
                         on_event: Arc<F>| {
         tokio::spawn(async move {
-            let mut lines = BufReader::new(reader).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(p) = parse_listening_port(&line) {
+            let mut reader = BufReader::new(reader);
+            let mut bytes = Vec::with_capacity(MAX_LOG_BYTES);
+            while let Ok(Some(truncated)) = read_log_line(&mut reader, &mut bytes).await {
+                let decoded = String::from_utf8_lossy(&bytes);
+                let line = bounded_log_line(&decoded);
+                if let Some(p) = parse_listening_port(line) {
                     if let Ok(mut guard) = port_tx.lock() {
                         if let Some(tx) = guard.take() {
                             let _ = tx.send(p);
                         }
                     }
                 }
-                if let Some(url) = extract_open_url(&line) {
-                    on_event(ServerEvent::OpenExternalUrl(url));
+                if !truncated && line.len() == decoded.len() {
+                    if let Some(url) = extract_open_url(line) {
+                        on_event(ServerEvent::OpenExternalUrl(url));
+                    }
                 }
-                on_event(ServerEvent::LogLine(line));
+                on_event(ServerEvent::LogLine(line.to_owned()));
             }
         });
     };
@@ -503,7 +615,12 @@ where
         } => result,
     };
     if startup.is_err() {
-        terminate_child(&mut child).await;
+        terminate_child(
+            &mut child,
+            #[cfg(unix)]
+            &mut process_group,
+        )
+        .await;
     }
     let (port, client) = startup?;
 
@@ -514,6 +631,8 @@ where
         csrf_token,
         binary_path,
         client,
+        #[cfg(unix)]
+        process_group,
         #[cfg(target_os = "windows")]
         _job_guard: job_guard,
     })
@@ -522,6 +641,71 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn log_reader_discards_long_line_suffix_and_preserves_next_port_line() {
+        let mut input = vec![0xFF; MAX_LOG_BYTES * 8];
+        input.extend_from_slice(b"\nlistening on tcp port at 54321 for HTTPS\r\nlast line");
+        let mut reader = BufReader::with_capacity(257, input.as_slice());
+        let mut bytes = Vec::with_capacity(MAX_LOG_BYTES);
+        assert_eq!(
+            read_log_line(&mut reader, &mut bytes).await.unwrap(),
+            Some(true)
+        );
+        assert_eq!(bytes.len(), MAX_LOG_BYTES);
+        assert_eq!(bytes.capacity(), MAX_LOG_BYTES);
+        assert!(String::from_utf8_lossy(&bytes).starts_with('\u{FFFD}'));
+
+        assert_eq!(
+            read_log_line(&mut reader, &mut bytes).await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            parse_listening_port(&String::from_utf8_lossy(&bytes)),
+            Some(54321)
+        );
+        assert_eq!(bytes.last(), Some(&b'S'));
+        assert_eq!(
+            read_log_line(&mut reader, &mut bytes).await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(bytes, b"last line");
+        assert_eq!(read_log_line(&mut reader, &mut bytes).await.unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn termination_closes_pipe_held_by_sidecar_that_ignores_term() {
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "sh -c 'trap \"\" TERM; echo ready; exec sleep 30' & wait",
+            ])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut group = child.id().and_then(ProcessGroup::new);
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .as_deref(),
+            Some("ready")
+        );
+        terminate_child(&mut child, &mut group).await;
+        assert!(child.try_wait().unwrap().is_some());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), lines.next_line())
+                .await
+                .unwrap()
+                .unwrap(),
+            None
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -583,6 +767,26 @@ mod tests {
             extract_open_url("Visit https://accounts.google.com/o/oauth2/auth?client_id=abc"),
             Some("https://accounts.google.com/o/oauth2/auth?client_id=abc".to_string())
         );
-        assert_eq!(extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"), None);
+        assert_eq!(
+            extract_open_url("ANTIGRAVITY_OPEN_URL: javascript:alert(1)"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_group_guards_against_zero_id() {
+        assert!(ProcessGroup::new(0).is_none());
+        let mut positive = ProcessGroup::new(12345).unwrap();
+        positive.kill_on_drop = false;
+
+        let zero_group = ProcessGroup {
+            id: 0,
+            kill_on_drop: true,
+        };
+        let err = zero_group.signal(libc::SIGTERM).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!zero_group.exists());
+        drop(zero_group);
     }
 }

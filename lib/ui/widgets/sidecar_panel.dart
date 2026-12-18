@@ -31,7 +31,8 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   List<({String serial, String state, String model})> _adbDevices = const [];
   List<String> _avds = const [];
   String? _selectedSerial;
-  Uint8List? _screenPng;
+  ({Uint8List png, Size size})? _screen;
+  int _screenRequest = 0;
   String? _deviceError;
 
   bool _loadingPreviews = false;
@@ -93,8 +94,10 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     setState(() {
       _adbDevices = devices;
       _avds = avds;
-      if (_selectedSerial == null && devices.isNotEmpty) {
-        _selectedSerial = devices.first.serial;
+      if (!devices.any((device) => device.serial == _selectedSerial)) {
+        _selectedSerial = devices.firstOrNull?.serial;
+        _screen = null;
+        _screenRequest++;
       }
       _loadingDevices = false;
     });
@@ -106,18 +109,21 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   Future<void> _captureAdbScreen() async {
     final serial = _selectedSerial;
     if (serial == null) return;
+    final request = ++_screenRequest;
     try {
       final res = await Process.run(
         'adb',
         ['-s', serial, 'exec-out', 'screencap', '-p'],
         stdoutEncoding: null,
       );
-      if (res.exitCode == 0 && res.stdout is List<int> && mounted) {
-        final bytes = Uint8List.fromList(res.stdout as List<int>);
-        if (bytes.length > 64) {
-          setState(() => _screenPng = bytes);
-        }
+      if (!mounted || request != _screenRequest ||
+          res.exitCode != 0 || res.stdout is! List<int>) {
+        return;
       }
+      final bytes = Uint8List.fromList(res.stdout as List<int>);
+      final size = parsePngFrameSize(bytes);
+      if (size == null) return;
+      setState(() => _screen = (png: bytes, size: size));
     } catch (_) {}
   }
 
@@ -127,23 +133,16 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     try {
       await Process.run('adb', ['-s', serial, 'shell', 'input', 'keyevent', '$keycode']);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      await _captureAdbScreen();
+      if (mounted && serial == _selectedSerial) await _captureAdbScreen();
     } catch (_) {}
   }
 
-  Future<void> _sendAdbTapFraction(double fx, double fy) async {
-    final serial = _selectedSerial;
-    if (serial == null) return;
+  Future<void> _sendAdbTap(String serial, int x, int y) async {
+    if (serial != _selectedSerial) return;
     try {
-      final sizeRes = await Process.run('adb', ['-s', serial, 'shell', 'wm', 'size']);
-      final m = RegExp(r'(\d+)x(\d+)').firstMatch(sizeRes.stdout.toString());
-      final w = m != null ? int.parse(m.group(1)!) : 1080;
-      final h = m != null ? int.parse(m.group(2)!) : 2400;
-      final x = (fx * w).round();
-      final y = (fy * h).round();
       await Process.run('adb', ['-s', serial, 'shell', 'input', 'tap', '$x', '$y']);
       await Future<void>.delayed(const Duration(milliseconds: 350));
-      await _captureAdbScreen();
+      if (mounted && serial == _selectedSerial) await _captureAdbScreen();
     } catch (_) {}
   }
 
@@ -295,6 +294,8 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
+    final screen = _screen;
+    final serial = _selectedSerial;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -333,7 +334,12 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                   label: Text('${d.model} (${d.state})'),
                   selected: _selectedSerial == d.serial,
                   onSelected: (_) {
-                    setState(() => _selectedSerial = d.serial);
+                    if (d.serial != _selectedSerial) {
+                      setState(() {
+                        _selectedSerial = d.serial;
+                        _screen = null;
+                      });
+                    }
                     _captureAdbScreen();
                   },
                 ),
@@ -360,7 +366,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
             color: scheme.surface,
             borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
             clipBehavior: Clip.antiAlias,
-            child: _screenPng == null
+            child: screen == null || serial == null
                 ? Center(
                     child: Text(
                       _adbDevices.isEmpty
@@ -374,24 +380,10 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                 : Column(
                     children: [
                       Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, c) => GestureDetector(
-                            onTapUp: (d) {
-                              if (c.maxWidth > 0 && c.maxHeight > 0) {
-                                _sendAdbTapFraction(
-                                  d.localPosition.dx / c.maxWidth,
-                                  d.localPosition.dy / c.maxHeight,
-                                );
-                              }
-                            },
-                            child: Center(
-                              child: Image.memory(
-                                _screenPng!,
-                                fit: BoxFit.contain,
-                                gaplessPlayback: true,
-                              ),
-                            ),
-                          ),
+                        child: AndroidScreenPreview(
+                          png: screen.png,
+                          frameSize: screen.size,
+                          onTap: (x, y) => _sendAdbTap(serial, x, y),
                         ),
                       ),
                       Container(
@@ -513,4 +505,128 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       ],
     );
   }
+}
+
+const List<int> _kPngSignature = <int>[137, 80, 78, 71, 13, 10, 26, 10];
+
+/// Returns true when [bytes] starts with the full 8-byte PNG signature.
+bool hasPngSignature(List<int> bytes) {
+  if (bytes.length < _kPngSignature.length) return false;
+  for (var i = 0; i < _kPngSignature.length; i++) {
+    if (bytes[i] != _kPngSignature[i]) return false;
+  }
+  return true;
+}
+
+/// Extracts frame dimensions from a PNG's IHDR chunk, or returns null when
+/// [bytes] lacks the full 8-byte PNG signature, `IHDR` tag, or positive size.
+Size? parsePngFrameSize(Uint8List bytes) {
+  // The PNG IHDR chunk stores the frame dimensions in big-endian order.
+  if (bytes.length < 24 || !hasPngSignature(bytes)) return null;
+  if (String.fromCharCodes(bytes, 12, 16) != 'IHDR') return null;
+  final header = ByteData.sublistView(bytes, 16, 24);
+  final width = header.getUint32(0);
+  final height = header.getUint32(4);
+  if (width == 0 || height == 0) return null;
+  return Size(width.toDouble(), height.toDouble());
+}
+
+/// Maps a local tap [point] inside [renderSize] to integer device coordinates
+/// clamped into `[0, frameSize.width - 1]` x `[0, frameSize.height - 1]`.
+(int x, int y)? mapScreenPreviewTap(
+  Offset point,
+  Size renderSize,
+  Size frameSize,
+) {
+  if (renderSize.isEmpty ||
+      !renderSize.isFinite ||
+      frameSize.isEmpty ||
+      !frameSize.isFinite) {
+    return null;
+  }
+  final maxX = frameSize.width.floor() - 1;
+  final maxY = frameSize.height.floor() - 1;
+  if (maxX < 0 || maxY < 0) return null;
+  if (!(Offset.zero & renderSize).contains(point)) return null;
+  final normX = (point.dx / renderSize.width).clamp(0.0, 1.0);
+  final normY = (point.dy / renderSize.height).clamp(0.0, 1.0);
+  final x = (normX * frameSize.width).floor().clamp(0, maxX);
+  final y = (normY * frameSize.height).floor().clamp(0, maxY);
+  return (x, y);
+}
+
+/// Maps touches inside a painted Android screenshot to ADB pixel coordinates.
+class AndroidScreenPreview extends StatelessWidget {
+  const AndroidScreenPreview({
+    super.key,
+    required this.png,
+    required this.frameSize,
+    required this.onTap,
+  });
+
+  final Uint8List png;
+  final Size frameSize;
+  final void Function(int x, int y) onTap;
+
+  Widget _buildFallback(BuildContext context, Size size) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: size.width,
+      height: size.height,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+        ),
+        child: Center(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Icon(
+              Icons.broken_image_outlined,
+              size: 24,
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        if (frameSize.isEmpty || !frameSize.isFinite) {
+          return const SizedBox.shrink();
+        }
+        final size = constraints.constrainSizeAndAttemptToPreserveAspectRatio(
+          frameSize,
+        );
+        if (size.isEmpty || !size.isFinite) {
+          return const SizedBox.shrink();
+        }
+        final content = hasPngSignature(png)
+            ? Image.memory(
+                png,
+                width: size.width,
+                height: size.height,
+                fit: BoxFit.contain,
+                gaplessPlayback: true,
+                errorBuilder: (context, _, _) => _buildFallback(context, size),
+              )
+            : _buildFallback(context, size);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) {
+            final coords = mapScreenPreviewTap(
+              details.localPosition,
+              size,
+              frameSize,
+            );
+            if (coords != null) onTap(coords.$1, coords.$2);
+          },
+          child: content,
+        );
+      },
+    ),
+  );
 }

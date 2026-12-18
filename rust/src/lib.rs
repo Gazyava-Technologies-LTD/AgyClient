@@ -12,7 +12,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
 use once_cell::sync::OnceCell;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::ClientSettings;
 use crate::service::{AgyService, InitOptions, StartServerOptions};
@@ -149,11 +149,8 @@ pub unsafe extern "C" fn agy_core_rpc_async(
     let svc = read_c_str(service);
     let m = read_c_str(method);
     let body = read_c_str(body_json);
-    match get_service() {
-        Ok(s) => {
-            s.rpc_async(rid, svc, m, body);
-            ok_json(true)
-        }
+    match get_service().and_then(|s| s.rpc_async(rid, svc, m, body).map_err(|e| e.to_string())) {
+        Ok(()) => ok_json(true),
         Err(e) => err_json(e),
     }
 }
@@ -184,8 +181,8 @@ pub extern "C" fn agy_core_server_logs() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn agy_core_get_client_settings() -> *mut c_char {
-    match get_service() {
-        Ok(s) => ok_json(s.get_settings()),
+    match get_service().and_then(|s| s.read_settings().map_err(|e| e.to_string())) {
+        Ok(settings) => ok_json(settings),
         Err(e) => err_json(e),
     }
 }
@@ -194,10 +191,27 @@ pub extern "C" fn agy_core_get_client_settings() -> *mut c_char {
 pub unsafe extern "C" fn agy_core_save_client_settings(settings_json: *const c_char) -> *mut c_char {
     let raw = read_c_str(settings_json);
     let next: ClientSettings = match serde_json::from_str(&raw) {
-        Ok(v) => v,
+        Ok(next) => next,
         Err(e) => return err_json(format!("invalid settings json: {e}")),
     };
-    match get_service().and_then(|s| s.save_settings(next).map_err(|e| e.to_string())) {
+    match get_service().and_then(|s| s.save_settings(None, next).map_err(|e| e.to_string())) {
+        Ok(saved) => ok_json(saved),
+        Err(e) => err_json(e),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_save_client_settings_changes(edit_json: *const c_char) -> *mut c_char {
+    #[derive(Deserialize)]
+    struct Edit {
+        before: ClientSettings,
+        after: ClientSettings,
+    }
+    let edit = match serde_json::from_str::<Edit>(&read_c_str(edit_json)) {
+        Ok(edit) => edit,
+        Err(e) => return err_json(format!("invalid settings edit: {e}")),
+    };
+    match get_service().and_then(|s| s.save_settings(Some(edit.before), edit.after).map_err(|e| e.to_string())) {
         Ok(saved) => ok_json(saved),
         Err(e) => err_json(e),
     }

@@ -8,12 +8,12 @@ import '../../core/models.dart';
 import 'popover_motion.dart';
 
 /// Antigravity 2.0 grouped model picker bound to its trigger button via
-/// [OverlayPortal] + [CompositedTransformTarget]/[CompositedTransformFollower]
-/// so resizing or maximizing the window keeps the popover anchored to the button.
+/// [OverlayPortal] so it stays in the window when the trigger moves.
 /// Hovering or tapping `View Usage >` opens the Usage flyout side-by-side.
 class ModelPickerButton extends StatefulWidget {
   const ModelPickerButton({
     super.key,
+    this.compact = false,
     required this.models,
     required this.selected,
     required this.quotaGroups,
@@ -31,12 +31,13 @@ class ModelPickerButton extends StatefulWidget {
   final VoidCallback? onRefreshQuota;
   final bool refreshingQuota;
 
+  final bool compact;
+
   @override
   State<ModelPickerButton> createState() => _ModelPickerButtonState();
 }
 
 class _ModelPickerButtonState extends State<ModelPickerButton> {
-  final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _portalCtrl = OverlayPortalController();
 
   String? _expandedFamily;
@@ -94,7 +95,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   }
 
   void _togglePopover() {
-    if (widget.models.isEmpty) return;
+    if (widget.models.isEmpty && !_portalCtrl.isShowing) return;
     if (_portalCtrl.isShowing) {
       _closePopover();
     } else {
@@ -113,10 +114,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     _usageHideTimer?.cancel();
     _hoveringUsageTrigger = false;
     _hoveringUsageCard = false;
-    if (_portalCtrl.isShowing) {
+    final wasShowing = _portalCtrl.isShowing;
+    if (wasShowing) {
       _portalCtrl.hide();
     }
-    if (_usageFlyoutOpen) {
+    if (_usageFlyoutOpen || wasShowing) {
       setState(() => _usageFlyoutOpen = false);
     }
   }
@@ -128,69 +130,113 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final family = sel?.familyName ?? 'Loading models…';
     final variant = sel?.variantLabel ?? '';
 
-    return OverlayPortal(
+    return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
-      overlayChildBuilder: (overlayCtx) => _buildOverlay(overlayCtx),
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: Material(
-          color: _portalCtrl.isShowing
-              ? scheme.surfaceContainerHigh
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: widget.models.isEmpty ? null : _togglePopover,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (sel != null) ...[
-                    ModelProviderGlyph(
-                      familyName: sel.familyName,
-                      provider: sel.provider,
-                      size: 16,
+      overlayChildBuilder: (context, layoutInfo) => PopoverFocus(
+        onDismiss: _closePopover,
+        child: _buildOverlay(context, layoutInfo),
+      ),
+      child: Material(
+        color: _portalCtrl.isShowing
+            ? scheme.surfaceContainerHigh
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: (widget.models.isEmpty && !_portalCtrl.isShowing)
+              ? null
+              : _togglePopover,
+          child: widget.compact
+              ? Tooltip(
+                  message: sel?.label ?? family,
+                  child: SizedBox.square(
+                    dimension: 32,
+                    child: Center(
+                      child: sel == null
+                          ? Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 16,
+                              color: scheme.primary,
+                            )
+                          : ModelProviderGlyph(
+                              familyName: sel.familyName,
+                              provider: sel.provider,
+                              size: 16,
+                            ),
                     ),
-                    const SizedBox(width: 7),
-                  ] else ...[
-                    Icon(Icons.auto_awesome_rounded, size: 15, color: scheme.primary),
-                    const SizedBox(width: 6),
-                  ],
-                  Text(
-                    family,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
+                  ),
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (sel != null) ...[
+                        ModelProviderGlyph(
+                          familyName: sel.familyName,
+                          provider: sel.provider,
+                          size: 16,
                         ),
-                  ),
-                  if (variant.isNotEmpty) ...[
-                    const SizedBox(width: 5),
-                    Text(
-                      variant,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                        const SizedBox(width: 7),
+                      ] else ...[
+                        Icon(
+                          Icons.auto_awesome_rounded,
+                          size: 15,
+                          color: scheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          child: Text(
+                            family,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface,
+                                ),
                           ),
-                    ),
-                  ],
-                  const SizedBox(width: 2),
-                  Icon(
-                    _portalCtrl.isShowing
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if (variant.isNotEmpty) ...[
+                        const SizedBox(width: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 76),
+                          child: Text(
+                            variant,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 2),
+                      Icon(
+                        _portalCtrl.isShowing
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
-          ),
+                ),
         ),
       ),
     );
   }
 
-  Widget _buildOverlay(BuildContext context) {
+  Widget _buildOverlay(
+    BuildContext context,
+    OverlayChildLayoutInfo layoutInfo,
+  ) {
     final groups = ModelFamilyGroup.fromModels(widget.models);
 
     return Stack(
@@ -202,52 +248,64 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             onTap: _closePopover,
           ),
         ),
-        // Popover + side Usage flyout locked to the trigger button via LayerLink
-        CompositedTransformFollower(
-          link: _layerLink,
-          showWhenUnlinked: false,
-          targetAnchor: Alignment.topLeft,
-          followerAnchor: Alignment.bottomLeft,
-          offset: const Offset(0, -10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              PopoverMotion(
-                alignment: Alignment.bottomLeft,
-                child: _buildModelMenuCard(context, groups),
-              ),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 170),
-                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-                transitionBuilder: (child, anim) => FadeTransition(
-                  opacity: anim,
-                  child: ScaleTransition(
-                    scale: Tween<double>(begin: 0.95, end: 1.0).animate(anim),
+        AnchoredPopover(
+          layoutInfo: layoutInfo,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              const idealMenuWidth = 294.0;
+              final availableWidth = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : 554.0;
+              final menuWidth = _usageFlyoutOpen
+                  ? math.min(idealMenuWidth, availableWidth * 0.52)
+                  : math.min(idealMenuWidth, availableWidth);
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  PopoverMotion(
                     alignment: Alignment.bottomLeft,
-                    child: child,
+                    child: _buildModelMenuCard(
+                      context,
+                      groups,
+                      width: menuWidth,
+                    ),
                   ),
-                ),
-                child: _usageFlyoutOpen
-                    ? MouseRegion(
-                        key: const ValueKey('usage_flyout'),
-                        onEnter: (_) {
-                          _hoveringUsageCard = true;
-                          _openUsageFlyout();
-                        },
-                        onExit: (_) {
-                          _hoveringUsageCard = false;
-                          _scheduleCloseUsageFlyout();
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: _buildUsageFlyoutCard(context, groups),
+                  Flexible(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 170),
+                      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.95, end: 1.0).animate(anim),
+                          alignment: Alignment.bottomLeft,
+                          child: child,
                         ),
-                      )
-                    : const SizedBox.shrink(key: ValueKey('usage_empty')),
-              ),
-            ],
+                      ),
+                      child: _usageFlyoutOpen
+                          ? MouseRegion(
+                              key: const ValueKey('usage_flyout'),
+                              onEnter: (_) {
+                                _hoveringUsageCard = true;
+                                _openUsageFlyout();
+                              },
+                              onExit: (_) {
+                                _hoveringUsageCard = false;
+                                _scheduleCloseUsageFlyout();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: _buildUsageFlyoutCard(context, groups),
+                              ),
+                            )
+                          : const SizedBox.shrink(key: ValueKey('usage_empty')),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -256,13 +314,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   Widget _buildModelMenuCard(
     BuildContext context,
-    List<ModelFamilyGroup> groups,
-  ) {
+    List<ModelFamilyGroup> groups, {
+    double width = 294.0,
+  }) {
     final scheme = Theme.of(context).colorScheme;
-    const width = 294.0;
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(
+      constraints: BoxConstraints(
         minWidth: width,
         maxWidth: width,
         maxHeight: 410,
@@ -281,13 +339,17 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               padding: const EdgeInsets.fromLTRB(14, 10, 10, 4),
               child: Row(
                 children: [
-                  Text(
-                    'Model',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 11.5,
-                        ),
+                  Flexible(
+                    child: Text(
+                      'Model',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 11.5,
+                          ),
+                    ),
                   ),
                   const Spacer(),
                   if (widget.onRefreshQuota != null)
@@ -361,6 +423,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                           Expanded(
                             child: Text(
                               'View Usage',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.labelMedium?.copyWith(
                                     fontWeight: FontWeight.w600,
                                     color: _usageFlyoutOpen
@@ -388,6 +452,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
                 child: Text(
                   widget.planName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         fontWeight: FontWeight.w600,
                         color: scheme.onSurfaceVariant,
@@ -451,36 +517,36 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Row(
+                        child: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 5,
+                          runSpacing: 2,
                           children: [
-                            Flexible(
-                              child: Text(
-                                group.familyName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      fontSize: 12.5,
-                                      fontWeight: isSelectedFamily
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: isSelectedFamily
-                                          ? scheme.onSecondaryContainer
-                                          : scheme.onSurface,
-                                    ),
-                              ),
+                            Text(
+                              group.familyName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    fontSize: 12.5,
+                                    fontWeight: isSelectedFamily
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: isSelectedFamily
+                                        ? scheme.onSecondaryContainer
+                                        : scheme.onSurface,
+                                  ),
                             ),
-                            if (activeVariant.variantLabel.isNotEmpty) ...[
-                              const SizedBox(width: 5),
+                            if (activeVariant.variantLabel.isNotEmpty)
                               Text(
                                 activeVariant.variantLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                       fontSize: 11.5,
                                       color: scheme.onSurfaceVariant,
                                     ),
                               ),
-                            ],
-                            if (group.tagTitle.isNotEmpty) ...[
-                              const SizedBox(width: 5),
+                            if (group.tagTitle.isNotEmpty)
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
@@ -492,6 +558,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                                 ),
                                 child: Text(
                                   group.tagTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                         fontSize: 9.5,
                                         fontWeight: FontWeight.w600,
@@ -499,9 +567,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                                       ),
                                 ),
                               ),
-                            ],
-                            if (group.description.isNotEmpty) ...[
-                              const SizedBox(width: 4),
+                            if (group.description.isNotEmpty)
                               Tooltip(
                                 message: group.description,
                                 child: Icon(
@@ -510,7 +576,6 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                                   color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
                                 ),
                               ),
-                            ],
                           ],
                         ),
                       ),
@@ -625,13 +690,17 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
             children: [
               Row(
                 children: [
-                  Text(
-                    'Usage',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 11.5,
-                        ),
+                  Flexible(
+                    child: Text(
+                      'Usage',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 11.5,
+                          ),
+                    ),
                   ),
                   const Spacer(),
                   if (widget.refreshingQuota)
@@ -651,6 +720,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   if (i > 0) const SizedBox(height: 11),
                   Text(
                     quotaGroups[i].displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -681,56 +752,79 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final ringColor = _quotaColor(context, bucket.remainingFraction);
     final resetLabel = bucket.resetRelativeLabel;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                bucket.shortWindowLabel,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontSize: 12,
-                      color: scheme.onSurface,
-                      fontWeight: FontWeight.w500,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxTrailing = constraints.maxWidth.isFinite
+            ? math.max(0.0, constraints.maxWidth - 44.0)
+            : double.infinity;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    bucket.shortWindowLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontSize: 12,
+                          color: scheme.onSurface,
+                          fontWeight: FontWeight.w500,
+                        ),
+                  ),
+                  if (resetLabel.isNotEmpty)
+                    Text(
+                      resetLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontSize: 10.5,
+                            color: scheme.onSurfaceVariant,
+                          ),
                     ),
+                ],
               ),
-              if (resetLabel.isNotEmpty)
-                Text(
-                  resetLabel,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        fontSize: 10.5,
-                        color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxTrailing),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '$pct% left',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: bucket.remainingFraction < 0.15
+                                ? ringColor
+                                : scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
+                    const SizedBox(width: 7),
+                    SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        value: bucket.remainingFraction.clamp(0.0, 1.0),
+                        strokeWidth: 2.0,
+                        backgroundColor: scheme.surfaceContainerHighest,
+                        color: ringColor,
                       ),
+                    ),
+                  ],
                 ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          '$pct% left',
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: bucket.remainingFraction < 0.15
-                    ? ringColor
-                    : scheme.onSurfaceVariant,
-                fontFeatures: const [FontFeature.tabularFigures()],
               ),
-        ),
-        const SizedBox(width: 7),
-        SizedBox(
-          width: 15,
-          height: 15,
-          child: CircularProgressIndicator(
-            value: bucket.remainingFraction.clamp(0.0, 1.0),
-            strokeWidth: 2.0,
-            backgroundColor: scheme.surfaceContainerHighest,
-            color: ringColor,
-          ),
-        ),
-      ],
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -740,33 +834,55 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     final pct = (frac * 100).round().clamp(0, 100);
     final ringColor = _quotaColor(context, frac);
 
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            group.familyName,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ),
-        Text(
-          '$pct% left',
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontFeatures: const [FontFeature.tabularFigures()],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxTrailing = constraints.maxWidth.isFinite
+            ? math.max(0.0, constraints.maxWidth - 44.0)
+            : double.infinity;
+        return Row(
+          children: [
+            Expanded(
+              child: Text(
+                group.familyName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-        ),
-        const SizedBox(width: 8),
-        SizedBox(
-          width: 15,
-          height: 15,
-          child: CircularProgressIndicator(
-            value: frac.clamp(0.0, 1.0),
-            strokeWidth: 2.2,
-            backgroundColor: scheme.surfaceContainerHighest,
-            color: ringColor,
-          ),
-        ),
-      ],
+            ),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxTrailing),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '$pct% left',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        value: frac.clamp(0.0, 1.0),
+                        strokeWidth: 2.2,
+                        backgroundColor: scheme.surfaceContainerHighest,
+                        color: ringColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 

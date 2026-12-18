@@ -4,10 +4,10 @@ import 'dart:io';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../widgets/dialog_lifecycle.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) hub for MCP servers, plugins,
 /// skills, rules, workflows, triggers, and sidecars.
@@ -33,15 +33,35 @@ class ExtensionsPage extends StatefulWidget {
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
   late int _tab;
+  final _selectedTabKey = GlobalKey();
+
+  void _revealTab() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final current = _selectedTabKey.currentContext;
+      if (!mounted || current == null) return;
+      Scrollable.ensureVisible(current, alignment: 0.5);
+    });
+  }
   final TextEditingController _marketSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _marketplacePlugins = const [];
   bool _loadingMarketplace = false;
   String? _marketplaceError;
 
+  void _scheduleMarketplaceLoadIfNeeded() {
+    if (_tab != 4) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _tab == 4) {
+        _loadMarketplace();
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+    _revealTab();
+    _scheduleMarketplaceLoadIfNeeded();
     _marketSearchCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -96,6 +116,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
       _tab = widget.initialTab;
+      _revealTab();
+      _scheduleMarketplaceLoadIfNeeded();
     }
   }
 
@@ -128,14 +150,18 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 label: const Text('Chat'),
               ),
               const SizedBox(width: 12),
-              Text(
-                _tab == 3 ? 'Automations' : 'Plugins & Tools',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
-                    ),
+              Expanded(
+                child: Text(
+                  _tab == 3 ? 'Automations' : 'Plugins & Tools',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.3,
+                      ),
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               FilledButton.tonalIcon(
                 onPressed: ctrl.serverStatus.isRunning
                     ? () {
@@ -221,12 +247,14 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     final scheme = Theme.of(context).colorScheme;
     final selected = _tab == idx;
     return Material(
+      key: selected ? _selectedTabKey : null,
       color: selected ? scheme.secondaryContainer : Colors.transparent,
       borderRadius: BorderRadius.circular(999),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () {
           setState(() => _tab = idx);
+          _revealTab();
           if (idx == 4) {
             _loadMarketplace();
           }
@@ -478,7 +506,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Future<void> _createAutomationDialog(BuildContext context, AgyController ctrl) async {
     final cronCtrl = TextEditingController(text: '0 9 * * 1-5');
     final promptCtrl = TextEditingController();
-    final created = await showDialog<bool>(
+    final created = await showManagedDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('New Scheduled Automation'),
@@ -522,7 +550,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     final prompt = promptCtrl.text.trim();
     cronCtrl.dispose();
     promptCtrl.dispose();
-    if (created == true && prompt.isNotEmpty) {
+    if (mounted && created == true && prompt.isNotEmpty) {
       widget.onBackToChat();
       await ctrl.sendMessage('/schedule $cron $prompt');
     }
@@ -791,15 +819,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                               if (repo.isNotEmpty) ...[
                                 const SizedBox(width: 8),
                                 TextButton(
-                                  onPressed: () {
-                                    final uri = Uri.tryParse(repo);
-                                    if (uri != null) {
-                                      launchUrl(
-                                        uri,
-                                        mode: LaunchMode.externalApplication,
-                                      );
-                                    }
-                                  },
+                                  onPressed: () =>
+                                      launchSafeMarketplaceDocsUrl(repo),
                                   child: const Text('Docs'),
                                 ),
                               ],
@@ -897,4 +918,16 @@ class _CustomizationExpressiveSection extends StatelessWidget {
       ],
     );
   }
+}
+
+@visibleForTesting
+Future<bool> launchSafeMarketplaceDocsUrl(
+  String rawUrl, {
+  Future<bool> Function(Uri uri)? launcher,
+}) async {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) return false;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return false;
+  return launchSafeExternalUri(uri, launcher: launcher);
 }

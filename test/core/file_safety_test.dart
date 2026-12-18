@@ -5,7 +5,10 @@ import 'dart:io';
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/pages/inspector_panel.dart';
+import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../helpers/fake_backend.dart';
@@ -48,6 +51,8 @@ class _Controller extends AgyController {
       case 'WriteFile':
         writes.add(body['content'] as String);
         await writing.future;
+        File.fromUri(Uri.parse(body['uri'] as String))
+            .writeAsStringSync(body['content'] as String);
         return {};
       default:
         return {};
@@ -286,6 +291,32 @@ void main() {
       );
       expect(extra.existsSync(), isFalse);
     });
+
+    test('review revert refuses while a working-tree git operation is busy', () async {
+      final f = file('doc1.txt')..writeAsStringSync('agent');
+      ctrl.diffs = [
+        {
+          'uri': f.uri.toString(),
+          'originalContent': '  original\n',
+          'modifiedContent': 'agent',
+        },
+      ];
+      await ctrl.selectConversation('A');
+      await ctrl.refreshActiveDiffs();
+      final diff = ctrl.activeDiffs.single;
+
+      final gitOp = ctrl.gitCreateBranch('busy-revert-check');
+      expect(ctrl.gitWorkingTreeBusy, isTrue);
+      expect(await ctrl.revertFileDiff(diff), isFalse);
+      expect(ctrl.lastError, contains('Git operation'));
+      expect(f.readAsStringSync(), 'agent');
+
+      await gitOp;
+      expect(ctrl.gitWorkingTreeBusy, isFalse);
+      expect(await ctrl.revertFileDiff(diff), isFalse);
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.single), isTrue);
+      expect(f.readAsStringSync(), '  original\n');
+    });
   });
 
   test(
@@ -381,6 +412,206 @@ void main() {
       expect(await ctrl.revertFileDiff(diff), isFalse);
       expect(f.readAsStringSync(), 'agent');
       expect(ctrl.openedFileContent, 'unsaved');
+    },
+  );
+
+  test(
+    'review revert refuses symlink targets, symlinked parent directories, and workspace escapes',
+    () async {
+      final outside = Directory.systemTemp.createTempSync('agy-outside-');
+      addTearDown(() => outside.deleteSync(recursive: true));
+
+      final secret = File(p.join(outside.path, 'secret.txt'))
+        ..writeAsStringSync('agent');
+      final linkFile = Link(p.join(root.path, 'link.txt'))
+        ..createSync(secret.path);
+      ctrl.diffs = [
+        {
+          'uri': File(linkFile.path).uri.toString(),
+          'originalContent': 'orig',
+          'modifiedContent': 'agent',
+        },
+        {
+          'uri': File(linkFile.path).uri.toString(),
+          'originalContent': '',
+          'modifiedContent': 'agent',
+          'isNewFile': true,
+        },
+      ];
+      await ctrl.selectConversation('A');
+      await ctrl.refreshActiveDiffs();
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.first), isFalse);
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.last), isFalse);
+      expect(secret.readAsStringSync(), 'agent');
+      expect(FileSystemEntity.isLinkSync(linkFile.path), isTrue);
+
+      final missingOutside = File(p.join(outside.path, 'created-via-link.txt'));
+      final brokenLink = Link(p.join(root.path, 'broken.txt'))
+        ..createSync(missingOutside.path);
+      ctrl.diffs = [
+        {
+          'uri': File(brokenLink.path).uri.toString(),
+          'originalContent': 'restored',
+          'modifiedContent': '',
+        },
+      ];
+      await ctrl.refreshActiveDiffs();
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.single), isFalse);
+      expect(missingOutside.existsSync(), isFalse);
+
+      final linkedDir = Link(p.join(root.path, 'linked-dir'))
+        ..createSync(outside.path);
+      final nestedOutside = File(p.join(outside.path, 'nested.txt'))
+        ..writeAsStringSync('agent');
+      ctrl.diffs = [
+        {
+          'uri': File(p.join(linkedDir.path, 'nested.txt')).uri.toString(),
+          'originalContent': 'orig',
+          'modifiedContent': 'agent',
+        },
+      ];
+      await ctrl.refreshActiveDiffs();
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.single), isFalse);
+      expect(nestedOutside.readAsStringSync(), 'agent');
+
+      final escaped = File(p.join(outside.path, 'escaped.txt'))
+        ..writeAsStringSync('agent');
+      ctrl.diffs = [
+        {
+          'uri': escaped.uri.toString(),
+          'originalContent': 'orig',
+          'modifiedContent': 'agent',
+        },
+        {
+          'uri': '${root.uri}../${p.basename(outside.path)}/escaped.txt',
+          'originalContent': 'orig',
+          'modifiedContent': 'agent',
+        },
+      ];
+      await ctrl.refreshActiveDiffs();
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.first), isFalse);
+      expect(await ctrl.revertFileDiff(ctrl.activeDiffs.last), isFalse);
+      expect(escaped.readAsStringSync(), 'agent');
+    },
+  );
+
+  test(
+    'revertReviewHunkContent deletes a 1-hunk newly created file while preserving empty files and multi-hunk edits',
+    () async {
+      final created = file('created.txt')..writeAsStringSync('line 1\nline 2');
+      final existingEmpty = file('empty-existing.txt')
+        ..writeAsStringSync('line 1\nline 2');
+      final multiOriginal = List<String>.generate(12, (i) => 'line $i').join('\n');
+      final multiModified = [
+        'changed 0',
+        for (var i = 1; i < 11; i++) 'line $i',
+        'changed 11',
+      ].join('\n');
+      final multi = file('multi.txt')..writeAsStringSync(multiModified);
+
+      ctrl.diffs = [
+        {
+          'uri': created.uri.toString(),
+          'originalContent': '',
+          'modifiedContent': 'line 1\nline 2',
+          'isNewFile': true,
+        },
+        {
+          'uri': existingEmpty.uri.toString(),
+          'originalContent': '',
+          'modifiedContent': 'line 1\nline 2',
+          'isNewFile': false,
+        },
+        {
+          'uri': multi.uri.toString(),
+          'originalContent': multiOriginal,
+          'modifiedContent': multiModified,
+          'isNewFile': false,
+        },
+      ];
+      await ctrl.selectConversation('A');
+      await ctrl.refreshActiveDiffs();
+
+      final createdDiff = ctrl.activeDiffs[0];
+      final createdPatched = revertReviewHunkContent(createdDiff, 0);
+      expect(createdPatched, isNull);
+      expect(
+        await ctrl.revertFileDiff(createdDiff, patched: createdPatched),
+        isTrue,
+      );
+      expect(created.existsSync(), isFalse);
+
+      final emptyDiff = ctrl.activeDiffs[1];
+      final emptyPatched = revertReviewHunkContent(emptyDiff, 0);
+      expect(emptyPatched, '');
+      expect(
+        await ctrl.revertFileDiff(emptyDiff, patched: emptyPatched),
+        isTrue,
+      );
+      expect(existingEmpty.existsSync(), isTrue);
+      expect(existingEmpty.readAsStringSync(), '');
+
+      final multiDiff = ctrl.activeDiffs[2];
+      final multiPatched = revertReviewHunkContent(multiDiff, 0);
+      expect(multiPatched, isNotNull);
+      expect(
+        await ctrl.revertFileDiff(multiDiff, patched: multiPatched),
+        isTrue,
+      );
+      expect(multi.readAsStringSync(), contains('line 0'));
+      expect(multi.readAsStringSync(), contains('changed 11'));
+    },
+  );
+
+  testWidgets(
+    'InspectorPanel onRevertHunk deletes a 1-hunk newly created file from disk',
+    (tester) async {
+      final created = file('panel-created.txt')
+        ..writeAsStringSync('first line\nsecond line');
+      ctrl.diffs = [
+        {
+          'uri': created.uri.toString(),
+          'originalContent': '',
+          'modifiedContent': 'first line\nsecond line',
+          'isNewFile': true,
+        },
+      ];
+      await ctrl.selectConversation('A');
+      await ctrl.refreshActiveDiffs();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 700,
+              height: 600,
+              child: ListenableBuilder(
+                listenable: ctrl,
+                builder: (_, _) => InspectorPanel(
+                  controller: ctrl,
+                  activeTab: InspectorTab.diffs,
+                  onTabChanged: (_) {},
+                  onClose: () {},
+                  onToggleExpandWidth: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final list = tester.widget<VirtualizedReviewDiffList>(
+        find.byType(VirtualizedReviewDiffList),
+      );
+      list.onRevertHunk!(created.uri.toString(), 0);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+
+      expect(created.existsSync(), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      ctrl.dispose();
     },
   );
 }

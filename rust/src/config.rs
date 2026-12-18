@@ -1,7 +1,11 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 pub const DEFAULT_IDE_VERSION: &str = "2.39.0";
 pub const DEFAULT_APP_DATA_DIR_NAME: &str = "antigravity";
@@ -53,7 +57,7 @@ pub struct ClientSettings {
     pub show_thinking: bool,
     #[serde(default = "default_true")]
     pub show_tool_steps: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub auto_start_server: bool,
     #[serde(default = "default_account_id")]
     pub active_account_id: String,
@@ -192,29 +196,267 @@ pub fn client_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".agy_client"))
 }
 
-pub fn settings_file_path(override_dir: Option<&Path>) -> PathBuf {
-    let dir = override_dir
+pub fn resolve_data_dir(override_dir: Option<&Path>) -> PathBuf {
+    override_dir
+        .filter(|dir| !dir.to_str().is_some_and(|s| s.trim().is_empty()))
         .map(PathBuf::from)
-        .unwrap_or_else(client_data_dir);
-    dir.join("client_settings.json")
+        .unwrap_or_else(client_data_dir)
 }
 
-pub fn load_settings(override_dir: Option<&Path>) -> ClientSettings {
-    let path = settings_file_path(override_dir);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return ClientSettings::default();
+pub fn settings_file_path(override_dir: Option<&Path>) -> PathBuf {
+    resolve_data_dir(override_dir).join("client_settings.json")
+}
+
+fn invalid_settings(error: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+fn settings_document(path: &Path) -> io::Result<(Map<String, Value>, ClientSettings)> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // A dangling symlink is an existing entry and should survive a failed read.
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(error);
+            }
+            let settings = ClientSettings::default();
+            let document = serde_json::to_value(&settings).map_err(invalid_settings)?;
+            return Ok((document.as_object().expect("settings object").clone(), settings));
+        }
+        Err(error) => return Err(error),
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    let document: Map<String, Value> = serde_json::from_str(&raw).map_err(invalid_settings)?;
+    let settings = serde_json::from_value(Value::Object(document.clone())).map_err(invalid_settings)?;
+    Ok((document, settings))
 }
 
-pub fn save_settings(override_dir: Option<&Path>, settings: &ClientSettings) -> std::io::Result<()> {
-    let path = settings_file_path(override_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+fn acquire_settings_shared_lock(path: &Path) -> io::Result<Option<fs::File>> {
+    let lock_path = path.with_extension("lock");
+    match OpenOptions::new().read(true).open(&lock_path) {
+        Ok(file) => {
+            file.lock_shared()?;
+            Ok(Some(file))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let Some(parent) = path.parent() else {
+                return Ok(None);
+            };
+            if !parent.is_dir() {
+                return Ok(None);
+            }
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+            {
+                Ok(file) => {
+                    file.lock_shared()?;
+                    Ok(Some(file))
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            }
+        }
+        Err(error) => Err(error),
     }
-    let body = serde_json::to_string_pretty(settings)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&path, body)
+}
+
+pub fn load_settings(override_dir: Option<&Path>) -> io::Result<ClientSettings> {
+    let path = settings_file_path(override_dir);
+    let _lock = acquire_settings_shared_lock(&path)?;
+    settings_document(&path).map(|(_, settings)| settings)
+}
+
+fn persist_settings_file(mut temporary: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    for delay_ms in [5, 10, 20, 40, 80] {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(persist_error)
+                if persist_error.error.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                temporary = persist_error.file;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(persist_error) => return Err(persist_error.error),
+        }
+    }
+    temporary.persist(path).map(|_| ()).map_err(|error| error.error)
+}
+
+/// Merges edits based on the settings seen by the caller, preserving unrelated
+/// changes made by another window and keys from newer versions of the client.
+pub fn save_settings(
+    override_dir: Option<&Path>,
+    before: &ClientSettings,
+    after: &ClientSettings,
+) -> io::Result<ClientSettings> {
+    let path = settings_file_path(override_dir);
+    let parent = path.parent().expect("settings path has a parent");
+    fs::create_dir_all(parent)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    if path.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()) {
+        return Err(invalid_settings("cannot replace a client settings symlink"));
+    }
+
+    let (mut document, mut settings) = settings_document(&path)?;
+    let before_value = serde_json::to_value(before).map_err(invalid_settings)?;
+    let after_value = serde_json::to_value(after).map_err(invalid_settings)?;
+    let changes = after_value
+        .as_object()
+        .expect("settings serialize as an object")
+        .iter()
+        .filter(|(key, value)| before_value.get(*key) != Some(*value))
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(settings);
+    }
+
+    for (key, value) in changes {
+        let merged = match key.as_str() {
+            "accounts" => merge_accounts(
+                document.get(key),
+                before_value[key].as_array().expect("accounts serialize as an array"),
+                value.as_array().expect("accounts serialize as an array"),
+            ),
+            "recentWorkspaces" => merge_recent_workspaces(
+                &settings.recent_workspaces,
+                &before.recent_workspaces,
+                &after.recent_workspaces,
+            ),
+            _ => value.clone(),
+        };
+        document.insert(key.clone(), merged);
+    }
+
+    settings = serde_json::from_value(Value::Object(document.clone())).map_err(invalid_settings)?;
+    if settings.active_account_id != "default"
+        && !settings.accounts.iter().any(|a| a.id == settings.active_account_id)
+    {
+        settings.active_account_id = default_account_id();
+        document.insert("activeAccountId".into(), Value::String(default_account_id()));
+    }
+
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(&mut temporary, &document).map_err(invalid_settings)?;
+    temporary.write_all(b"\n")?;
+    temporary.as_file().sync_all()?;
+    persist_settings_file(temporary, &path)?;
+    Ok(settings)
+}
+
+const MAX_RECENT_WORKSPACES: usize = 12;
+
+fn merge_recent_workspaces(disk: &[String], before: &[String], after: &[String]) -> Value {
+    let mut kept_after = Vec::with_capacity(after.len());
+    for uri in after {
+        if (!before.contains(uri) || disk.contains(uri)) && !kept_after.contains(uri) {
+            kept_after.push(uri.clone());
+        }
+    }
+
+    let first_shared_disk_idx = disk.iter().position(|uri| kept_after.contains(uri));
+    let mut front_from_disk = Vec::new();
+    let mut trailing_from_disk = Vec::new();
+    for (idx, uri) in disk.iter().enumerate() {
+        if before.contains(uri)
+            || kept_after.contains(uri)
+            || front_from_disk.contains(uri)
+            || trailing_from_disk.contains(uri)
+        {
+            continue;
+        }
+        if first_shared_disk_idx.is_some_and(|shared| idx < shared) {
+            front_from_disk.push(uri.clone());
+        } else {
+            trailing_from_disk.push(uri.clone());
+        }
+    }
+
+    let insert_at = kept_after
+        .iter()
+        .position(|uri| before.contains(uri))
+        .unwrap_or(kept_after.len());
+
+    let mut merged = Vec::with_capacity(
+        kept_after.len() + front_from_disk.len() + trailing_from_disk.len(),
+    );
+    merged.extend_from_slice(&kept_after[..insert_at]);
+    merged.extend(front_from_disk);
+    merged.extend_from_slice(&kept_after[insert_at..]);
+    merged.extend(trailing_from_disk);
+
+    while merged.len() > MAX_RECENT_WORKSPACES {
+        if let Some(evict_idx) = merged.iter().rposition(|uri| before.contains(uri)) {
+            merged.remove(evict_idx);
+        } else {
+            merged.pop();
+        }
+    }
+
+    Value::Array(merged.into_iter().map(Value::String).collect())
+}
+
+fn merge_accounts(current: Option<&Value>, before: &[Value], after: &[Value]) -> Value {
+    let mut accounts = current.and_then(Value::as_array).cloned().unwrap_or_default();
+    accounts.retain(|entry| {
+        !before.iter().any(|old| old["id"] == entry["id"])
+            || after.iter().any(|next| next["id"] == entry["id"])
+    });
+    for next in after {
+        let old = before.iter().find(|old| old["id"] == next["id"]);
+        if old == Some(next) {
+            continue;
+        }
+        if let Some(saved) = accounts.iter_mut().find(|saved| saved["id"] == next["id"]) {
+            let saved = saved.as_object_mut().expect("validated account");
+            let next = next.as_object().expect("serialized account");
+            for (key, value) in next {
+                if old.and_then(|entry| entry.get(key)) != Some(value) {
+                    saved.insert(key.clone(), value.clone());
+                }
+            }
+        } else if old.is_none() {
+            accounts.push(next.clone());
+        }
+    }
+
+    let before_common_ids: Vec<&Value> = before
+        .iter()
+        .map(|entry| &entry["id"])
+        .filter(|id| after.iter().any(|next| &next["id"] == *id))
+        .collect();
+    let after_common_ids: Vec<&Value> = after
+        .iter()
+        .map(|entry| &entry["id"])
+        .filter(|id| before.iter().any(|old| &old["id"] == *id))
+        .collect();
+    if before_common_ids != after_common_ids {
+        let mut reordered = Vec::with_capacity(accounts.len());
+        for next in after {
+            if let Some(pos) = accounts.iter().position(|entry| entry["id"] == next["id"]) {
+                reordered.push(accounts.remove(pos));
+            }
+        }
+        reordered.extend(accounts);
+        accounts = reordered;
+    }
+
+    Value::Array(accounts)
 }
 
 /// Returns the directory where AgyClient stores standalone extracted
@@ -258,41 +500,158 @@ pub fn managed_backends_root_dir() -> PathBuf {
     client_data_dir().join("backends")
 }
 
-fn parse_semver_key(raw: &str) -> Vec<u64> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrereleaseId {
+    Numeric(u64),
+    Alpha(String),
+}
+
+impl Ord for PrereleaseId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alpha(_)) => std::cmp::Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PrereleaseId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemverKey {
+    core: Vec<u64>,
+    is_stable: bool,
+    prerelease: Vec<PrereleaseId>,
+}
+
+impl Ord for SemverKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let max_len = self.core.len().max(other.core.len());
+        for idx in 0..max_len {
+            let a = self.core.get(idx).copied().unwrap_or(0);
+            let b = other.core.get(idx).copied().unwrap_or(0);
+            match a.cmp(&b) {
+                std::cmp::Ordering::Equal => {}
+                ord => return ord,
+            }
+        }
+        self.is_stable
+            .cmp(&other.is_stable)
+            .then_with(|| self.prerelease.cmp(&other.prerelease))
+    }
+}
+
+impl PartialOrd for SemverKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver_key(raw: &str) -> SemverKey {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(trimmed);
-    core.split('.')
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (without_build, None),
+    };
+    let core = core_str
+        .split('.')
         .map(|p| p.trim().parse::<u64>().unwrap_or(0))
-        .collect()
+        .collect();
+    let prerelease = pre_str
+        .map(|pre| {
+            pre.split('.')
+                .map(|part| {
+                    if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
+                        if let Ok(num) = part.parse::<u64>() {
+                            return PrereleaseId::Numeric(num);
+                        }
+                    }
+                    PrereleaseId::Alpha(part.to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SemverKey {
+        core,
+        is_stable: pre_str.is_none(),
+        prerelease,
+    }
+}
+
+fn has_executable_permissions(metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        true
+    }
+}
+
+fn is_executable_binary(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    metadata.is_file() && has_executable_permissions(&metadata)
 }
 
 /// Scans `<root>/<version>/language_server(.exe)` and returns the highest SemVer binary.
 pub fn discover_managed_language_server(root: &Path) -> Option<PathBuf> {
+    static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^v?[0-9]+(?:\.[0-9]+)+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$")
+            .expect("valid version expression")
+    });
     let entries = std::fs::read_dir(root).ok()?;
     #[cfg(target_os = "windows")]
     let bin_name = "language_server.exe";
     #[cfg(not(target_os = "windows"))]
     let bin_name = "language_server";
 
-    let mut best: Option<(Vec<u64>, PathBuf)> = None;
+    let mut best: Option<(SemverKey, PathBuf)> = None;
     for entry in entries.flatten() {
         let dir = entry.path();
-        if !dir.is_dir() {
+        let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
             continue;
         }
         let candidate = dir.join(bin_name);
-        if !candidate.is_file() {
+        let name = entry.file_name();
+        let version = name.to_string_lossy();
+        if !VERSION.is_match(&version) {
             continue;
         }
-        let ver_str = std::fs::read_to_string(dir.join("version.txt"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| entry.file_name().to_string_lossy().to_string());
-        let key = parse_semver_key(&ver_str);
+        let Ok(metadata) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() == 0
+            || !has_executable_permissions(&metadata)
+        {
+            continue;
+        }
+        let Ok(marker) = fs::read_to_string(dir.join("version.txt")) else { continue };
+        if marker.trim() != version {
+            continue;
+        }
+        match fs::read_to_string(dir.join(".install-size")) {
+            Ok(size) if size.trim().parse::<u64>() == Ok(metadata.len()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        let key = parse_semver_key(&version);
         match &best {
             Some((best_key, _)) if *best_key >= key => {}
             _ => best = Some((key, candidate)),
@@ -321,7 +680,7 @@ pub fn discover_language_server_binary_in(
 ) -> Option<PathBuf> {
     if let Some(p) = explicit.filter(|s| !s.trim().is_empty()) {
         let pb = PathBuf::from(p.trim());
-        if pb.is_file() {
+        if is_executable_binary(&pb) {
             return Some(pb);
         }
     }
@@ -329,7 +688,7 @@ pub fn discover_language_server_binary_in(
     for env_key in ["AGY_LANGUAGE_SERVER_BIN", "CODEIUM_LANGUAGE_SERVER_BIN"] {
         if let Ok(val) = std::env::var(env_key) {
             let pb = PathBuf::from(val.trim());
-            if pb.is_file() {
+            if is_executable_binary(&pb) {
                 return Some(pb);
             }
         }
@@ -342,7 +701,7 @@ pub fn discover_language_server_binary_in(
 
     platform_default_candidates()
         .into_iter()
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable_binary(candidate))
 }
 
 fn platform_default_candidates() -> Vec<PathBuf> {
@@ -412,9 +771,7 @@ fn platform_default_candidates() -> Vec<PathBuf> {
 }
 
 pub fn profile_gemini_dir(override_dir: Option<&Path>, profile_id: &str) -> PathBuf {
-    let base = override_dir
-        .map(PathBuf::from)
-        .unwrap_or_else(client_data_dir);
+    let base = resolve_data_dir(override_dir);
     let safe_id: String = profile_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -491,8 +848,8 @@ mod tests {
             recent_workspaces: vec!["file:///d:/code".to_string()],
             ..ClientSettings::default()
         };
-        save_settings(Some(dir.path()), &s).unwrap();
-        let loaded = load_settings(Some(dir.path()));
+        save_settings(Some(dir.path()), &ClientSettings::default(), &s).unwrap();
+        let loaded = load_settings(Some(dir.path())).unwrap();
         assert_eq!(loaded.theme_mode, "dark");
         assert_eq!(loaded.seed_color_argb, 0xFF6750A4);
         assert_eq!(loaded.recent_workspaces, vec!["file:///d:/code"]);
@@ -509,7 +866,14 @@ mod tests {
         for ver in ["2.9.0", "2.41.1", "2.39.0"] {
             let sub = dir.path().join(ver);
             std::fs::create_dir_all(&sub).unwrap();
-            std::fs::write(sub.join(bin), b"stub").unwrap();
+            let bin_path = sub.join(bin);
+            std::fs::write(&bin_path, b"stub").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
             std::fs::write(sub.join("version.txt"), ver).unwrap();
         }
         let picked = discover_managed_language_server(dir.path()).unwrap();
