@@ -22,7 +22,7 @@ language_server (standalone binary, управляется жизненным ц
 - **`connect.rs`**: локальный HTTPS/HTTP2 клиент ConnectRPC v1. Поддерживает unary JSON (`application/json`) и server-streaming (`application/connect+json` с 5-байтовым фреймингом `[flags:1][len:4 BE]`).
 - **`service.rs`**: Tokio runtime, диспетчер асинхронных RPC-вызовов и подписок (`StreamAgentStateUpdates`, `JetboxSubscribeToSummaries`, `StreamTerminalOutput`, `WatchVersionControlState`).
 - **`config.rs`**: хранение настроек клиента, изоляция профилей аккаунтов (отдельный `USERPROFILE`/`HOME` для OAuth-токенов при общем `--gemini_dir` для чатов, проектов, MCP и скиллов) и синхронизация `userSettings` с `~/.gemini/config/config.json`.
-- **`clipboard.rs`**: нативное чтение `CF_HDROP`, `PNG` и `CF_DIB` из буфера обмена Windows для вставки скриншотов и файлов по `Ctrl+V`.
+- **`clipboard.rs`**: чтение медиа из буфера обмена реализовано только на Windows. Для вставки скриншотов и файлов по `Ctrl+V` используются `CF_HDROP`, `PNG` и `CF_DIB`.
 
 ## 2. Состояние и модели (`lib/core/`)
 
