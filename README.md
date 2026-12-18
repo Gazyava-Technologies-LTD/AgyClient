@@ -196,5 +196,5 @@ The following guides are in Russian.
 | [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
 
 <div align="center">
-<sub>Built with <a href="https://flutter.dev/">Flutter</a>, <a href="https://www.rust-lang.org/">Rust</a> and <a href="packages/kequi">kequi</a>. The bundled kequi package is licensed under <a href="packages/kequi/LICENSE">AGPL-3.0</a>.</sub>
+<sub>AgyClient and its bundled <a href="packages/kequi">kequi</a> package are licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>

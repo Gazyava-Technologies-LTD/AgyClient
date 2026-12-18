@@ -1674,13 +1674,16 @@ mod tests {
             assert!(lock_or_recover(&service.server).subscriptions.is_empty());
             assert!(parked.await.unwrap_err().is_cancelled());
 
-            let drained = service.poll_events();
+            let first_batch = service.poll_events();
             assert!(matches!(
-                drained.as_slice(),
-                [
-                    CoreEvent::StreamMessage { stream_id, payload },
-                    CoreEvent::ServerStatus { status },
-                ] if stream_id == "agent_state" && *payload == json!(0) && status.state == "error"
+                first_batch.as_slice(),
+                [CoreEvent::StreamMessage { stream_id, payload }]
+                    if stream_id == "agent_state" && *payload == json!(0)
+            ));
+            let second_batch = service.poll_events();
+            assert!(matches!(
+                second_batch.as_slice(),
+                [CoreEvent::ServerStatus { status }] if status.state == "error"
             ));
             assert!(service.poll_events().is_empty());
         });

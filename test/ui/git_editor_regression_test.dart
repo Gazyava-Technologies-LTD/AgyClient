@@ -158,11 +158,12 @@ void _git(Directory dir, List<String> args) {
 }
 
 File _file(Directory repo, [String name = 'same.txt']) =>
-    File('${repo.path}/$name');
+    File('${repo.path}${Platform.pathSeparator}$name');
 String _uri(Directory repo) => pathToFileUri(repo.path);
 
 void _initGit(Directory repo, String contents) {
   _git(repo, ['init', '-q', '--initial-branch=main']);
+  _git(repo, ['config', 'core.autocrlf', 'false']);
   _file(repo).writeAsStringSync(contents);
   _git(repo, ['add', '--', 'same.txt']);
   _git(repo, ['commit', '-qm', 'initial']);
@@ -178,8 +179,8 @@ void main() {
 
   setUp(() async {
     root = Directory.systemTemp.createTempSync('agy-git-editor-');
-    a = Directory('${root.path}/a')..createSync();
-    b = Directory('${root.path}/b')..createSync();
+    a = Directory('${root.path}${Platform.pathSeparator}a')..createSync();
+    b = Directory('${root.path}${Platform.pathSeparator}b')..createSync();
     backend = _Backend(a);
     controller = _Controller(backend);
     await controller.initialize();
