@@ -9,20 +9,21 @@ use agy_core::config::{
 use agy_core::service::{AgyService, InitOptions};
 
 #[test]
-fn loads_legacy_settings() {
+fn loads_alpha_channel_override_setting() {
     let directory = tempfile::tempdir().unwrap();
     let path = settings_file_path(Some(directory.path()));
     fs::write(&path, r#"{"alphaChannelOverride":true,"themeMode":"dark"}"#).unwrap();
 
     let loaded = load_settings(Some(directory.path())).unwrap();
+    assert!(loaded.alpha_channel_override);
     assert_eq!(loaded.theme_mode, "dark");
 }
 
 #[test]
-fn removes_retired_setting_on_save_without_other_edits() {
+fn preserves_alpha_channel_override_on_save_without_other_edits() {
     let directory = tempfile::tempdir().unwrap();
     let path = settings_file_path(Some(directory.path()));
-    let mut document = serde_json::json!({
+    let document = serde_json::json!({
         "alphaChannelOverride": true,
         "activeAccountId": "missing",
         "themeMode": "dark",
@@ -34,7 +35,6 @@ fn removes_retired_setting_on_save_without_other_edits() {
     save_settings(Some(directory.path()), &loaded, &loaded).unwrap();
 
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    document.as_object_mut().unwrap().remove("alphaChannelOverride");
     assert_eq!(saved, document);
 }
 

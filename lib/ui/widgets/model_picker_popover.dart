@@ -21,6 +21,8 @@ class ModelPickerButton extends StatefulWidget {
     required this.onSelected,
     this.onRefreshQuota,
     this.refreshingQuota = false,
+    this.emptyLabel = 'Loading models…',
+    this.onEmptyTap,
   });
 
   final List<ModelOption> models;
@@ -30,6 +32,8 @@ class ModelPickerButton extends StatefulWidget {
   final ValueChanged<ModelOption> onSelected;
   final VoidCallback? onRefreshQuota;
   final bool refreshingQuota;
+  final String emptyLabel;
+  final VoidCallback? onEmptyTap;
 
   final bool compact;
 
@@ -127,7 +131,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final sel = widget.selected;
-    final family = sel?.familyName ?? 'Loading models…';
+    final family = sel?.familyName ?? widget.emptyLabel;
     final variant = sel?.variantLabel ?? '';
 
     return OverlayPortal.overlayChildLayoutBuilder(
@@ -144,7 +148,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: (widget.models.isEmpty && !_portalCtrl.isShowing)
-              ? null
+              ? (widget.onEmptyTap ?? widget.onRefreshQuota)
               : _togglePopover,
           child: widget.compact
               ? Tooltip(

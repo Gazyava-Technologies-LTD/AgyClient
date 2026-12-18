@@ -370,4 +370,28 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  test('formatAccountTierSummary separates Ultra and Pro counts', () {
+    expect(
+      formatAccountTierSummary(const [
+        AccountProfile(id: 'u1', appDataDir: 'a', planName: 'Google AI Ultra', isPro: true),
+        AccountProfile(id: 'p1', appDataDir: 'a', planName: 'Google AI Pro', isPro: true),
+        AccountProfile(id: 'p2', appDataDir: 'a', planName: 'Pro', isPro: true),
+        AccountProfile(id: 'f1', appDataDir: 'a', planName: 'Free', isPro: false),
+      ]),
+      '1 Ultra · 2 Pro',
+    );
+    expect(
+      formatAccountTierSummary(const [
+        AccountProfile(id: 'u1', appDataDir: 'a', planName: 'Google AI Ultra', isPro: true),
+      ]),
+      '1 Ultra',
+    );
+    expect(
+      formatAccountTierSummary(const [
+        AccountProfile(id: 'f1', appDataDir: 'a', planName: '', isPro: false),
+      ]),
+      '',
+    );
+  });
 }

@@ -77,4 +77,53 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  group('Region fix UI states in Settings -> Application', () {
+    testWidgets('shows start vs restart verb based on server state', (tester) async {
+      final fake = FakeNativeBackend(
+        alphaState: 'unpatched',
+        serverState: 'stopped',
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          alphaChannelOverride: true,
+        ),
+      );
+      final ctrl = AgyController(backend: fake);
+
+      await _openApplicationSettings(tester, ctrl);
+      expect(find.text('Region fix (experimental)'), findsOneWidget);
+      expect(
+        find.text('Inactive on disk (0) — start server to apply region fix (1).'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+
+    testWidgets('shows external patch notice when patched without backup', (tester) async {
+      final fake = FakeNativeBackend(
+        alphaState: 'patched',
+        canRestore: false,
+        serverState: 'running',
+        initialSettings: const ClientSettings(
+          autoStartServer: false,
+          alphaChannelOverride: false,
+        ),
+      );
+      final ctrl = AgyController(backend: fake);
+
+      await _openApplicationSettings(tester, ctrl);
+      expect(find.text('Region fix (experimental)'), findsOneWidget);
+      expect(
+        find.text(
+          'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  });
 }

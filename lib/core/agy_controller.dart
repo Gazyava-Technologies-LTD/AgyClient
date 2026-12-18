@@ -139,6 +139,8 @@ class AgyController extends ChangeNotifier {
   Timer? _pollTimer;
   bool _pollingEvents = false;
   Timer? _followupTimer;
+  Timer? _modelsRetryTimer;
+  int _modelsRetryAttempts = 0;
   final _watches = <String, void Function()>{};
   final _streamGenerations = <String, int>{};
   int _nextStreamGeneration = 0;
@@ -167,6 +169,7 @@ class AgyController extends ChangeNotifier {
 
   // Auth, profile & models
   AuthStatus _authStatus = const AuthStatus();
+  bool _authChecked = false;
   String? _loginUrl;
   bool _loginInProgress = false;
   int _loginAttempt = 0;
@@ -174,7 +177,6 @@ class AgyController extends ChangeNotifier {
   String? _loginReturnProfileId;
   List<ModelOption> _models = const [];
   List<ModelModeOption> _modelModes = const [];
-  String _plannerMode = 'planning'; // planning | fast
   ProjectItem? _draftProject;
   String _globalPermissionPreset = 'AGENT_PERMISSION_PRESET_AUTO';
   String? _localPermissionPreset;
@@ -196,6 +198,8 @@ class AgyController extends ChangeNotifier {
   String? _installingBackendVersion;
   String _backendInstallStage = '';
   double? _backendInstallProgress;
+  String _alphaGateState = 'unknown';
+  bool _alphaGateCanRestore = false;
   String? _inAppNotice;
   Timer? _noticeTimer;
   int _lastWaitingStepIndex = -1;
@@ -330,6 +334,7 @@ class AgyController extends ChangeNotifier {
   String? get discoveredBinaryPath => _discoveredBinaryPath;
   List<String> get logs => List.unmodifiable(_logs);
   AuthStatus get authStatus => _authStatus;
+  bool get authChecked => _authChecked;
   String? get loginUrl => _loginUrl;
   bool get loginInProgress => _loginInProgress;
 
@@ -415,7 +420,7 @@ class AgyController extends ChangeNotifier {
       accounts.where((a) => a.isPro).toList();
   List<ModelOption> get models => _models;
   List<ModelModeOption> get modelModes => _modelModes;
-  String get plannerMode => _plannerMode;
+  String get plannerMode => _settings.plannerMode;
   String get executionMode => _settings.executionMode;
   bool get isCloudMode => _settings.executionMode == 'cloud';
   bool get isKnowledgeLayout => _settings.interfaceLayout == 'knowledge';
@@ -433,6 +438,12 @@ class AgyController extends ChangeNotifier {
   String? get installingBackendVersion => _installingBackendVersion;
   String get backendInstallStage => _backendInstallStage;
   double? get backendInstallProgress => _backendInstallProgress;
+  String get alphaGateState => _alphaGateState;
+  bool get alphaGateCanRestore => _alphaGateCanRestore;
+  bool get effectiveAlphaOverride =>
+      (_alphaGateState == 'patched' && !_alphaGateCanRestore)
+          ? true
+          : _settings.alphaChannelOverride;
   String? get activeBackendBinaryPath =>
       _serverStatus.binaryPath ??
       _settings.languageServerPath ??
@@ -932,6 +943,24 @@ class AgyController extends ChangeNotifier {
       updateAvailable: updateAvailable,
       installedBackends: installed,
     );
+    refreshAlphaGateState();
+  }
+
+  void refreshAlphaGateState() {
+    if (!_backend.isNativeLoaded) return;
+    final info = _backend.getAlphaGateState();
+    _alphaGateState = info['state']?.toString() ?? 'unknown';
+    _alphaGateCanRestore = info['canRestore'] == true;
+  }
+
+  void setAlphaChannelOverride(bool next) {
+    if (_alphaGateState == 'patched' && !_alphaGateCanRestore && !next) {
+      _setInAppNotice(
+        'Backend was patched externally without backup; switch to a clean version to revert to 0.',
+      );
+      return;
+    }
+    updateClientSettings(_settings.copyWith(alphaChannelOverride: next));
   }
 
   Future<void> checkBackendUpdates({bool silent = false}) async {
@@ -1401,6 +1430,9 @@ class AgyController extends ChangeNotifier {
   void _clearTransientRunState() {
     _followupTimer?.cancel();
     _followupTimer = null;
+    _modelsRetryTimer?.cancel();
+    _modelsRetryTimer = null;
+    _modelsRetryAttempts = 0;
     _cloudSyncTimer?.cancel();
     _cloudSyncTimer = null;
     _conversationRunStates.clear();
@@ -1446,6 +1478,7 @@ class AgyController extends ChangeNotifier {
       _loginAttempt++;
       _loginInProgress = false;
       _loginUrl = null;
+      _authChecked = false;
       _invalidateBackendUpdateCheck();
       _startingProfileId = active.id;
       _serverProfileId = null;
@@ -1476,6 +1509,7 @@ class AgyController extends ChangeNotifier {
       _loginAttempt++;
       _loginInProgress = false;
       _loginUrl = null;
+      _authChecked = false;
       _invalidateBackendUpdateCheck();
       _startingProfileId = null;
       _serverProfileId = null;
@@ -1507,6 +1541,7 @@ class AgyController extends ChangeNotifier {
       _loginAttempt++;
       _loginInProgress = false;
       _loginUrl = null;
+      _authChecked = false;
       _clearWatches();
       _resetTerminals();
       _resetWorkspaceWatch();
@@ -1668,6 +1703,7 @@ class AgyController extends ChangeNotifier {
       activeWorkspaceUri: localContext.activeWorkspaceUri,
       clearActiveWorkspaceUri: localContext.activeWorkspaceUri == null,
       executionMode: localContext.executionMode,
+      plannerMode: localContext.plannerMode,
       accounts: [
         ...saved.accounts,
         if (knownSelected != null && !saved.accounts.any((profile) => profile.id == selectedId))
@@ -1682,6 +1718,8 @@ class AgyController extends ChangeNotifier {
     if (backendPathsChanged) {
       _invalidateBackendUpdateCheck();
       _refreshLocalBackendsState();
+    } else {
+      refreshAlphaGateState();
     }
     if (notify) {
       _notify({_Slice.settings, if (backendPathsChanged) _Slice.server});
@@ -1901,7 +1939,6 @@ class AgyController extends ChangeNotifier {
           final url = ev.raw['url']?.toString() ?? '';
           if (_loginInProgress && url.isNotEmpty && _loginUrl == null) {
             _loginUrl = url;
-            unawaited(_launchExternalUrl(url));
             slices.add(_Slice.server);
           }
 
@@ -1989,6 +2026,8 @@ class AgyController extends ChangeNotifier {
         if (!_disposed &&
             context == _serverContext &&
             _serverStatus.isRunning) {
+          unawaited(refreshAuthAndProfile());
+          if (_models.isEmpty) unawaited(refreshModels());
           unawaited(refreshConversations());
           unawaited(refreshMcpServers());
           unawaited(refreshCustomizations());
@@ -2050,15 +2089,27 @@ class AgyController extends ChangeNotifier {
     final profileId = _serverProfileId;
     if (profileId == null) return;
     try {
-      final authResp = await rpc('GetAuthStatus');
+      // Query auth and user status in parallel so the UI updates immediately without
+      // waiting for the slower network RetrieveUserQuotaSummary call.
+      final authFuture = rpc('GetAuthStatus');
+      final userFuture = rpc('GetUserStatus').then<Map<String, dynamic>?>(
+        (v) => v,
+        onError: (_) => null,
+      );
+      final authResp = await authFuture;
+      final userResp = await userFuture;
       if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
+      final authRaw = (authResp['authResult'] as Map<String, dynamic>?) ?? authResp;
+      final authValid = authRaw['hasValidAuth'] == true;
       String email = '';
       String name = '';
       String plan = '';
       bool isPro = false;
-      try {
-        final userResp = await rpc('GetUserStatus');
+      bool gotUserStatus = false;
+      Map<String, dynamic>? embeddedModelConfig;
+      if (userResp != null) {
         final us = userResp['userStatus'] as Map<String, dynamic>?;
+        gotUserStatus = us != null;
         email = us?['email']?.toString() ?? '';
         name = us?['name']?.toString() ?? '';
         final planInfo =
@@ -2066,20 +2117,51 @@ class AgyController extends ChangeNotifier {
             (us?['planInfo'] as Map<String, dynamic>?) ??
             (userResp['planInfo'] as Map<String, dynamic>?);
         final tier = us?['userTier'] as Map<String, dynamic>?;
-        plan = planInfo?['planName']?.toString() ?? '';
-        if (plan.isEmpty) {
-          plan = tier?['name']?.toString() ?? '';
+        final tierName = tier?['name']?.toString().trim() ?? '';
+        final tierId = tier?['id']?.toString().trim() ?? '';
+        final g1Tier = us?['g1Tier']?.toString().trim() ?? '';
+        final planInfoName = planInfo?['planName']?.toString().trim() ?? '';
+
+        // `planStatus.planInfo.planName` is often a static legacy "Pro" stub even on
+        // Ultra or unlicensed accounts; prefer the real `userTier` / `g1Tier` fields.
+        if (tierName.isNotEmpty) {
+          plan = tierName;
+          final tierLower = '${tierName.toLowerCase()} ${tierId.toLowerCase()} ${g1Tier.toLowerCase()}';
+          isPro = tierLower.contains('ultra') ||
+              tierLower.contains('pro') ||
+              tierLower.contains('enterprise') ||
+              tierLower.contains('team');
+        } else if (tierId.isNotEmpty || g1Tier.isNotEmpty) {
+          final hint = tierId.isNotEmpty ? tierId : g1Tier;
+          final lower = hint.toLowerCase();
+          if (lower.contains('ultra')) {
+            plan = 'Google AI Ultra';
+            isPro = true;
+          } else if (lower.contains('pro')) {
+            plan = 'Google AI Pro';
+            isPro = true;
+          } else if (lower.contains('enterprise')) {
+            plan = 'Enterprise';
+            isPro = true;
+          } else if (lower.contains('team')) {
+            plan = 'Team';
+            isPro = true;
+          }
+        } else if (authValid || us?['pro'] == true) {
+          plan = planInfoName;
+          final planLower = plan.toLowerCase();
+          isPro = us?['pro'] == true ||
+              planLower.contains('ultra') ||
+              planLower.contains('pro') ||
+              planLower.contains('enterprise') ||
+              planLower.contains('team');
         }
-        final g1Tier = us?['g1Tier']?.toString() ?? '';
-        final planLower = '${plan.toLowerCase()} ${g1Tier.toLowerCase()}';
-        isPro = us?['pro'] == true ||
-            g1Tier.isNotEmpty ||
-            planLower.contains('pro') ||
-            planLower.contains('ultra') ||
-            planLower.contains('enterprise') ||
-            planLower.contains('team');
-      } catch (_) {}
-      if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
+        final rawModelCfg = us?['cascadeModelConfigData'];
+        if (rawModelCfg is Map<String, dynamic>) {
+          embeddedModelConfig = rawModelCfg;
+        }
+      }
+      _authChecked = true;
       _authStatus = AuthStatus.fromAuthResult(
         authResp,
         userEmail: email,
@@ -2087,19 +2169,15 @@ class AgyController extends ChangeNotifier {
         planName: plan,
         isPro: isPro,
       );
-      _syncActiveAccountProfile();
-      try {
-        final quota = await rpc('RetrieveUserQuotaSummary');
-        if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
-        _quotaRaw = quota;
-        final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
-        final rawGroups = inner['groups'] as List<dynamic>? ?? const [];
-        _quotaGroups = rawGroups
-            .whereType<Map<String, dynamic>>()
-            .map(QuotaSummaryGroup.fromJson)
-            .toList();
-      } catch (_) {}
-      if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
+      if (embeddedModelConfig != null && _models.isEmpty) {
+        if (_applyModelConfigData(embeddedModelConfig)) {
+          _modelsRetryTimer?.cancel();
+          _modelsRetryTimer = null;
+          _modelsRetryAttempts = 0;
+          _notify({_Slice.settings});
+        }
+      }
+      _syncActiveAccountProfile(clearStalePlan: gotUserStatus);
       _notify({_Slice.server});
 
       if (_autoLoginProfileId == activeAccount.id) {
@@ -2108,10 +2186,26 @@ class AgyController extends ChangeNotifier {
           unawaited(startLogin());
         }
       }
+
+      // Fetch quota summary asynchronously so network latency never stalls
+      // the account pill, plan badge, or bootstrap completion.
+      unawaited(
+        rpc('RetrieveUserQuotaSummary').then((quota) {
+          if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
+          _quotaRaw = quota;
+          final inner = (_quotaRaw['response'] as Map<String, dynamic>?) ?? _quotaRaw;
+          final rawGroups = inner['groups'] as List<dynamic>? ?? const [];
+          _quotaGroups = rawGroups
+              .whereType<Map<String, dynamic>>()
+              .map(QuotaSummaryGroup.fromJson)
+              .toList();
+          _notify({_Slice.server});
+        }).catchError((Object _) {}),
+      );
     } catch (_) {}
   }
 
-  void _syncActiveAccountProfile() {
+  void _syncActiveAccountProfile({bool clearStalePlan = false}) {
     if (!_authStatus.hasValidAuth && _authStatus.userEmail.isEmpty) return;
     final activeId = _serverProfileId;
     if (activeId == null || activeId != activeAccount.id) return;
@@ -2120,10 +2214,13 @@ class AgyController extends ChangeNotifier {
     final existing = idx < 0 ? activeAccount : list[idx];
     final resolvedEmail =
         _authStatus.userEmail.isNotEmpty ? _authStatus.userEmail : existing.email;
+    final resolvedPlan = _authStatus.planName.isNotEmpty
+        ? _authStatus.planName
+        : (clearStalePlan && !_authStatus.isPro ? '' : existing.planName);
     final updated = existing.copyWith(
       email: resolvedEmail,
       userName: _authStatus.userName.isNotEmpty ? _authStatus.userName : existing.userName,
-      planName: _authStatus.planName.isNotEmpty ? _authStatus.planName : existing.planName,
+      planName: resolvedPlan,
       isPro: _authStatus.isPro,
     );
     if (idx < 0) {
@@ -2163,6 +2260,9 @@ class AgyController extends ChangeNotifier {
 
     _followupTimer?.cancel();
     _followupTimer = null;
+    _modelsRetryTimer?.cancel();
+    _modelsRetryTimer = null;
+    _modelsRetryAttempts = 0;
     _stopWatch('agent_state');
     _cloudSyncTimer?.cancel();
     _cloudSyncTimer = null;
@@ -2174,6 +2274,7 @@ class AgyController extends ChangeNotifier {
     _clearPendingRpcs('Switching account');
 
     _authStatus = const AuthStatus();
+    _authChecked = false;
     _loginUrl = null;
     _loginInProgress = false;
     _models = const [];
@@ -2318,7 +2419,7 @@ class AgyController extends ChangeNotifier {
       unawaited(
         rpc(
           'Login',
-          {'unified': true},
+          const {},
           kLanguageServerService,
           const Duration(minutes: 10),
         ).then((resp) async {
@@ -2345,7 +2446,9 @@ class AgyController extends ChangeNotifier {
         }),
       );
 
-      // Poll GetLoginSession to obtain the loopback OAuth URL and open the browser.
+      // Poll GetLoginSession to store the loopback OAuth URL for manual reopen/copy.
+      // Standalone language_server already opens the system browser via `open_start`,
+      // so launching it again here would open a duplicate browser window.
       for (var i = 0; i < 25; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 150));
         if (!_loginInProgress || !isCurrent()) break;
@@ -2367,7 +2470,6 @@ class AgyController extends ChangeNotifier {
             }
             _loginUrl = finalUrl;
             _notify({_Slice.server});
-            await _launchExternalUrl(finalUrl);
             break;
           }
         } catch (_) {}
@@ -2446,40 +2548,82 @@ class AgyController extends ChangeNotifier {
   // Models
   // ---------------------------------------------------------------------------
 
-  Future<void> refreshModels() async {
-    if (!_serverStatus.isRunning) return;
-    final context = _serverContext;
-    try {
-      final resp = await rpc('GetCascadeModelConfigData');
-      if (_disposed || context != _serverContext) return;
-      final list = resp['clientModelConfigs'] as List<dynamic>? ?? const [];
-      _models = list
-          .whereType<Map<String, dynamic>>()
-          .map(ModelOption.fromJson)
-          .toList();
-      final modes = resp['modelModes'] as List<dynamic>? ?? const [];
+  bool _applyModelConfigData(Map<String, dynamic> payload) {
+    final list = payload['clientModelConfigs'] as List<dynamic>? ?? const [];
+    final parsed = list
+        .whereType<Map<String, dynamic>>()
+        .map(ModelOption.fromJson)
+        .toList();
+    if (parsed.isEmpty) return false;
+    _models = parsed;
+    final modes = payload['modelModes'] as List<dynamic>? ?? const [];
+    if (modes.isNotEmpty || _modelModes.isEmpty) {
       _modelModes = modes
           .whereType<Map<String, dynamic>>()
           .map(ModelModeOption.fromJson)
           .toList();
-      _notify({_Slice.settings});
+    }
+    return true;
+  }
+
+  void _scheduleModelsRetry(int context) {
+    const delaysMs = [400, 1000, 2000, 4000];
+    if (_modelsRetryAttempts >= delaysMs.length) return;
+    if (_modelsRetryTimer?.isActive ?? false) return;
+    final delay = Duration(milliseconds: delaysMs[_modelsRetryAttempts++]);
+    _modelsRetryTimer = Timer(delay, () {
+      _modelsRetryTimer = null;
+      if (_disposed || context != _serverContext || !_serverStatus.isRunning) return;
+      if (_models.isNotEmpty) return;
+      unawaited(refreshModels());
+    });
+  }
+
+  Future<void> refreshModels() async {
+    if (!_serverStatus.isRunning) return;
+    final context = _serverContext;
+    var loaded = false;
+    try {
+      final resp = await rpc('GetCascadeModelConfigData');
+      if (_disposed || context != _serverContext) return;
+      loaded = _applyModelConfigData(resp);
+      if (loaded) _notify({_Slice.settings});
     } catch (_) {
       if (_disposed || context != _serverContext) return;
       try {
         final fallback = await rpc('GetCascadeModelConfigs');
         if (_disposed || context != _serverContext) return;
-        final list = fallback['clientModelConfigs'] as List<dynamic>? ?? const [];
-        _models = list
-            .whereType<Map<String, dynamic>>()
-            .map(ModelOption.fromJson)
-            .toList();
-        _notify({_Slice.settings});
+        loaded = _applyModelConfigData(fallback);
+        if (loaded) _notify({_Slice.settings});
       } catch (_) {}
+    }
+
+    if (!loaded && !_disposed && context == _serverContext) {
+      try {
+        final userResp = await rpc('GetUserStatus');
+        if (_disposed || context != _serverContext) return;
+        final us = userResp['userStatus'] as Map<String, dynamic>?;
+        final embedded = us?['cascadeModelConfigData'];
+        if (embedded is Map<String, dynamic>) {
+          loaded = _applyModelConfigData(embedded);
+          if (loaded) _notify({_Slice.settings});
+        }
+      } catch (_) {}
+    }
+
+    if (_disposed || context != _serverContext) return;
+    if (loaded || _models.isNotEmpty) {
+      _modelsRetryTimer?.cancel();
+      _modelsRetryTimer = null;
+      _modelsRetryAttempts = 0;
+    } else if (_serverStatus.isRunning && _authStatus.failureSummary == null) {
+      _scheduleModelsRetry(context);
     }
   }
 
   void setPlannerMode(String mode) {
-    _plannerMode = mode;
+    if (mode != 'planning' && mode != 'fast') return;
+    updateClientSettings(_settings.copyWith(plannerMode: mode));
     _notify({_Slice.conversation});
   }
 
@@ -3234,7 +3378,7 @@ class AgyController extends ChangeNotifier {
       'supportsLatexRendering': true,
       'conversational': {
         'plannerMode': 'CONVERSATIONAL_PLANNER_MODE_DEFAULT',
-        'agenticMode': _plannerMode != 'fast',
+        'agenticMode': plannerMode != 'fast',
       },
       if (!isCloud)
         'toolConfig': {
@@ -6406,6 +6550,7 @@ class AgyController extends ChangeNotifier {
     }
     _stopSettingsWatches.clear();
     _followupTimer?.cancel();
+    _modelsRetryTimer?.cancel();
     _cloudSyncTimer?.cancel();
     _noticeTimer?.cancel();
     _draftChanges.dispose();

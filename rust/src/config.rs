@@ -78,8 +78,12 @@ pub struct ClientSettings {
     pub notify_sound: bool,
     #[serde(default = "default_execution_mode")]
     pub execution_mode: String,
+    #[serde(default = "default_planner_mode")]
+    pub planner_mode: String,
     #[serde(default = "default_true")]
     pub kill_on_exit_job: bool,
+    #[serde(default)]
+    pub alpha_channel_override: bool,
     #[serde(default = "default_conversation_width")]
     pub conversation_width: String,
     #[serde(default = "default_true")]
@@ -104,6 +108,10 @@ fn default_send_key_mode() -> String {
 
 fn default_execution_mode() -> String {
     "local".to_string()
+}
+
+fn default_planner_mode() -> String {
+    "planning".to_string()
 }
 
 fn default_theme_mode() -> String {
@@ -151,7 +159,9 @@ impl Default for ClientSettings {
             notify_permission_prompt: true,
             notify_sound: false,
             execution_mode: default_execution_mode(),
+            planner_mode: default_planner_mode(),
             kill_on_exit_job: true,
+            alpha_channel_override: false,
             conversation_width: default_conversation_width(),
             show_context_window: true,
         }
@@ -318,9 +328,7 @@ pub fn save_settings(
         .iter()
         .filter(|(key, value)| before_value.get(*key) != Some(*value))
         .collect::<Vec<_>>();
-    let has_changes = !changes.is_empty();
-    let removed_retired_setting = document.remove("alphaChannelOverride").is_some();
-    if !has_changes && !removed_retired_setting {
+    if changes.is_empty() {
         return Ok(settings);
     }
 
@@ -342,8 +350,7 @@ pub fn save_settings(
     }
 
     settings = serde_json::from_value(Value::Object(document.clone())).map_err(invalid_settings)?;
-    if has_changes
-        && settings.active_account_id != "default"
+    if settings.active_account_id != "default"
         && !settings.accounts.iter().any(|a| a.id == settings.active_account_id)
     {
         settings.active_account_id = default_account_id();

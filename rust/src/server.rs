@@ -62,9 +62,21 @@ pub enum ServerEvent {
     LogLine(String),
 }
 
-pub fn parse_listening_port(line: &str) -> Option<u16> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListeningEndpoint {
+    pub port: u16,
+    pub use_https: bool,
+}
+
+pub fn parse_listening_endpoint(line: &str) -> Option<ListeningEndpoint> {
     let caps = PORT_REGEX.captures(line)?;
-    caps.get(1)?.as_str().parse::<u16>().ok()
+    let port = caps.get(1)?.as_str().parse::<u16>().ok()?;
+    let use_https = caps.get(2).is_some();
+    Some(ListeningEndpoint { port, use_https })
+}
+
+pub fn parse_listening_port(line: &str) -> Option<u16> {
+    parse_listening_endpoint(line).map(|endpoint| endpoint.port)
 }
 
 pub fn extract_open_url(line: &str) -> Option<String> {
@@ -388,10 +400,13 @@ async fn read_log_line(
     }
 }
 
-async fn wait_for_port(child: &mut Child, port_rx: oneshot::Receiver<u16>) -> CoreResult<u16> {
-    let port = async {
+async fn wait_for_port(
+    child: &mut Child,
+    port_rx: oneshot::Receiver<ListeningEndpoint>,
+) -> CoreResult<ListeningEndpoint> {
+    let endpoint = async {
         match port_rx.await {
-            Ok(port) => port,
+            Ok(endpoint) => endpoint,
             // The log readers can see EOF just before the child becomes waitable.
             Err(_) => std::future::pending().await,
         }
@@ -401,7 +416,7 @@ async fn wait_for_port(child: &mut Child, port_rx: oneshot::Receiver<u16>) -> Co
         exit = child.wait() => {
             Err(CoreError::ProcessExited(format!("exited before reporting port ({})", exit?)))
         }
-        result = tokio::time::timeout(Duration::from_secs(STARTUP_TIMEOUT_SECS), port) => {
+        result = tokio::time::timeout(Duration::from_secs(STARTUP_TIMEOUT_SECS), endpoint) => {
             result.map_err(|_| CoreError::StartupTimeout(STARTUP_TIMEOUT_SECS))
         }
     }
@@ -435,12 +450,15 @@ async fn wait_for_readiness(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_language_server_cancellable<F>(
     binary_path: PathBuf,
     app_data_dir: Option<String>,
     profile_home_dir: Option<PathBuf>,
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
+    alpha_channel_override: bool,
+    data_dir: Option<PathBuf>,
     on_event: Arc<F>,
     cancelled: impl std::future::Future<Output = ()>,
 ) -> CoreResult<RunningServer>
@@ -476,6 +494,34 @@ where
         &data_dir_name,
         native_gemini_str.as_deref(),
     );
+
+    if alpha_channel_override
+        || data_dir
+            .as_deref()
+            .is_some_and(|d| d.join("alpha_gate_backup.json").is_file())
+    {
+        let log_line = match crate::alpha_patch::sync_alpha_override_on_disk(
+            &binary_path,
+            data_dir.as_deref(),
+            alpha_channel_override,
+        ) {
+            Ok(crate::alpha_patch::AlphaDiskOutcome::Updated {
+                enabled,
+                file_offset,
+            }) => Some(format!(
+                "[alpha-override] Disk binary set to {} at file+0x{file_offset:X}",
+                if enabled { 1 } else { 0 }
+            )),
+            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(true)) => {
+                Some("[alpha-override] Disk binary already set to 1".to_string())
+            }
+            Ok(crate::alpha_patch::AlphaDiskOutcome::AlreadyMatches(false)) => None,
+            Err(err) => Some(format!("[alpha-override] Skipped: {err}")),
+        };
+        if let Some(msg) = log_line {
+            on_event(ServerEvent::LogLine(msg));
+        }
+    }
 
     let mut cmd = Command::new(&binary_path);
     cmd.args(&args)
@@ -563,11 +609,11 @@ where
         .take()
         .ok_or_else(|| CoreError::Transport("failed to capture stderr".to_string()))?;
 
-    let (port_tx, port_rx) = oneshot::channel::<u16>();
+    let (port_tx, port_rx) = oneshot::channel::<ListeningEndpoint>();
     let port_tx = Arc::new(Mutex::new(Some(port_tx)));
 
     let spawn_reader = |reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
-                        port_tx: Arc<Mutex<Option<oneshot::Sender<u16>>>>,
+                        port_tx: Arc<Mutex<Option<oneshot::Sender<ListeningEndpoint>>>>,
                         on_event: Arc<F>| {
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
@@ -575,9 +621,9 @@ where
             while let Ok(Some(truncated)) = read_log_line(&mut reader, &mut bytes).await {
                 let decoded = String::from_utf8_lossy(&bytes);
                 let line = bounded_log_line(&decoded);
-                if let Some(p) = parse_listening_port(line) {
+                if let Some(endpoint) = parse_listening_endpoint(line) {
                     if let Some(tx) = lock_or_recover(&port_tx).take() {
-                        let _ = tx.send(p);
+                        let _ = tx.send(endpoint);
                     }
                 }
                 if !truncated && line.len() == decoded.len() {
@@ -597,21 +643,25 @@ where
     );
     spawn_reader(Box::new(stderr), port_tx, on_event);
 
-    // Wait until HTTPS listener actually accepts ConnectRPC calls (bridges the gap between
-    // port binding and SQLite/plugin startup migrations).
+    // Wait until the reported HTTP/HTTPS listener actually accepts ConnectRPC calls (bridges
+    // the gap between port binding and SQLite/plugin startup migrations).
     let startup = tokio::select! {
         biased;
         () = cancelled => Err(CoreError::StartSuperseded),
         result = async {
-            let port = wait_for_port(&mut child, port_rx).await?;
-            let client = ConnectClient::new(port, csrf_token.clone())?;
+            let endpoint = wait_for_port(&mut child, port_rx).await?;
+            let client = ConnectClient::new_with_scheme(
+                endpoint.port,
+                endpoint.use_https,
+                csrf_token.clone(),
+            )?;
             wait_for_readiness(
                 &mut child,
                 &client,
                 Duration::from_secs(READY_WAIT_TIMEOUT_SECS),
             )
             .await?;
-            Ok((port, client))
+            Ok((endpoint.port, client))
         } => result,
     };
     if startup.is_err() {
@@ -747,14 +797,57 @@ mod tests {
     #[test]
     fn parses_ls_listening_port_lines() {
         assert_eq!(
-            parse_listening_port("I1214 00:10:00 listening on tcp port at 54321 for HTTPS"),
-            Some(54321)
+            parse_listening_endpoint("I1214 00:10:00 listening on tcp port at 54321 for HTTPS"),
+            Some(ListeningEndpoint {
+                port: 54321,
+                use_https: true,
+            })
+        );
+        assert_eq!(
+            parse_listening_endpoint(
+                "I1218 14:39:12 listening on random port at 6755 for HTTPS (gRPC)"
+            ),
+            Some(ListeningEndpoint {
+                port: 6755,
+                use_https: true,
+            })
+        );
+        assert_eq!(
+            parse_listening_endpoint("listening on random port at 49152 for HTTP"),
+            Some(ListeningEndpoint {
+                port: 49152,
+                use_https: false,
+            })
         );
         assert_eq!(
             parse_listening_port("listening on random port at 49152 for HTTP"),
             Some(49152)
         );
-        assert_eq!(parse_listening_port("unrelated log line"), None);
+        assert_eq!(parse_listening_endpoint("unrelated log line"), None);
+    }
+
+    #[tokio::test]
+    async fn connect_client_uses_http_scheme_when_server_reports_http() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            socket.write_all(response).await.unwrap();
+        });
+
+        let client = ConnectClient::new_with_scheme(port, false, "csrf-tok".to_string()).unwrap();
+        assert_eq!(client.base_url(), format!("http://127.0.0.1:{port}"));
+        let value = client
+            .call_unary(LS_SERVICE, "GetStatus", &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(value, serde_json::json!({}));
+        server_task.await.unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 [![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
 [![Rust](https://img.shields.io/badge/Rust-stable-b65c30?logo=rust&logoColor=white)](rust/Cargo.toml)
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
-[![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2F2-14786b)](#architecture)
+[![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
 [Releases](https://github.com/Gazyava-Technologies-LTD/AgyClient/releases/latest) · [Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
@@ -109,7 +109,8 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to re
 | Task | How to do it |
 | --- | --- |
 | Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
-| Plan a change | Start with `/plan`. Follow the checklist, inspect tool calls and expand grouped work steps. |
+| Plan a change | Toggle `Planning` / `Fast` (persisted across restarts) or start with `/plan`. Follow the checklist, inspect tool calls and expand grouped work steps. |
+| Switch accounts | Add isolated Google profiles in the bottom-left account switcher with separate OAuth token storage, shared workspaces/chats, and automatic `Ultra` / `Pro` tier detection. |
 | Ask a side question | Type `/btw` to open a second conversation with its own composer and model picker. |
 | Manage a long session | Search the conversation, use `/compact` to summarize earlier work, or export the chat as Markdown. |
 | Review edits | Compare text or images, comment on individual lines and accept or revert a file or a single hunk. |
@@ -157,7 +158,7 @@ Flutter desktop UI
         │  dart:ffi
         ▼
 agy_core · Rust / Tokio
-        │  ConnectRPC over HTTPS / HTTP/2
+        │  ConnectRPC over HTTP / HTTPS (auto-detected)
         ▼
 Antigravity language_server · localhost
 ```

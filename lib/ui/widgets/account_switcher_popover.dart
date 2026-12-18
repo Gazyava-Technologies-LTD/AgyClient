@@ -60,7 +60,13 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final displayName = auth.hasValidAuth
         ? (auth.userEmail.isNotEmpty ? auth.userEmail : activeAcct.displayTitle)
         : (activeAcct.email.isNotEmpty ? activeAcct.email : 'Not signed in');
-    final badge = auth.planBadge.isNotEmpty ? auth.planBadge : activeAcct.planBadge;
+    final needsSignIn = status.isRunning &&
+        ctrl.authChecked &&
+        !auth.hasValidAuth &&
+        !ctrl.loginInProgress;
+    final badge = needsSignIn
+        ? ''
+        : (auth.planBadge.isNotEmpty ? auth.planBadge : activeAcct.planBadge);
 
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portalCtrl,
@@ -140,7 +146,9 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                         ctrl.loginInProgress
                             ? 'Waiting for browser sign-in…'
                             : (status.isRunning
-                                ? 'LS :${status.port}'
+                                ? (needsSignIn
+                                    ? 'Not signed in · LS :${status.port}'
+                                    : 'LS :${status.port}')
                                 : (status.isStarting
                                     ? 'Switching profile…'
                                     : 'LS ${status.state}')),
@@ -149,7 +157,9 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                               color: ctrl.loginInProgress
                                   ? scheme.primary
-                                  : scheme.onSurfaceVariant,
+                                  : (needsSignIn
+                                      ? scheme.error
+                                      : scheme.onSurfaceVariant),
                               fontFeatures: const [FontFeature.tabularFigures()],
                             ),
                       ),
@@ -210,27 +220,29 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                         padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
                         child: Row(
                           children: [
-                            Expanded(
-                              child: Text(
-                                'Accounts',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                              ),
+                            Text(
+                              'Accounts',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                             ),
-                            if (ctrl.proAccounts.isNotEmpty) ...[
+                            if (formatAccountTierSummary(ctrl.accounts)
+                                case final summary when summary.isNotEmpty) ...[
                               const SizedBox(width: 8),
-                              Text(
-                                '${ctrl.proAccounts.length} Pro',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                      color: scheme.primary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                              Expanded(
+                                child: Text(
+                                  summary,
+                                  textAlign: TextAlign.end,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
                               ),
                             ],
                           ],
@@ -246,6 +258,25 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                         ),
                       ),
                       const SizedBox(height: 4),
+                      if (ctrl.serverStatus.isRunning &&
+                          ctrl.authChecked &&
+                          !ctrl.authStatus.hasValidAuth &&
+                          !ctrl.loginInProgress)
+                        _actionRow(
+                          context,
+                          icon: Icons.login_rounded,
+                          label: ctrl.activeAccount.email.isNotEmpty
+                              ? 'Sign in (${ctrl.activeAccount.email})'
+                              : 'Sign in with Google',
+                          onTap: () {
+                            _close();
+                            ctrl.startLogin(
+                              loginHintEmail: ctrl.activeAccount.email.isNotEmpty
+                                  ? ctrl.activeAccount.email
+                                  : null,
+                            );
+                          },
+                        ),
                       _actionRow(
                         context,
                         icon: Icons.person_add_outlined,
@@ -569,6 +600,32 @@ Widget _planPill(
       ),
     ),
   );
+}
+
+String formatAccountTierSummary(List<AccountProfile> accounts) {
+  var ultra = 0;
+  var pro = 0;
+  var ent = 0;
+  var team = 0;
+  for (final a in accounts) {
+    switch (a.planBadge) {
+      case 'ULTRA':
+        ultra++;
+      case 'PRO':
+        pro++;
+      case 'ENT':
+        ent++;
+      case 'TEAM':
+        team++;
+    }
+  }
+  final parts = <String>[
+    if (ultra > 0) '$ultra Ultra',
+    if (pro > 0) '$pro Pro',
+    if (ent > 0) '$ent Ent',
+    if (team > 0) '$team Team',
+  ];
+  return parts.join(' · ');
 }
 
 String _initials(String src) {

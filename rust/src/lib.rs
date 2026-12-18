@@ -1,5 +1,6 @@
 #![allow(clippy::missing_safety_doc)]
 
+pub mod alpha_patch;
 pub mod clipboard;
 pub mod config;
 pub mod connect;
@@ -303,6 +304,16 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
 pub extern "C" fn agy_core_read_clipboard_media() -> *mut c_char {
     ffi_boundary("agy_core_read_clipboard_media", err_json, || {
         ok_json(crate::clipboard::read_clipboard_media())
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_get_alpha_gate_state() -> *mut c_char {
+    ffi_boundary("agy_core_get_alpha_gate_state", err_json, || {
+        match get_service() {
+            Ok(s) => ok_json(s.get_alpha_gate_status()),
+            Err(e) => err_json(e),
+        }
     })
 }
 

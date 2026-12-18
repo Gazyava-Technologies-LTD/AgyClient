@@ -89,6 +89,7 @@ class AccountProfile {
   String get planBadge {
     final lower = planName.toLowerCase();
     if (lower.contains('ultra')) return 'ULTRA';
+    if (lower.contains('free') || lower.contains('standard')) return '';
     if (isPro || lower.contains('pro')) return 'PRO';
     if (lower.contains('enterprise')) return 'ENT';
     if (lower.contains('team')) return 'TEAM';
@@ -162,7 +163,9 @@ class ClientSettings {
     this.notifyPermissionPrompt = true,
     this.notifySound = false,
     this.executionMode = 'local',
+    this.plannerMode = 'planning',
     this.killOnExitJob = true,
+    this.alphaChannelOverride = false,
     this.conversationWidth = 'standard',
     this.showContextWindow = true,
   });
@@ -189,7 +192,9 @@ class ClientSettings {
   final bool notifyPermissionPrompt;
   final bool notifySound;
   final String executionMode; // local | cloud
+  final String plannerMode; // planning | fast
   final bool killOnExitJob;
+  final bool alphaChannelOverride;
   final String conversationWidth; // compact | standard | wide | full
   final bool showContextWindow;
 
@@ -226,7 +231,9 @@ class ClientSettings {
     bool? notifyPermissionPrompt,
     bool? notifySound,
     String? executionMode,
+    String? plannerMode,
     bool? killOnExitJob,
+    bool? alphaChannelOverride,
     String? conversationWidth,
     bool? showContextWindow,
   }) {
@@ -261,7 +268,9 @@ class ClientSettings {
           notifyPermissionPrompt ?? this.notifyPermissionPrompt,
       notifySound: notifySound ?? this.notifySound,
       executionMode: executionMode ?? this.executionMode,
+      plannerMode: plannerMode ?? this.plannerMode,
       killOnExitJob: killOnExitJob ?? this.killOnExitJob,
+      alphaChannelOverride: alphaChannelOverride ?? this.alphaChannelOverride,
       conversationWidth: conversationWidth ?? this.conversationWidth,
       showContextWindow: showContextWindow ?? this.showContextWindow,
     );
@@ -296,7 +305,9 @@ class ClientSettings {
         notifyPermissionPrompt: json['notifyPermissionPrompt'] as bool? ?? true,
         notifySound: json['notifySound'] as bool? ?? false,
         executionMode: json['executionMode'] as String? ?? 'local',
+        plannerMode: json['plannerMode'] == 'fast' ? 'fast' : 'planning',
         killOnExitJob: json['killOnExitJob'] as bool? ?? true,
+        alphaChannelOverride: json['alphaChannelOverride'] as bool? ?? false,
         conversationWidth: json['conversationWidth'] as String? ?? 'standard',
         showContextWindow: json['showContextWindow'] as bool? ?? true,
       );
@@ -324,7 +335,9 @@ class ClientSettings {
         'notifyPermissionPrompt': notifyPermissionPrompt,
         'notifySound': notifySound,
         'executionMode': executionMode,
+        'plannerMode': plannerMode,
         'killOnExitJob': killOnExitJob,
+        'alphaChannelOverride': alphaChannelOverride,
         'conversationWidth': conversationWidth,
         'showContextWindow': showContextWindow,
       };
@@ -654,6 +667,7 @@ class AuthStatus {
   String get planBadge {
     final lower = planName.toLowerCase();
     if (lower.contains('ultra')) return 'ULTRA';
+    if (lower.contains('free') || lower.contains('standard')) return '';
     if (isPro || lower.contains('pro')) return 'PRO';
     if (lower.contains('enterprise')) return 'ENT';
     if (lower.contains('team')) return 'TEAM';
@@ -680,6 +694,9 @@ class AuthStatus {
       } else if (ar['verificationRequired'] is Map &&
           (ar['verificationRequired'] as Map).isNotEmpty) {
         failure = 'Account verification required';
+      } else if (ar['licenseRequired'] is Map) {
+        final msg = (ar['licenseRequired'] as Map)['message']?.toString().trim() ?? '';
+        failure = msg.isNotEmpty ? msg : 'License required for this account';
       }
     }
     return AuthStatus(

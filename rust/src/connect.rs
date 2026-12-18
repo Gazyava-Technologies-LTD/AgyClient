@@ -136,7 +136,12 @@ fn format_timeout(duration: Duration) -> String {
 
 impl ConnectClient {
     pub fn new(port: u16, csrf_token: String) -> CoreResult<Self> {
-        Self::with_base_url(format!("https://127.0.0.1:{port}"), csrf_token)
+        Self::new_with_scheme(port, true, csrf_token)
+    }
+
+    pub fn new_with_scheme(port: u16, use_https: bool, csrf_token: String) -> CoreResult<Self> {
+        let scheme = if use_https { "https" } else { "http" };
+        Self::with_base_url(format!("{scheme}://127.0.0.1:{port}"), csrf_token)
     }
 
     fn with_base_url(base_url: String, csrf_token: String) -> CoreResult<Self> {

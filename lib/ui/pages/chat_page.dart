@@ -1876,6 +1876,22 @@ class _ChatPageState extends State<ChatPage> {
                             quotaGroups: ctrl.quotaGroups,
                             planName: ctrl.authStatus.planName,
                             refreshingQuota: ctrl.refreshingQuota,
+                            emptyLabel: (ctrl.serverStatus.isRunning &&
+                                    ctrl.authChecked &&
+                                    !ctrl.authStatus.hasValidAuth &&
+                                    !ctrl.loginInProgress)
+                                ? 'Sign in to load models'
+                                : 'Loading models…',
+                            onEmptyTap: (ctrl.serverStatus.isRunning &&
+                                    ctrl.authChecked &&
+                                    !ctrl.authStatus.hasValidAuth &&
+                                    !ctrl.loginInProgress)
+                                ? () => ctrl.startLogin(
+                                      loginHintEmail: ctrl.activeAccount.email.isNotEmpty
+                                          ? ctrl.activeAccount.email
+                                          : null,
+                                    )
+                                : null,
                             onSelected: ctrl.selectModel,
                             onRefreshQuota: () {
                               ctrl.refreshQuota(forceRefresh: true);
