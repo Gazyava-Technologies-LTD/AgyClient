@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use agy_core::config::{discover_language_server_binary_in, discover_managed_language_server};
+#[cfg(unix)]
+use agy_core::config::discover_language_server_binary_in;
+use agy_core::config::discover_managed_language_server;
 
 fn write_stub_binary(path: &Path, bytes: &[u8], mode: u32) {
     fs::write(path, bytes).unwrap();

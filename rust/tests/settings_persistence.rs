@@ -268,9 +268,12 @@ fn service_init_with_blank_data_dir_avoids_relative_path_failure() {
 
     let cwd_dir = tempfile::tempdir().unwrap();
     fs::write(cwd_dir.path().join("client_settings.json"), "{corrupt").unwrap();
-    let spaces_dir = cwd_dir.path().join("   ");
-    fs::create_dir_all(&spaces_dir).unwrap();
-    fs::write(spaces_dir.join("client_settings.json"), "{corrupt").unwrap();
+    #[cfg(unix)]
+    {
+        let spaces_dir = cwd_dir.path().join("   ");
+        fs::create_dir_all(&spaces_dir).unwrap();
+        fs::write(spaces_dir.join("client_settings.json"), "{corrupt").unwrap();
+    }
 
     let config_home = tempfile::tempdir().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
