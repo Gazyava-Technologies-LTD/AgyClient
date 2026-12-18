@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
@@ -814,6 +815,12 @@ bool _probeSevenZipExecutable(String executablePath) {
 /// Finds a working `7z` executable on Windows.
 String? _findSevenZipWindows() => findSevenZipWindows();
 
+typedef SignatureCommandRunner = Future<ProcessResult> Function(
+  String executable,
+  List<String> arguments, {
+  Map<String, String>? environment,
+});
+
 /// Downloads the official Antigravity release archive for [release] and extracts
 /// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
 /// without installing the Electron/React desktop application.
@@ -821,6 +828,7 @@ Future<String> installLanguageServerVersion(
   HubReleaseInfo release, {
   void Function(String stage, double? progress)? onProgress,
   Directory? managedRootOverride,
+  SignatureCommandRunner signatureCommandRunner = Process.run,
 }) async {
   if (release.executionId.isEmpty) {
     throw StateError(
@@ -933,6 +941,11 @@ Future<String> installLanguageServerVersion(
 
     final binary = File(p.join(prepared.path, binName));
     _validateExtractedBinary(binary);
+    await verifyLanguageServerSignature(
+      binary.absolute.path,
+      operatingSystem: Platform.operatingSystem,
+      runCommand: signatureCommandRunner,
+    );
     File(p.join(prepared.path, '.install-size'))
         .writeAsStringSync('${binary.lengthSync()}', flush: true);
     File(p.join(prepared.path, 'version.txt'))
@@ -1179,6 +1192,8 @@ void _validateExtractedBinary(File file) {
             pe.getUint16(4, Endian.little) == (arm ? 0xaa64 : 0x8664);
       }
     } else if (bytes.length == 64 && Platform.isLinux) {
+      // The unsigned Linux binary relies on HTTPS to
+      // storage.googleapis.com/antigravity-public.
       final type = header.getUint16(16, Endian.little);
       valid =
           header.getUint32(0) == 0x7f454c46 &&
@@ -1217,6 +1232,126 @@ void _validateExtractedBinary(File file) {
   } finally {
     binary.closeSync();
   }
+}
+
+@visibleForTesting
+Future<void> verifyLanguageServerSignature(
+  String path, {
+  required String operatingSystem,
+  SignatureCommandRunner runCommand = Process.run,
+}) async {
+  if (operatingSystem == 'windows') {
+    final systemRoot = Platform.environment['SystemRoot'];
+    final powershell = systemRoot == null
+        ? 'powershell.exe'
+        : p.windows.join(
+            systemRoot,
+            r'System32\WindowsPowerShell\v1.0\powershell.exe',
+          );
+    final ProcessResult result;
+    try {
+      result = await runCommand(
+        powershell,
+        const [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'$ErrorActionPreference = "Stop"; '
+              r'$s = Get-AuthenticodeSignature -LiteralPath $env:AGY_VERIFY_PATH; '
+              r'@{status = $s.Status.ToString(); subject = $s.SignerCertificate.Subject} '
+              r'| ConvertTo-Json -Compress',
+        ],
+        environment: {'AGY_VERIFY_PATH': path},
+      );
+    } on ProcessException {
+      throw StateError(
+        'Cannot verify the language_server signature. '
+        'Make sure Windows PowerShell is available and retry.',
+      );
+    }
+
+    if (result.exitCode != 0) {
+      throw const FormatException(
+        'Windows PowerShell could not verify the language_server signature',
+      );
+    }
+    final Object? signature;
+    try {
+      signature = jsonDecode(result.stdout as String);
+    } on FormatException {
+      throw const FormatException(
+        'Windows PowerShell returned an unreadable signature result',
+      );
+    }
+    if (signature is! Map<String, dynamic> || signature['status'] != 'Valid') {
+      throw const FormatException(
+        'The language_server Authenticode signature is invalid',
+      );
+    }
+
+    final subject = signature['subject'];
+    if (subject is! String || !_hasGoogleOrganization(subject)) {
+      throw const FormatException('The language_server signer must be Google LLC');
+    }
+  } else if (operatingSystem == 'macos') {
+    const codesign = '/usr/bin/codesign';
+    try {
+      final verified = await runCommand(codesign, [
+        '--verify',
+        '--strict',
+        '--deep',
+        path,
+      ]);
+      if (verified.exitCode != 0) {
+        throw const FormatException(
+          'The language_server code signature is invalid',
+        );
+      }
+
+      final details = await runCommand(codesign, ['-dv', '--verbose=2', path]);
+      if (details.exitCode != 0) {
+        throw const FormatException(
+          'codesign could not inspect the language_server signer',
+        );
+      }
+      final authority = const LineSplitter()
+          .convert('${details.stdout}\n${details.stderr}')
+          .where((line) => line.startsWith('Authority='))
+          .firstOrNull;
+      // TODO: Pin TeamIdentifier once confirmed from an official binary.
+      if (authority == null ||
+          !RegExp(
+            r'^Authority=Developer ID Application: Google LLC(?: \([A-Z0-9]{10}\))?$',
+          ).hasMatch(authority)) {
+        throw const FormatException(
+          'The language_server signer must be Google LLC',
+        );
+      }
+    } on ProcessException {
+      throw StateError(
+        'Cannot verify the language_server signature. '
+        'Make sure macOS codesign is available and retry.',
+      );
+    }
+  }
+}
+
+bool _hasGoogleOrganization(String subject) {
+  // Keep separators inside quoted or escaped values in the same RDN token.
+  final token = RegExp(
+    r'((?:[^,+"\\]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*")+)(?:[,+]|$)',
+  );
+  var end = 0;
+  var isGoogle = false;
+  for (final match in token.allMatches(subject)) {
+    if (match.start != end) return false;
+    end = match.end;
+    final attribute = match.group(1)!.trim();
+    if (RegExp(r'^O\s*=\s*(?:Google LLC|"Google LLC")$').hasMatch(attribute)) {
+      isGoogle = true;
+    }
+  }
+  return end == subject.length && isGoogle;
 }
 
 Future<void> _extractWindowsLanguageServer(

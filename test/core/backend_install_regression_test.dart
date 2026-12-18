@@ -140,8 +140,13 @@ void main() {
         expect(result.exitCode, 0, reason: result.stderr.toString());
         final bytes = archive.readAsBytesSync();
         return HttpOverrides.runZoned(
-          () =>
-              installLanguageServerVersion(release, managedRootOverride: root),
+          () => installLanguageServerVersion(
+            release,
+            managedRootOverride: root,
+            signatureCommandRunner: (executable, args, {environment}) async {
+              fail('Linux installation invoked a signature verifier: $executable');
+            },
+          ),
           createHttpClient: (_) => _ArchiveClient(bytes, _Headers()),
         );
       }

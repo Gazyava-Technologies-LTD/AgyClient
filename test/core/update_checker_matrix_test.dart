@@ -8,6 +8,160 @@ import 'package:path/path.dart' as p;
 import 'package:agy_client/core/update_checker.dart';
 
 void main() {
+  group('language_server signature', () {
+    const path = "test dir/language_server 'fixture'";
+
+    for (final (label, status, subject, error) in [
+      ('Google', 'Valid', 'CN=Google LLC, O=Google LLC, C=US', null),
+      ('quoted Google', 'Valid', 'CN="Company, Inc.", O="Google LLC"', null),
+      ('tampered', 'HashMismatch', 'O=Google LLC', 'invalid'),
+      ('foreign signer', 'Valid', 'O=Other Corp', 'Google LLC'),
+      ('similar organization', 'Valid', 'O=Google LLC Fake', 'Google LLC'),
+      (
+        'organization text inside CN',
+        'Valid',
+        'CN="Other Corp, O=Google LLC", O=Other Corp',
+        'Google LLC',
+      ),
+      (
+        'escaped comma inside CN',
+        'Valid',
+        r'CN=Other Corp\, O=Google LLC, O=Other Corp',
+        'Google LLC',
+      ),
+    ]) {
+      test('Authenticode $label', () async {
+        final verification = verifyLanguageServerSignature(
+          path,
+          operatingSystem: 'windows',
+          runCommand: (executable, args, {environment}) async {
+            expect(p.basename(executable), 'powershell.exe');
+            expect(args.take(3), ['-NoProfile', '-NonInteractive', '-Command']);
+            expect(args.last, contains(r'-LiteralPath $env:AGY_VERIFY_PATH'));
+            expect(args.last, isNot(contains(path)));
+            expect(environment, {'AGY_VERIFY_PATH': path});
+            return ProcessResult(
+              0,
+              0,
+              jsonEncode({'status': status, 'subject': subject}),
+              '',
+            );
+          },
+        );
+        if (error == null) {
+          await verification;
+        } else {
+          await expectLater(
+            verification,
+            throwsA(
+              isFormatException.having(
+                (e) => e.message,
+                'message',
+                contains(error),
+              ),
+            ),
+          );
+        }
+      });
+    }
+
+    test('Authenticode rejects unreadable verifier output', () async {
+      await expectLater(
+        verifyLanguageServerSignature(
+          path,
+          operatingSystem: 'windows',
+          runCommand: (executable, args, {environment}) async =>
+              ProcessResult(0, 0, 'not JSON', ''),
+        ),
+        throwsA(
+          isFormatException.having(
+            (e) => e.message,
+            'message',
+            contains('unreadable signature result'),
+          ),
+        ),
+      );
+    });
+
+    for (final (label, verifyExit, displayExit, authority, error) in [
+      ('Google', 0, 0, 'Google LLC', null),
+      ('Google with team', 0, 0, 'Google LLC (ABC123DE45)', null),
+      ('tampered', 1, 0, 'Google LLC', 'invalid'),
+      ('display failure', 0, 1, 'Google LLC', 'inspect'),
+      ('foreign signer', 0, 0, 'Other Corp', 'Google LLC'),
+      ('similar authority', 0, 0, 'Google LLC Fake', 'Google LLC'),
+    ]) {
+      test('codesign $label', () async {
+        final calls = <List<String>>[];
+        final verification = verifyLanguageServerSignature(
+          path,
+          operatingSystem: 'macos',
+          runCommand: (executable, args, {environment}) async {
+            expect(p.posix.basename(executable), 'codesign');
+            calls.add(args);
+            if (calls.length == 1) return ProcessResult(0, verifyExit, '', '');
+            return ProcessResult(
+              0,
+              displayExit,
+              '',
+              'Authority=Developer ID Application: $authority\n'
+                  'Authority=Developer ID Certification Authority\n',
+            );
+          },
+        );
+        if (error == null) {
+          await verification;
+        } else {
+          await expectLater(
+            verification,
+            throwsA(
+              isFormatException.having(
+                (e) => e.message,
+                'message',
+                contains(error),
+              ),
+            ),
+          );
+        }
+        expect(calls, [
+          ['--verify', '--strict', '--deep', path],
+          if (verifyExit == 0) ['-dv', '--verbose=2', path],
+        ]);
+      });
+    }
+
+    for (final (os, tool) in [('windows', 'PowerShell'), ('macos', 'codesign')]) {
+      test('$tool unavailable rejects installation', () async {
+        await expectLater(
+          verifyLanguageServerSignature(
+            path,
+            operatingSystem: os,
+            runCommand: (executable, args, {environment}) async {
+              throw ProcessException(executable, args, 'Executable not found');
+            },
+          ),
+          throwsA(
+            isStateError.having(
+              (e) => e.message,
+              'message',
+              allOf(contains('Cannot verify'), contains(tool)),
+            ),
+          ),
+        );
+      });
+    }
+
+    test('Linux does not launch a signature verifier', () async {
+      await verifyLanguageServerSignature(
+        path,
+        operatingSystem: 'linux',
+        runCommand: (executable, args, {environment}) async {
+          fail('Unexpected signature verifier: $executable');
+        },
+      );
+    });
+  });
+
   group('compareSemver matrix', () {
     final pairs = [
       ('2.41.1', '2.41.0', 1),
