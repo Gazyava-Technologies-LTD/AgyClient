@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
@@ -24,6 +26,7 @@ abstract class AgyCoreBackend {
     bool isolated = false,
   });
   ServerStatus stopServer();
+  ServerStatus stopServerAsync();
   ServerStatus getServerStatus();
   List<String> getServerLogs();
   ClientSettings getClientSettings();
@@ -33,8 +36,8 @@ abstract class AgyCoreBackend {
   void startStream(String streamId, String service, String method, Map<String, dynamic> body);
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
+  Future<List<CoreEvent>> pollEventsAsync();
   Map<String, dynamic> readClipboardMedia();
-  Map<String, dynamic> getAlphaGateState();
   void shutdown();
 }
 
@@ -67,6 +70,9 @@ class AgyCoreFfi implements AgyCoreBackend {
     _discoverBinary = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_discover_binary');
     _startServerAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_start_server_async');
     _stopServer = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_stop_server');
+    _stopServerAsync = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+      'agy_core_stop_server_async',
+    );
     _serverStatus = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_status');
     _serverLogs = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_server_logs');
     _getSettings = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_client_settings');
@@ -80,8 +86,6 @@ class AgyCoreFfi implements AgyCoreBackend {
     _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
     _readClipboardMedia =
         _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_read_clipboard_media');
-    _getAlphaGateState =
-        _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_alpha_gate_state');
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
   }
 
@@ -91,6 +95,7 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _NoArgDart _discoverBinary;
   late final _Str1Dart _startServerAsync;
   late final _NoArgDart _stopServer;
+  late final _NoArgDart _stopServerAsync;
   late final _NoArgDart _serverStatus;
   late final _NoArgDart _serverLogs;
   late final _NoArgDart _getSettings;
@@ -101,7 +106,6 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _Str1Dart _streamStop;
   late final _NoArgDart _pollEvents;
   late final _NoArgDart _readClipboardMedia;
-  late final _NoArgDart _getAlphaGateState;
   late final _NoArgDart _shutdown;
 
   @override
@@ -111,7 +115,17 @@ class AgyCoreFfi implements AgyCoreBackend {
   String? get loadError => null;
 
   static AgyCoreBackend loadOrMock() {
-    final candidates = _libraryCandidates();
+    final fileName = switch (Platform.operatingSystem) {
+      'windows' => 'agy_core.dll',
+      'macos' => 'libagy_core.dylib',
+      _ => 'libagy_core.so',
+    };
+    final candidates = libraryCandidates(
+      exeDir: p.dirname(Platform.resolvedExecutable),
+      cwd: Directory.current.path,
+      fileName: fileName,
+      isReleaseMode: const bool.fromEnvironment('dart.vm.product'),
+    );
     final errors = <String>[];
     for (final candidate in candidates) {
       if (!File(candidate).existsSync() && candidate.contains(Platform.pathSeparator)) {
@@ -131,34 +145,36 @@ class AgyCoreFfi implements AgyCoreBackend {
     );
   }
 
-  static List<String> _libraryCandidates() {
-    final fileName = switch (Platform.operatingSystem) {
-      'windows' => 'agy_core.dll',
-      'macos' => 'libagy_core.dylib',
-      _ => 'libagy_core.so',
-    };
-    final exeDir = p.dirname(Platform.resolvedExecutable);
-    final cwd = Directory.current.path;
-    return [
-      p.join(exeDir, fileName),
-      p.join(exeDir, 'lib', fileName),
+  @visibleForTesting
+  static List<String> libraryCandidates({
+    required String exeDir,
+    required String cwd,
+    required String fileName,
+    required bool isReleaseMode,
+  }) => [
+    p.join(exeDir, fileName),
+    p.join(exeDir, 'lib', fileName),
+    if (!isReleaseMode) ...[
       p.join(cwd, 'rust', 'target', 'release', fileName),
       p.join(cwd, 'rust', 'target', 'debug', fileName),
       fileName,
-    ];
-  }
+    ],
+  ];
 
   dynamic _consume(Pointer<Utf8> ptr) {
     try {
-      final raw = ptr.toDartString();
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      if (decoded['ok'] != true) {
-        throw StateError(decoded['error']?.toString() ?? 'Unknown native error');
-      }
-      return decoded['data'];
+      return _decodeResponse(ptr.toDartString());
     } finally {
       _freeStr(ptr);
     }
+  }
+
+  static dynamic _decodeResponse(String raw) {
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    if (decoded['ok'] != true) {
+      throw StateError(decoded['error']?.toString() ?? 'Unknown native error');
+    }
+    return decoded['data'];
   }
 
   dynamic _call1(_Str1Dart fn, String arg) {
@@ -222,6 +238,12 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
+  ServerStatus stopServerAsync() {
+    final data = _consume(_stopServerAsync());
+    return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
+  }
+
+  @override
   ServerStatus getServerStatus() {
     final data = _consume(_serverStatus());
     return ServerStatus.fromJson((data as Map<String, dynamic>?) ?? const {});
@@ -280,13 +302,38 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
-  List<CoreEvent> pollEvents() {
-    final data = _consume(_pollEvents());
-    return (data as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(CoreEvent.fromJson)
-        .toList();
+  List<CoreEvent> pollEvents() => _decodeEvents(_consume(_pollEvents()));
+
+  @override
+  Future<List<CoreEvent>> pollEventsAsync() {
+    final ptr = _pollEvents();
+    final String raw;
+    final int byteLength;
+    try {
+      byteLength = ptr.length;
+      raw = ptr.toDartString(length: byteLength);
+    } finally {
+      _freeStr(ptr);
+    }
+    return decodePollEventsAsync(raw, byteLength: byteLength);
   }
+
+  @visibleForTesting
+  static Future<List<CoreEvent>> decodePollEventsAsync(
+    String raw, {
+    required int byteLength,
+  }) {
+    if (byteLength > 512 * 1024) {
+      return Isolate.run(() => _decodeEvents(_decodeResponse(raw)));
+    }
+    return Future.value(_decodeEvents(_decodeResponse(raw)));
+  }
+
+  static List<CoreEvent> _decodeEvents(dynamic data) =>
+      (data as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(CoreEvent.fromJson)
+          .toList();
 
   @override
   Map<String, dynamic> readClipboardMedia() {
@@ -295,18 +342,6 @@ class AgyCoreFfi implements AgyCoreBackend {
       return data is Map<String, dynamic> ? data : const {'kind': 'none'};
     } catch (_) {
       return const {'kind': 'none'};
-    }
-  }
-
-  @override
-  Map<String, dynamic> getAlphaGateState() {
-    try {
-      final data = _consume(_getAlphaGateState());
-      return data is Map<String, dynamic>
-          ? data
-          : const {'state': 'unknown', 'canRestore': false};
-    } catch (_) {
-      return const {'state': 'unknown', 'canRestore': false};
     }
   }
 
@@ -367,6 +402,9 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   }
 
   @override
+  ServerStatus stopServerAsync() => stopServer();
+
+  @override
   ServerStatus getServerStatus() => _status;
 
   @override
@@ -422,11 +460,10 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   }
 
   @override
-  Map<String, dynamic> readClipboardMedia() => const {'kind': 'none'};
+  Future<List<CoreEvent>> pollEventsAsync() => Future.value(pollEvents());
 
   @override
-  Map<String, dynamic> getAlphaGateState() =>
-      const {'state': 'unknown', 'canRestore': false};
+  Map<String, dynamic> readClipboardMedia() => const {'kind': 'none'};
 
   @override
   void shutdown() {}

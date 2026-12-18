@@ -1,13 +1,287 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 
+class _OfflineClient implements HttpClient {
+  _OfflineClient(this.failure);
+
+  final StateError failure;
+
+  @override
+  set autoUncompress(bool value) {}
+
+  @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => throw failure;
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  for (final trusted in [false, true]) {
+    test(
+      'install verifies an existing signed-platform binary (trusted: $trusted)',
+      () async {
+        final root = Directory.systemTemp.createTempSync(
+          'agy-install-signature-',
+        );
+        addTearDown(() => root.deleteSync(recursive: true));
+        const release = HubReleaseInfo(
+          version: '2.1.0',
+          executionId: 'fixture',
+        );
+        final dest = Directory(p.join(root.path, release.version))
+          ..createSync();
+        final bin = File(p.join(dest.path, languageServerBinaryName()));
+        final header = ByteData(88);
+        if (Platform.isWindows) {
+          header.setUint16(0, 0x4d5a);
+          header.setUint32(60, 64, Endian.little);
+          header.setUint32(64, 0x50450000);
+          header.setUint16(
+            68,
+            Abi.current() == Abi.windowsArm64 ? 0xaa64 : 0x8664,
+            Endian.little,
+          );
+        } else {
+          header.setUint32(0, 0xcffaedfe);
+          header.setUint32(
+            4,
+            Abi.current() == Abi.macosArm64 ? 0x0100000c : 0x01000007,
+            Endian.little,
+          );
+          header.setUint32(12, 2, Endian.little);
+        }
+        bin.writeAsBytesSync(header.buffer.asUint8List());
+        File(p.join(dest.path, '.install-size')).writeAsStringSync('88');
+        File(p.join(dest.path, 'version.txt'))
+            .writeAsStringSync(release.version);
+
+        final verified = <String>[];
+        final offline = StateError('download unavailable');
+        final result = HttpOverrides.runZoned(
+          () => installLanguageServerVersion(
+            release,
+            managedRootOverride: root,
+            signatureCommandRunner: (_, args, {environment}) async {
+              verified.add(environment?['AGY_VERIFY_PATH'] ?? args.last);
+              if (Platform.isWindows) {
+                return ProcessResult(
+                  0,
+                  0,
+                  jsonEncode({
+                    'status': trusted ? 'Valid' : 'HashMismatch',
+                    'subject': 'O=Google LLC',
+                  }),
+                  '',
+                );
+              }
+              if (args.first == '--verify') {
+                return ProcessResult(0, trusted ? 0 : 1, '', '');
+              }
+              return ProcessResult(
+                0,
+                0,
+                '',
+                'Authority=Developer ID Application: Google LLC',
+              );
+            },
+          ),
+          createHttpClient: (_) => _OfflineClient(offline),
+        );
+        if (trusted) {
+          expect(await result, bin.path);
+        } else {
+          await expectLater(
+            result,
+            throwsA(
+              anyOf(
+                same(offline),
+                isStateError.having(
+                  (e) => e.message,
+                  'message',
+                  contains('7-Zip'),
+                ),
+              ),
+            ),
+          );
+        }
+        expect(
+          verified,
+          List.filled(trusted && Platform.isMacOS ? 2 : 1, bin.path),
+        );
+      },
+      skip: !Platform.isWindows && !Platform.isMacOS,
+    );
+  }
+
+  group('language_server signature', () {
+    const path = "test dir/language_server 'fixture'";
+
+    for (final (label, status, subject, error) in [
+      ('Google', 'Valid', 'CN=Google LLC, O=Google LLC, C=US', null),
+      ('quoted Google', 'Valid', 'CN="Company, Inc.", O="Google LLC"', null),
+      ('tampered', 'HashMismatch', 'O=Google LLC', 'invalid'),
+      ('foreign signer', 'Valid', 'O=Other Corp', 'Google LLC'),
+      ('similar organization', 'Valid', 'O=Google LLC Fake', 'Google LLC'),
+      (
+        'organization text inside CN',
+        'Valid',
+        'CN="Other Corp, O=Google LLC", O=Other Corp',
+        'Google LLC',
+      ),
+      (
+        'escaped comma inside CN',
+        'Valid',
+        r'CN=Other Corp\, O=Google LLC, O=Other Corp',
+        'Google LLC',
+      ),
+    ]) {
+      test('Authenticode $label', () async {
+        final verification = verifyLanguageServerSignature(
+          path,
+          operatingSystem: 'windows',
+          runCommand: (executable, args, {environment}) async {
+            expect(p.basename(executable), 'powershell.exe');
+            expect(args.take(3), ['-NoProfile', '-NonInteractive', '-Command']);
+            expect(args.last, contains(r'-LiteralPath $env:AGY_VERIFY_PATH'));
+            expect(args.last, isNot(contains(path)));
+            expect(environment, {'AGY_VERIFY_PATH': path});
+            return ProcessResult(
+              0,
+              0,
+              jsonEncode({'status': status, 'subject': subject}),
+              '',
+            );
+          },
+        );
+        if (error == null) {
+          await verification;
+        } else {
+          await expectLater(
+            verification,
+            throwsA(
+              isFormatException.having(
+                (e) => e.message,
+                'message',
+                contains(error),
+              ),
+            ),
+          );
+        }
+      });
+    }
+
+    test('Authenticode rejects unreadable verifier output', () async {
+      await expectLater(
+        verifyLanguageServerSignature(
+          path,
+          operatingSystem: 'windows',
+          runCommand: (executable, args, {environment}) async =>
+              ProcessResult(0, 0, 'not JSON', ''),
+        ),
+        throwsA(
+          isFormatException.having(
+            (e) => e.message,
+            'message',
+            contains('unreadable signature result'),
+          ),
+        ),
+      );
+    });
+
+    for (final (label, verifyExit, displayExit, authority, error) in [
+      ('Google', 0, 0, 'Google LLC', null),
+      ('Google with team', 0, 0, 'Google LLC (ABC123DE45)', null),
+      ('tampered', 1, 0, 'Google LLC', 'invalid'),
+      ('display failure', 0, 1, 'Google LLC', 'inspect'),
+      ('foreign signer', 0, 0, 'Other Corp', 'Google LLC'),
+      ('similar authority', 0, 0, 'Google LLC Fake', 'Google LLC'),
+    ]) {
+      test('codesign $label', () async {
+        final calls = <List<String>>[];
+        final verification = verifyLanguageServerSignature(
+          path,
+          operatingSystem: 'macos',
+          runCommand: (executable, args, {environment}) async {
+            expect(p.posix.basename(executable), 'codesign');
+            calls.add(args);
+            if (calls.length == 1) return ProcessResult(0, verifyExit, '', '');
+            return ProcessResult(
+              0,
+              displayExit,
+              '',
+              'Authority=Developer ID Application: $authority\n'
+                  'Authority=Developer ID Certification Authority\n',
+            );
+          },
+        );
+        if (error == null) {
+          await verification;
+        } else {
+          await expectLater(
+            verification,
+            throwsA(
+              isFormatException.having(
+                (e) => e.message,
+                'message',
+                contains(error),
+              ),
+            ),
+          );
+        }
+        expect(calls, [
+          ['--verify', '--strict', '--deep', path],
+          if (verifyExit == 0) ['-dv', '--verbose=2', path],
+        ]);
+      });
+    }
+
+    for (final (os, tool) in [('windows', 'PowerShell'), ('macos', 'codesign')]) {
+      test('$tool unavailable rejects installation', () async {
+        await expectLater(
+          verifyLanguageServerSignature(
+            path,
+            operatingSystem: os,
+            runCommand: (executable, args, {environment}) async {
+              throw ProcessException(executable, args, 'Executable not found');
+            },
+          ),
+          throwsA(
+            isStateError.having(
+              (e) => e.message,
+              'message',
+              allOf(contains('Cannot verify'), contains(tool)),
+            ),
+          ),
+        );
+      });
+    }
+
+    test('Linux does not launch a signature verifier', () async {
+      await verifyLanguageServerSignature(
+        path,
+        operatingSystem: 'linux',
+        runCommand: (executable, args, {environment}) async {
+          fail('Unexpected signature verifier: $executable');
+        },
+      );
+    });
+  });
+
   group('compareSemver matrix', () {
     final pairs = [
       ('2.41.1', '2.41.0', 1),

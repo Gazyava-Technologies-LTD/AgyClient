@@ -86,7 +86,7 @@ void main() {
       );
       expect(
         fileUriToPath('file:///tmp/100%done/a.dart'),
-        '/tmp/100%done/a.dart',
+        Platform.isWindows ? r'\tmp\100%done\a.dart' : '/tmp/100%done/a.dart',
       );
     });
   });

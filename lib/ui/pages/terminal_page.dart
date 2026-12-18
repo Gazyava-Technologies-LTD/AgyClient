@@ -42,6 +42,13 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    return ListenableBuilder(
+      listenable: Listenable.merge([ctrl.terminalChanges, ctrl.serverChanges]),
+      builder: (context, _) => _buildTerminal(context, ctrl),
+    );
+  }
+
+  Widget _buildTerminal(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final terminals = ctrl.terminals;
     final active = ctrl.activeTerminal;

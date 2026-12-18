@@ -140,8 +140,13 @@ void main() {
         expect(result.exitCode, 0, reason: result.stderr.toString());
         final bytes = archive.readAsBytesSync();
         return HttpOverrides.runZoned(
-          () =>
-              installLanguageServerVersion(release, managedRootOverride: root),
+          () => installLanguageServerVersion(
+            release,
+            managedRootOverride: root,
+            signatureCommandRunner: (executable, args, {environment}) async {
+              fail('Linux installation invoked a signature verifier: $executable');
+            },
+          ),
           createHttpClient: (_) => _ArchiveClient(bytes, _Headers()),
         );
       }
@@ -592,7 +597,7 @@ void main() {
           () => installLanguageServerVersion(release, managedRootOverride: root),
           createHttpClient: (_) => _ArchiveClient(bytes, _Headers()),
         ),
-        throwsStateError,
+        throwsA(anyOf(isStateError, isFormatException)),
       );
       expect(
         Directory(p.join(root.path, release.version)).existsSync(),

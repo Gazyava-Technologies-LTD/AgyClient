@@ -158,11 +158,12 @@ void _git(Directory dir, List<String> args) {
 }
 
 File _file(Directory repo, [String name = 'same.txt']) =>
-    File('${repo.path}/$name');
+    File('${repo.path}${Platform.pathSeparator}$name');
 String _uri(Directory repo) => pathToFileUri(repo.path);
 
 void _initGit(Directory repo, String contents) {
   _git(repo, ['init', '-q', '--initial-branch=main']);
+  _git(repo, ['config', 'core.autocrlf', 'false']);
   _file(repo).writeAsStringSync(contents);
   _git(repo, ['add', '--', 'same.txt']);
   _git(repo, ['commit', '-qm', 'initial']);
@@ -178,8 +179,8 @@ void main() {
 
   setUp(() async {
     root = Directory.systemTemp.createTempSync('agy-git-editor-');
-    a = Directory('${root.path}/a')..createSync();
-    b = Directory('${root.path}/b')..createSync();
+    a = Directory('${root.path}${Platform.pathSeparator}a')..createSync();
+    b = Directory('${root.path}${Platform.pathSeparator}b')..createSync();
     backend = _Backend(a);
     controller = _Controller(backend);
     await controller.initialize();
@@ -605,12 +606,24 @@ void main() {
       final bFile = _file(b)..writeAsStringSync('B edited');
       final pullA = Completer<({bool ok, String output})>();
       final pullB = Completer<({bool ok, String output})>();
+      final firstPullEntered = Completer<void>();
+      controller.debugGitRootRunner = (path) async {
+        // Make a workspace switch before the Git runner observable.
+        await Future<void>.delayed(Duration.zero);
+        return ProcessResult(0, 0, '$path\n', '');
+      };
       var calls = 0;
-      controller.debugGitRunner = (_, _) =>
-          calls++ == 0 ? pullA.future : pullB.future;
+      controller.debugGitRunner = (_, _) {
+        if (calls++ == 0) {
+          firstPullEntered.complete();
+          return pullA.future;
+        }
+        return pullB.future;
+      };
 
       final firstPull = controller.gitPull();
       expect(controller.gitWorkingTreeBusy, isTrue);
+      await firstPullEntered.future;
 
       await controller.openWorkspace(b.path);
       expect(controller.gitWorkingTreeBusy, isFalse);
@@ -627,6 +640,7 @@ void main() {
       pullB.complete((ok: true, output: 'pulled b'));
       expect((await secondPull).ok, isTrue);
       expect(controller.gitWorkingTreeBusy, isFalse);
+      expect(calls, 2);
     },
   );
 

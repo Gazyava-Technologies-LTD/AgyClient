@@ -19,6 +19,11 @@ import '../widgets/markdown_view.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
 
+part 'inspector_wp10_overview.dart';
+part 'inspector_wp10_files.dart';
+part 'inspector_wp10_review.dart';
+part 'inspector_wp10_git.dart';
+
 enum InspectorTab { overview, swarm, files, diffs, git, terminal, sidecars }
 
 /// Floating borderless right-side inspector pane (Antigravity 2.0 style)
@@ -94,6 +99,7 @@ String? revertReviewHunkContent(FileDiffItem target, int hunkIdx) {
 }
 
 class _InspectorPanelState extends State<InspectorPanel> {
+  // Keep editor and review state when AnimatedSwitcher unmounts a tab.
   final CodeEditingController _editorCtrl = CodeEditingController();
   final FocusNode _editorFocusNode = FocusNode();
   final TextEditingController _searchCtrl = TextEditingController();
@@ -127,7 +133,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final Set<String> _collapsedDiffUris = {};
   final Map<String, _ReviewDiffSnapshot> _acceptedDiffsByUri = {};
   GlobalKey<VirtualizedReviewDiffListState> _reviewListKey = GlobalKey();
-  (String?, String?)? _reviewScope;
+  (AgyController, String?, String?)? _reviewScope;
   final Map<String, _ReviewDiffCacheEntry> _diffCache = {};
   ChatDraftTarget? _fileCommentTarget;
   ChatDraftTarget? _reviewCommentTarget;
@@ -149,14 +155,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
   (AgyController, int, String?)? _gitScope;
   bool _gitBusy = false;
 
-  static final RegExp _ansiRe = RegExp(
-    r'\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*\x07',
-  );
-
   @override
   void initState() {
     super.initState();
-    widget.controller.addListener(_onControllerChanged);
+    widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
+    widget.controller.conversationChanges.addListener(_syncReviewScope);
+    _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
     if (widget.activeTab == InspectorTab.terminal) _refreshTerminalTab();
     if (widget.focusDiffUri != null) {
@@ -171,11 +175,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
   void didUpdateWidget(covariant InspectorPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.controller != oldWidget.controller) {
-      oldWidget.controller.removeListener(_onControllerChanged);
-      widget.controller.addListener(_onControllerChanged);
+      oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
+      oldWidget.controller.conversationChanges.removeListener(_syncReviewScope);
+      widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
+      widget.controller.conversationChanges.addListener(_syncReviewScope);
+    }
+    _syncScopes();
+    if (widget.controller != oldWidget.controller) {
       _syncOpenedFileIntoEditor(notify: false);
     }
-    if (widget.activeTab != oldWidget.activeTab && oldWidget.activeTab == InspectorTab.files) {
+    if (widget.activeTab != oldWidget.activeTab &&
+        oldWidget.activeTab == InspectorTab.files) {
       _resetWorkspaceSearch();
     }
     if (widget.activeTab != oldWidget.activeTab ||
@@ -195,7 +205,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   @override
   void dispose() {
-    widget.controller.removeListener(_onControllerChanged);
+    widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
+    widget.controller.conversationChanges.removeListener(_syncReviewScope);
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
@@ -207,9 +218,57 @@ class _InspectorPanelState extends State<InspectorPanel> {
     super.dispose();
   }
 
-  void _onControllerChanged() {
+  void _update(VoidCallback update) => setState(update);
+
+  void _onWorkspaceChanged() {
     if (!mounted) return;
+    _syncScopes();
     _syncOpenedFileIntoEditor();
+  }
+
+  void _syncScopes() {
+    final ctrl = widget.controller;
+    final gitScope = (
+      ctrl,
+      ctrl.workspaceGeneration,
+      ctrl.settings.activeWorkspaceUri,
+    );
+    if (_gitScope != gitScope) {
+      _gitScope = gitScope;
+      _gitInlineDiffRequest++;
+      _gitInlineDiffPath = null;
+      _gitCommits = const [];
+      _gitBranches = const [];
+      _gitMetaRequested = false;
+      _gitMetaRequest++;
+      _worktreesRequest++;
+      _worktreesRepoPath = null;
+      _worktrees = const [];
+      _loadingWorktrees = false;
+      _commitCtrl.clear();
+    }
+    final searchScope = _currentFileSearchScope(ctrl);
+    if (_fileSearchScope != searchScope) {
+      _fileSearchScope = searchScope;
+      _resetWorkspaceSearch();
+    }
+    _syncReviewScope();
+  }
+
+  void _syncReviewScope() {
+    final ctrl = widget.controller;
+    final reviewScope = (
+      ctrl,
+      ctrl.activeCascadeId,
+      ctrl.settings.activeWorkspaceUri,
+    );
+    if (reviewScope != _reviewScope) {
+      _reviewScope = reviewScope;
+      _collapsedDiffUris.removeAll(_acceptedDiffsByUri.keys);
+      _acceptedDiffsByUri.clear();
+      _diffCache.clear();
+      _reviewListKey = GlobalKey();
+    }
   }
 
   void _syncOpenedFileIntoEditor({bool notify = true}) {
@@ -374,45 +433,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
-    final gitScope = (ctrl, ctrl.workspaceGeneration, ctrl.settings.activeWorkspaceUri);
-    if (_gitScope != gitScope) {
-      _gitScope = gitScope;
-      _gitInlineDiffRequest++;
-      _gitInlineDiffPath = null;
-      _gitCommits = const [];
-      _gitBranches = const [];
-      _gitMetaRequested = false;
-      _gitMetaRequest++;
-      _worktreesRequest++;
-      _worktreesRepoPath = null;
-      _worktrees = const [];
-      _loadingWorktrees = false;
-      _commitCtrl.clear();
-    }
-    final searchScope = _currentFileSearchScope(ctrl);
-    if (_fileSearchScope != searchScope) {
-      _fileSearchScope = searchScope;
-      _resetWorkspaceSearch();
-    }
-    final reviewScope = (ctrl.activeCascadeId, ctrl.settings.activeWorkspaceUri);
-    if (reviewScope != _reviewScope) {
-      _reviewScope = reviewScope;
-      _collapsedDiffUris.removeAll(_acceptedDiffsByUri.keys);
-      _acceptedDiffsByUri.clear();
-      _diffCache.clear();
-      _reviewListKey = GlobalKey();
-    }
-
-    final (tabIcon, tabLabel) = switch (widget.activeTab) {
-      InspectorTab.overview => (Icons.dashboard_outlined, 'Overview'),
-      InspectorTab.swarm => (Icons.hub_outlined, 'Swarm'),
-      InspectorTab.files => (Icons.folder_outlined, 'Files'),
-      InspectorTab.diffs => (Icons.difference_outlined, 'Review'),
-      InspectorTab.git => (Icons.commit_rounded, 'Git'),
-      InspectorTab.terminal => (Icons.terminal_rounded, 'Terminal'),
-      InspectorTab.sidecars => (Icons.devices_other_rounded, 'Sidecars'),
-    };
-
     return Material(
       color: scheme.surfaceContainerLow,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
@@ -420,105 +440,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Clean Antigravity 2.0 pane header: `Open File | Review` when in Files/Review,
-          // or single active tab pill otherwise (zero cramped multi-tab strip).
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
-            child: Row(
-              children: [
-                if (widget.activeTab == InspectorTab.files ||
-                    widget.activeTab == InspectorTab.diffs) ...[
-                  Flexible(
-                    child: _headerTabPill(
-                      context,
-                      icon: Icons.description_outlined,
-                      label: ctrl.openedFileUri != null
-                          ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                          : 'Open File',
-                      selected: widget.activeTab == InspectorTab.files,
-                      onTap: () => widget.onTabChanged(InspectorTab.files),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  _headerTabPill(
-                    context,
-                    icon: Icons.difference_outlined,
-                    label: 'Review',
-                    selected: widget.activeTab == InspectorTab.diffs,
-                    onTap: () {
-                      ctrl.refreshActiveDiffs();
-                      widget.onTabChanged(InspectorTab.diffs);
-                    },
-                  ),
-                ] else
-                  Material(
-                    color: scheme.surfaceContainerHigh,
-                    borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-                    clipBehavior: Clip.antiAlias,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            tabIcon,
-                            size: 14,
-                            color: scheme.onSurface,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            tabLabel,
-                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurface,
-                                ),
-                          ),
-                          const SizedBox(width: 6),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(999),
-                            onTap: _closeInspector,
-                            child: Padding(
-                              padding: const EdgeInsets.all(2),
-                              child: Icon(
-                                Icons.close_rounded,
-                                size: 13,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                const Spacer(),
-                if (widget.onToggleExpandWidth != null)
-                  IconButton(
-                    tooltip: widget.isExpandedWidth
-                        ? 'Restore panel width'
-                        : 'Expand panel',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: widget.onToggleExpandWidth,
-                    icon: Icon(
-                      widget.isExpandedWidth
-                          ? Icons.close_fullscreen_rounded
-                          : Icons.open_in_full_rounded,
-                      size: 16,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                IconButton(
-                  tooltip: 'Close panel',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _closeInspector,
-                  icon: Icon(
-                    Icons.close_rounded,
-                    size: 17,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          _buildHeader(context, ctrl),
           Expanded(
             child: AnimatedSwitcher(
               duration: ExpressiveMotion.durationFast,
@@ -537,15 +459,147 @@ class _InspectorPanelState extends State<InspectorPanel> {
               child: KeyedSubtree(
                 key: ValueKey(widget.activeTab),
                 child: switch (widget.activeTab) {
-                  InspectorTab.overview => _buildOverviewTab(context, ctrl),
+                  InspectorTab.overview => _InspectorOverviewTab(ctrl, this),
                   InspectorTab.swarm => SwarmPanel(controller: ctrl),
-                  InspectorTab.files => _buildFilesTab(context, ctrl),
-                  InspectorTab.diffs => _buildDiffsTab(context, ctrl),
-                  InspectorTab.git => _buildGitTab(context, ctrl),
-                  InspectorTab.terminal => _buildTerminalTab(context, ctrl),
-                  InspectorTab.sidecars => NativeSidecarsPanel(controller: ctrl),
+                  InspectorTab.files => _InspectorFilesTab(ctrl, this),
+                  InspectorTab.diffs => _InspectorReviewTab(ctrl, this),
+                  InspectorTab.git => _InspectorGitTab(ctrl, this),
+                  InspectorTab.terminal => _InspectorTerminalTab(
+                    ctrl,
+                    this,
+                    _terminalViewRevision,
+                  ),
+                  InspectorTab.sidecars => NativeSidecarsPanel(
+                    controller: ctrl,
+                  ),
                 },
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeader(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final (tabIcon, tabLabel) = switch (widget.activeTab) {
+      InspectorTab.overview => (Icons.dashboard_outlined, 'Overview'),
+      InspectorTab.swarm => (Icons.hub_outlined, 'Swarm'),
+      InspectorTab.files => (Icons.folder_outlined, 'Files'),
+      InspectorTab.diffs => (Icons.difference_outlined, 'Review'),
+      InspectorTab.git => (Icons.commit_rounded, 'Git'),
+      InspectorTab.terminal => (Icons.terminal_rounded, 'Terminal'),
+      InspectorTab.sidecars => (Icons.devices_other_rounded, 'Sidecars'),
+    };
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Row(
+              children: [
+                if (widget.activeTab == InspectorTab.files ||
+                    widget.activeTab == InspectorTab.diffs) ...[
+                  Flexible(
+                    child: ListenableBuilder(
+                      listenable: ctrl.workspaceChanges,
+                      builder: (context, _) => _headerTabPill(
+                        context,
+                        icon: Icons.description_outlined,
+                        label: ctrl.openedFileUri != null
+                            ? p.basename(fileUriToPath(ctrl.openedFileUri!))
+                            : 'Open File',
+                        selected: widget.activeTab == InspectorTab.files,
+                        onTap: () => widget.onTabChanged(InspectorTab.files),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: _headerTabPill(
+                      context,
+                      icon: Icons.difference_outlined,
+                      label: 'Review',
+                      selected: widget.activeTab == InspectorTab.diffs,
+                      onTap: () {
+                        ctrl.refreshActiveDiffs();
+                        widget.onTabChanged(InspectorTab.diffs);
+                      },
+                    ),
+                  ),
+                ] else
+                  Flexible(
+                    child: Material(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.medium,
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(tabIcon, size: 14, color: scheme.onSurface),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                tabLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelMedium
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: scheme.onSurface,
+                                    ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: _closeInspector,
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 13,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (widget.onToggleExpandWidth != null)
+            IconButton(
+              tooltip: widget.isExpandedWidth
+                  ? 'Restore panel width'
+                  : 'Expand panel',
+              visualDensity: VisualDensity.compact,
+              onPressed: widget.onToggleExpandWidth,
+              icon: Icon(
+                widget.isExpandedWidth
+                    ? Icons.close_fullscreen_rounded
+                    : Icons.open_in_full_rounded,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          IconButton(
+            tooltip: 'Close panel',
+            visualDensity: VisualDensity.compact,
+            onPressed: _closeInspector,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 17,
+              color: scheme.onSurfaceVariant,
             ),
           ),
         ],
@@ -598,632 +652,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildOverviewTab(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final steps = ctrl.activeSteps;
-    final artifacts = steps.where((s) => s.isArtifact && s.fileUri != null).toList();
-    final ctx = ctrl.activeContextUsage;
-
-    // Aggregate total +added / -removed from cached diffs (scheduling async compute without blocking UI).
-    var totalAdded = 0;
-    var totalRemoved = 0;
-    for (final d in ctrl.activeDiffs) {
-      final cached = _cachedDiffOrScheduleAsync(d);
-      if (cached != null) {
-        totalAdded += cached.addedCount;
-        totalRemoved += cached.removedCount;
-      }
-    }
-
-    // Collect Side Questions from session + any SIDE_QUESTION trajectories.
-    final sideQuestions = <({String cascadeId, String title})>[];
-    final seenSq = <String>{};
-    for (final sq in ctrl.sideQuestions) {
-      if (seenSq.add(sq.cascadeId)) sideQuestions.add(sq);
-    }
-    for (final c in ctrl.conversations) {
-      if (c.trajectoryType.toUpperCase().contains('SIDE_QUESTION') &&
-          seenSq.add(c.cascadeId)) {
-        sideQuestions.add((cascadeId: c.cascadeId, title: c.title));
-      }
-    }
-
-    // Collect Background Tasks (all runCommand steps with a toolSummary or running).
-    final bgTasks = steps
-        .where((s) =>
-            s.kind == ChatStepKind.runCommand &&
-            (s.isRunning || (s.title.isNotEmpty && s.title != 'Run Command')))
-        .toList()
-        .reversed
-        .toList();
-
-    // Collect /goal turns in this conversation.
-    final goals = <({int stepIndex, String title, bool active})>[];
-    for (var i = 0; i < steps.length; i++) {
-      final s = steps[i];
-      if (s.kind == ChatStepKind.userInput) {
-        final raw = s.text.trim();
-        if (raw.toLowerCase().startsWith('/goal')) {
-          final body = raw
-              .replaceFirst(RegExp(r'^/goal\s*', caseSensitive: false), '')
-              .replaceAll(RegExp(r'\s+'), ' ')
-              .trim();
-          final hasLaterUser = steps
-              .skip(i + 1)
-              .any((later) => later.kind == ChatStepKind.userInput);
-          final isActiveGoal = !hasLaterUser && ctrl.activeIsRunning;
-          goals.add((
-            stepIndex: s.index,
-            title: body.isNotEmpty ? body : 'Goal',
-            active: isActiveGoal,
-          ));
-        }
-      }
-    }
-
-    Widget navRow({
-      required IconData icon,
-      required String label,
-      Widget? trailing,
-      required VoidCallback onTap,
-    }) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
-            children: [
-              Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 10),
-              Text(
-                label,
-                style: textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurface,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 8),
-                trailing,
-              ],
-            ],
-          ),
-        ),
-      );
-    }
-
-    Widget countPill(int count) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          '$count',
-          style: textTheme.labelSmall?.copyWith(
-            fontSize: 10.5,
-            color: scheme.onSurfaceVariant,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      );
-    }
-
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-      children: [
-        // 1. Context Window (preserved per user request)
-        if (ctx != null && ctx.maxContextTokens > 0) ...[
-          ExpressiveCard(
-            color: scheme.surfaceContainer,
-            corner: ExpressiveShape.medium,
-            padding: const EdgeInsets.all(11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      'Context Window',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      '${(ctx.fraction * 100).round()}%',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                LinearProgressIndicator(
-                  value: ctx.fraction,
-                  borderRadius: BorderRadius.circular(4),
-                  color: ctx.fraction > 0.85 ? scheme.error : scheme.primary,
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  '${formatTokenCount(ctx.estimatedTokensUsed)} / '
-                  '${formatTokenCount(ctx.maxContextTokens)} '
-                  '(${formatTokenCount(ctx.remainingTokens)} left)',
-                  style: textTheme.labelSmall?.copyWith(
-                    fontSize: 10.5,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-
-        // 2. Antigravity 2.0 Overview Primary Navigation Card
-        ExpressiveCard(
-          color: scheme.surfaceContainer,
-          corner: ExpressiveShape.large,
-          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              navRow(
-                icon: Icons.difference_outlined,
-                label: 'Review',
-                trailing: (totalAdded > 0 || totalRemoved > 0)
-                    ? Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '+$totalAdded',
-                            style: textTheme.labelSmall?.copyWith(
-                              fontFamily: 'Consolas',
-                              fontWeight: FontWeight.w600,
-                              color: const Color(0xFF4CAF50),
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            '-$totalRemoved',
-                            style: textTheme.labelSmall?.copyWith(
-                              fontFamily: 'Consolas',
-                              fontWeight: FontWeight.w600,
-                              color: scheme.error,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ],
-                      )
-                    : (ctrl.activeDiffs.isNotEmpty
-                        ? countPill(ctrl.activeDiffs.length)
-                        : null),
-                onTap: () {
-                  ctrl.refreshActiveDiffs();
-                  widget.onTabChanged(InspectorTab.diffs);
-                },
-              ),
-              navRow(
-                icon: Icons.description_outlined,
-                label: 'Files',
-                onTap: () => widget.onTabChanged(InspectorTab.files),
-              ),
-              navRow(
-                icon: Icons.terminal_rounded,
-                label: 'Terminal',
-                trailing: ctrl.terminals.isNotEmpty
-                    ? countPill(ctrl.terminals.length)
-                    : null,
-                onTap: () => widget.onTabChanged(InspectorTab.terminal),
-              ),
-              if (widget.onOpenPlugins != null)
-                navRow(
-                  icon: Icons.extension_outlined,
-                  label: 'Plugins',
-                  onTap: widget.onOpenPlugins!,
-                ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 10),
-
-        // 3. Side Questions (1:1 Antigravity 2.0)
-        ExpressiveCard(
-          color: scheme.surfaceContainer,
-          corner: ExpressiveShape.large,
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Text(
-                    'Side Questions',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  countPill(sideQuestions.length),
-                  const Spacer(),
-                  Tooltip(
-                    message: 'New side question (/btw)',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: widget.onNewSideQuestion ??
-                          () => ctrl.askSideQuestion(''),
-                      child: Padding(
-                        padding: const EdgeInsets.all(3),
-                        child: Icon(
-                          Icons.add_rounded,
-                          size: 16,
-                          color: scheme.primary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (sideQuestions.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                for (final sq in sideQuestions)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () {
-                      if (widget.onOpenSideQuestion != null) {
-                        widget.onOpenSideQuestion!(sq.cascadeId);
-                      } else {
-                        ctrl.openSplitConversation(
-                          sq.cascadeId,
-                          isSideQuestion: true,
-                        );
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 6,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 14,
-                            color: ctrl.splitCascadeId == sq.cascadeId
-                                ? scheme.primary
-                                : scheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              sq.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurface,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 10),
-
-        // 4. Collapsible Background Tasks & Goals Card (1:1 Screenshots 4 & 5)
-        ExpressiveCard(
-          color: scheme.surfaceContainer,
-          corner: ExpressiveShape.large,
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              InkWell(
-                onTap: () => setState(() => _bgTasksExpanded = !_bgTasksExpanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        'Background Tasks',
-                        style: textTheme.labelMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      countPill(bgTasks.length),
-                      const SizedBox(width: 4),
-                      AnimatedRotation(
-                        turns: _bgTasksExpanded ? 0.25 : 0.0,
-                        duration: ExpressiveMotion.durationFast,
-                        curve: ExpressiveMotion.emphasizedDecelerate,
-                        child: Icon(
-                          Icons.keyboard_arrow_right_rounded,
-                          size: 16,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              AnimatedSize(
-                duration: ExpressiveMotion.durationFast,
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                alignment: Alignment.topCenter,
-                child: !_bgTasksExpanded
-                    ? const SizedBox.shrink()
-                    : (bgTasks.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                            child: Text(
-                              'No background tasks recorded yet.',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-                            child: Column(
-                              children: [
-                                for (final task in bgTasks.take(15))
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(8),
-                                    onTap: () {
-                                      showDialog<void>(
-                                        context: context,
-                                        builder: (dCtx) => AlertDialog(
-                                          title: Text(task.title),
-                                          content: SizedBox(
-                                            width: 520,
-                                            height: 320,
-                                            child: SingleChildScrollView(
-                                              child: SelectableText(
-                                                task.codeOrOutput.isNotEmpty
-                                                    ? task.codeOrOutput
-                                                    : task.text,
-                                                style: const TextStyle(
-                                                  fontFamily: 'Consolas',
-                                                  fontSize: 12,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          actions: [
-                                            TextButton(
-                                              onPressed: () =>
-                                                  Navigator.of(dCtx).pop(),
-                                              child: const Text('Close'),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    },
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 5,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          if (task.isRunning)
-                                            SizedBox(
-                                              width: 13,
-                                              height: 13,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 1.8,
-                                                color: scheme.primary,
-                                              ),
-                                            )
-                                          else
-                                            Icon(
-                                              Icons.terminal_rounded,
-                                              size: 14,
-                                              color: task.exitCode != null &&
-                                                      task.exitCode != 0
-                                                  ? scheme.error
-                                                  : scheme.onSurfaceVariant,
-                                            ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              task.title != 'Run Command'
-                                                  ? task.title
-                                                  : task.text,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: textTheme.bodySmall?.copyWith(
-                                                color: scheme.onSurface,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          )),
-              ),
-              Divider(
-                height: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.25),
-              ),
-              InkWell(
-                onTap: () => setState(() => _goalsExpanded = !_goalsExpanded),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        'Goals',
-                        style: textTheme.labelMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      countPill(goals.length),
-                      const SizedBox(width: 4),
-                      AnimatedRotation(
-                        turns: _goalsExpanded ? 0.25 : 0.0,
-                        duration: ExpressiveMotion.durationFast,
-                        curve: ExpressiveMotion.emphasizedDecelerate,
-                        child: Icon(
-                          Icons.keyboard_arrow_right_rounded,
-                          size: 16,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              AnimatedSize(
-                duration: ExpressiveMotion.durationFast,
-                curve: ExpressiveMotion.emphasizedDecelerate,
-                alignment: Alignment.topCenter,
-                child: !_goalsExpanded
-                    ? const SizedBox.shrink()
-                    : (goals.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                            child: Text(
-                              'Start a goal with /goal to track it here.',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-                            child: Column(
-                              children: [
-                                for (final g in goals.reversed)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 5,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        if (g.active)
-                                          SizedBox(
-                                            width: 13,
-                                            height: 13,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 1.8,
-                                              color: scheme.primary,
-                                            ),
-                                          )
-                                        else
-                                          Icon(
-                                            Icons.check_circle_outline_rounded,
-                                            size: 15,
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            g.title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: textTheme.bodySmall?.copyWith(
-                                              color: g.active
-                                                  ? scheme.onSurface
-                                                  : scheme.onSurfaceVariant,
-                                              fontWeight: g.active
-                                                  ? FontWeight.w600
-                                                  : FontWeight.w400,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          )),
-              ),
-            ],
-          ),
-        ),
-
-        if (artifacts.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          ExpressiveCard(
-            color: scheme.surfaceContainer,
-            corner: ExpressiveShape.large,
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      'Artifacts',
-                      style: textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    countPill(artifacts.length),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                for (final art in artifacts)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(8),
-                    onTap: () {
-                      ctrl.openFile(art.fileUri!);
-                      widget.onTabChanged(InspectorTab.files);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.auto_awesome_outlined,
-                            size: 14,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              art.text.isNotEmpty ? art.text : art.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.bodySmall,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ],
     );
   }
 
@@ -1453,759 +881,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
           onTap: () => ctrl.openFile(uri),
         );
       },
-    );
-  }
-
-  Widget _buildFilesTab(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final currentPath =
-        ctrl.currentDirUri != null ? fileUriToPath(ctrl.currentDirUri!) : '';
-    final parentDir = currentPath.isNotEmpty ? p.dirname(currentPath) : '';
-    final canGoUp = parentDir.isNotEmpty && parentDir != currentPath;
-    final searchWorkspaceUri = _workspaceGrepMode
-        ? null
-        : _filenameSearchWorkspaceUri;
-    final searchPattern = _editorCtrl.searchPattern;
-    final searchScope = _currentFileSearchScope(ctrl);
-    final searchRequest = _workspaceSearchRequest;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Material(
-                  color: scheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(999),
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (_) => setState(_resetWorkspaceSearch),
-                    onSubmitted: (q) => _runWorkspaceSearch(ctrl, q),
-                    style: Theme.of(context).textTheme.bodySmall,
-                    decoration: InputDecoration(
-                      hintText: _workspaceGrepMode
-                          ? 'Grep text across workspace…'
-                          : 'Search workspace files…',
-                      prefixIcon: Icon(
-                        _workspaceGrepMode
-                            ? Icons.manage_search_rounded
-                            : Icons.search_rounded,
-                        size: 17,
-                      ),
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Tooltip(
-                message: _workspaceGrepMode
-                    ? 'Full-text grep mode (click for filename search)'
-                    : 'Filename search (click for full-text grep)',
-                child: FilledButton.tonal(
-                  onPressed: () => setState(() {
-                    _workspaceGrepMode = !_workspaceGrepMode;
-                    _resetWorkspaceSearch();
-                  }),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _workspaceGrepMode
-                        ? scheme.primaryContainer
-                        : null,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  ),
-                  child: Icon(
-                    Icons.text_snippet_outlined,
-                    size: 17,
-                    color: _workspaceGrepMode ? scheme.onPrimaryContainer : null,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              FilledButton.tonal(
-                onPressed: _pickFolder,
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                ),
-                child: const Icon(Icons.folder_open_rounded, size: 17),
-              ),
-            ],
-          ),
-          if (_workspaceGrepMode && (_grepSearching || _grepHits.isNotEmpty)) ...[
-            const SizedBox(height: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 150),
-              child: Material(
-                color: scheme.surface,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-                clipBehavior: Clip.antiAlias,
-                child: _grepSearching
-                    ? const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        ),
-                      )
-                    : ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: _grepHits.length,
-                        itemBuilder: (context, idx) {
-                          final hit = _grepHits[idx];
-                          return ListTile(
-                            dense: true,
-                            visualDensity: VisualDensity.compact,
-                            leading: Icon(
-                              hit.isDefinition
-                                  ? Icons.data_object_rounded
-                                  : Icons.subdirectory_arrow_right_rounded,
-                              size: 14,
-                              color: hit.isDefinition
-                                  ? scheme.primary
-                                  : scheme.onSurfaceVariant,
-                            ),
-                            title: Text(
-                              '${hit.relativePath}:${hit.lineNumber}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    fontFamily: 'Consolas',
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                            ),
-                            subtitle: Text(
-                              hit.lineText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    fontFamily: 'Consolas',
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                            ),
-                            onTap: () {
-                              if (_isCurrentWorkspaceSearch(searchRequest, searchScope)) {
-                                ctrl.openFile('${pathToFileUri(hit.filePath)}#L${hit.lineNumber}');
-                              }
-                            },
-                          );
-                        },
-                      ),
-              ),
-            ),
-          ],
-          if (currentPath.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 16,
-                    tooltip: 'Previous file',
-                    onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
-                    icon: const Icon(Icons.arrow_back_rounded),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 16,
-                    tooltip: 'Next file',
-                    onPressed:
-                        ctrl.canNavigateFileForward ? ctrl.navigateFileForward : null,
-                    icon: const Icon(Icons.arrow_forward_rounded),
-                  ),
-                ],
-                if (canGoUp)
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 16,
-                    tooltip: 'Parent folder',
-                    onPressed: () {
-                      if (searchScope == _currentFileSearchScope(ctrl)) {
-                        ctrl.loadDirectory(pathToFileUri(parentDir));
-                      }
-                    },
-                    icon: const Icon(Icons.arrow_upward_rounded),
-                  ),
-                Expanded(
-                  child: Text(
-                    currentPath,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontFamily: 'Consolas',
-                        ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 6),
-          Expanded(
-            flex: ctrl.openedFileUri == null ? 1 : 4,
-            child: Material(
-              color: scheme.surface,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: searchWorkspaceUri != null &&
-                      searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
-                  ? _buildFilenameSearchResults(ctrl, searchWorkspaceUri)
-                  : ctrl.dirEntries.isEmpty
-                  ? Center(
-                      child: Text(
-                        'Open a folder to browse files',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(6),
-                      itemCount: ctrl.dirEntries.length,
-                      itemBuilder: (context, i) {
-                        final e = ctrl.dirEntries[i];
-                        final selected = e.uri == ctrl.openedFileUri;
-                        return GestureDetector(
-                          onSecondaryTapDown: (d) =>
-                              _showFileContextMenu(context, ctrl, e, d.globalPosition),
-                          child: ListTile(
-                            dense: true,
-                            selected: selected,
-                            selectedTileColor: scheme.secondaryContainer,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            leading: Icon(
-                              e.isDirectory
-                                  ? Icons.folder_rounded
-                                  : Icons.description_outlined,
-                              size: 17,
-                              color: e.isDirectory ? scheme.primary : scheme.onSurfaceVariant,
-                            ),
-                            title: Text(
-                              e.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                            onTap: () {
-                              if (searchScope != _currentFileSearchScope(ctrl)) return;
-                              if (e.isDirectory) {
-                                ctrl.loadDirectory(e.uri);
-                              } else {
-                                ctrl.openFile(e.uri);
-                              }
-                            },
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ),
-          if (ctrl.openedFileUri != null) ...[
-            const SizedBox(height: 10),
-            Expanded(
-              flex: 6,
-              child: Material(
-                color: scheme.surface,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    if (_openFileTabs.length > 1)
-                      Container(
-                        height: 32,
-                        color: scheme.surfaceContainerLow,
-                        child: ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                          itemCount: _openFileTabs.length,
-                          itemBuilder: (context, i) {
-                            final tabUri = _openFileTabs[i];
-                            final active = tabUri == ctrl.openedFileUri;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 4),
-                              child: Material(
-                                color: active
-                                    ? scheme.surfaceContainerHigh
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(8),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: () => ctrl.openFile(tabUri),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          ctrl.isFileDirty(tabUri)
-                                              ? '${p.basename(fileUriToPath(tabUri))} •'
-                                              : p.basename(fileUriToPath(tabUri)),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .labelSmall
-                                              ?.copyWith(
-                                                fontFamily: 'Consolas',
-                                                fontWeight: active
-                                                    ? FontWeight.w600
-                                                    : FontWeight.w400,
-                                                color: active
-                                                    ? scheme.onSurface
-                                                    : scheme.onSurfaceVariant,
-                                              ),
-                                        ),
-                                        const SizedBox(width: 4),
-                                        InkWell(
-                                          borderRadius: BorderRadius.circular(999),
-                                          onTap: () {
-                                            if (ctrl.isFileDirty(tabUri)) {
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                const SnackBar(content: Text('Save changes before closing this tab.')),
-                                              );
-                                              return;
-                                            }
-                                            setState(() => _openFileTabs.removeAt(i));
-                                            if (active && _openFileTabs.isNotEmpty) {
-                                              ctrl.openFile(_openFileTabs.last);
-                                            }
-                                          },
-                                          child: Icon(
-                                            Icons.close_rounded,
-                                            size: 12,
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    Container(
-                      color: scheme.surfaceContainer,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              p.basename(fileUriToPath(ctrl.openedFileUri!)),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                                    fontFamily: 'Consolas',
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                            ),
-                          ),
-                          if (ctrl.openedFileKind == FilePreviewKind.markdown ||
-                              ctrl.openedFileKind == FilePreviewKind.notebook) ...[
-                            TextButton(
-                              onPressed: () =>
-                                  setState(() => _previewMode = !_previewMode),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                              ),
-                              child: Text(
-                                _previewMode
-                                    ? (ctrl.openedFileKind == FilePreviewKind.notebook
-                                        ? 'Raw JSON'
-                                        : 'Raw')
-                                    : 'Preview',
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                          ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
-                            TextButton(
-                              onPressed: () =>
-                                  setState(() => _editMode = !_editMode),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                              ),
-                              child: Text(_editMode ? 'View' : 'Edit'),
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          Tooltip(
-                            message: 'Quote selection or file in chat',
-                            child: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              iconSize: 16,
-                              onPressed: () {
-                                final filePath = fileUriToPath(ctrl.openedFileUri!);
-                                final sel = _editorCtrl.selection;
-                                final selectedText = (sel.isValid &&
-                                        !sel.isCollapsed &&
-                                        sel.start >= 0 &&
-                                        sel.end <= _editorCtrl.text.length)
-                                    ? _editorCtrl.text
-                                        .substring(sel.start, sel.end)
-                                        .trim()
-                                    : '';
-                                final snippet = selectedText.isNotEmpty
-                                    ? '@$filePath\n```\n$selectedText\n```\n'
-                                    : '@$filePath ';
-                                ctrl.appendToChatDraft(snippet);
-                              },
-                              icon: const Icon(Icons.add_comment_outlined),
-                            ),
-                          ),
-                          Tooltip(
-                            message: 'Find & Replace in file',
-                            child: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              iconSize: 16,
-                              onPressed: () {
-                                if (_fileFindOpen) {
-                                  setState(() => _fileFindOpen = false);
-                                } else {
-                                  _openFileFind();
-                                }
-                              },
-                              icon: Icon(
-                                Icons.find_replace_rounded,
-                                color: _fileFindOpen ? scheme.primary : null,
-                              ),
-                            ),
-                          ),
-                          Tooltip(
-                            message: 'Go to Definition',
-                            child: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              iconSize: 16,
-                              onPressed: () => _runSymbolLookup(
-                                context,
-                                ctrl,
-                                definitionsOnly: true,
-                              ),
-                              icon: const Icon(Icons.travel_explore_rounded),
-                            ),
-                          ),
-                          Tooltip(
-                            message: _splitFileUri == null
-                                ? 'Pin file in split view'
-                                : 'Close split file view',
-                            child: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              iconSize: 16,
-                              onPressed: () => setState(() {
-                                if (_splitFileUri == null) {
-                                  _splitFileUri = ctrl.openedFileUri;
-                                  _splitFileContent = _editorCtrl.text;
-                                } else {
-                                  _splitFileUri = null;
-                                  _splitFileContent = '';
-                                }
-                              }),
-                              icon: Icon(
-                                Icons.vertical_split_outlined,
-                                color: _splitFileUri != null ? scheme.primary : null,
-                              ),
-                            ),
-                          ),
-                          if (ctrl.openedFileDirty)
-                            FilledButton.tonal(
-                              onPressed: ctrl.savingOpenedFile ? null : ctrl.saveOpenedFile,
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
-                              ),
-                              child: const Text('Save'),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (ctrl.openedFileConflict != null)
-                      TextButton.icon(
-                        onPressed: () => _compareFileConflict(ctrl),
-                        icon: const Icon(Icons.warning_amber_rounded, size: 16),
-                        label: const Text('File changed on disk · Compare'),
-                      ),
-                    if (_fileFindOpen)
-                      Container(
-                        color: scheme.surfaceContainerLow,
-                        padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
-                        child: Column(
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextField(
-                                    controller: _findCtrl,
-                                    focusNode: _findFocusNode,
-                                    style: Theme.of(context).textTheme.bodySmall,
-                                    onChanged: (v) {
-                                      _editorCtrl.searchQuery = v;
-                                      setState(() {});
-                                    },
-                                    decoration: const InputDecoration(
-                                      hintText: 'Find in file…',
-                                      isDense: true,
-                                      border: InputBorder.none,
-                                    ),
-                                  ),
-                                ),
-                                if (searchPattern != null)
-                                  Text(
-                                    '${searchPattern.allMatches(_editorCtrl.text).length} hits',
-                                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                        ),
-                                  ),
-                                IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  iconSize: 14,
-                                  onPressed: () {
-                                    _findCtrl.clear();
-                                    _editorCtrl.searchQuery = '';
-                                    setState(() => _fileFindOpen = false);
-                                  },
-                                  icon: const Icon(Icons.close_rounded),
-                                ),
-                              ],
-                            ),
-                            if (_editMode)
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _replaceCtrl,
-                                      style: Theme.of(context).textTheme.bodySmall,
-                                      decoration: const InputDecoration(
-                                        hintText: 'Replace with…',
-                                        isDense: true,
-                                        border: InputBorder.none,
-                                      ),
-                                    ),
-                                  ),
-                                  TextButton(
-                                    onPressed: () => _replaceInFile(all: false),
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    child: const Text('Replace'),
-                                  ),
-                                  TextButton(
-                                    onPressed: () => _replaceInFile(all: true),
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                    ),
-                                    child: const Text('All'),
-                                  ),
-                                ],
-                              ),
-                          ],
-                        ),
-                      ),
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: switch (ctrl.openedFileKind) {
-                              FilePreviewKind.image => _buildImagePreview(
-                                  context,
-                                  fileUriToPath(ctrl.openedFileUri!),
-                                  ctrl.openedFileSizeBytes,
-                                ),
-                              FilePreviewKind.binary => _buildBinaryFileCard(
-                                  context,
-                                  fileUriToPath(ctrl.openedFileUri!),
-                                  ctrl.openedFileSizeBytes,
-                                ),
-                              FilePreviewKind.markdown ||
-                              FilePreviewKind.notebook when _previewMode =>
-                                _buildRichFilePreview(
-                                  context,
-                                  ctrl.openedFileUri!,
-                                  _editorCtrl.text,
-                                  ctrl.settings.codeFontSize,
-                                ),
-                              _ => !_editMode
-                                  ? HighlightedCodeViewer(
-                                      key: ValueKey(ctrl.openedFileUri),
-                                      content: _editorCtrl.text,
-                                      filePath: fileUriToPath(ctrl.openedFileUri!),
-                                      fontSize: ctrl.settings.codeFontSize - 0.5,
-                                      highlightStartLine: ctrl.openedFileHighlightStart,
-                                      highlightEndLine: ctrl.openedFileHighlightEnd,
-                                      addedLineNumbers: _addedLinesForUri(
-                                        ctrl,
-                                        ctrl.openedFileUri!,
-                                      ),
-                                      onStartLineComment: () {
-                                        _fileCommentTarget = ctrl.captureChatDraft();
-                                      },
-                                      onAddLineComment: (lineNo, comment) {
-                                        final fsPath =
-                                            fileUriToPath(ctrl.openedFileUri!);
-                                        final note = '@$fsPath#L$lineNo $comment';
-                                        final added = ctrl.appendToChatDraft(
-                                          note,
-                                          target: _fileCommentTarget,
-                                        );
-                                        if (added && context.mounted) {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                'Added comment on line $lineNo to chat draft',
-                                              ),
-                                              duration: const Duration(seconds: 2),
-                                            ),
-                                          );
-                                        }
-                                      },
-                                    )
-                                  : Focus(
-                                      onKeyEvent: (node, event) {
-                                        if (event is! KeyDownEvent ||
-                                            widget.activeTab != InspectorTab.files) {
-                                          return KeyEventResult.ignored;
-                                        }
-                                        final keyboard = HardwareKeyboard.instance;
-                                        if ((keyboard.isControlPressed &&
-                                                !keyboard.isAltPressed) ||
-                                            keyboard.isMetaPressed) {
-                                          if (event.logicalKey == LogicalKeyboardKey.keyS) {
-                                            ctrl.saveOpenedFile();
-                                            return KeyEventResult.handled;
-                                          }
-                                          if (event.logicalKey == LogicalKeyboardKey.keyF) {
-                                            _openFileFind();
-                                            return KeyEventResult.handled;
-                                          }
-                                          return KeyEventResult.ignored;
-                                        }
-                                        if (isImeComposing(_editorCtrl.value)) {
-                                          return KeyEventResult.ignored;
-                                        }
-                                        if (event.logicalKey == LogicalKeyboardKey.tab) {
-                                          final before = _editorCtrl.text;
-                                          if (keyboard.isShiftPressed) {
-                                            _editorCtrl.outdent();
-                                          } else {
-                                            _editorCtrl.insertTab();
-                                          }
-                                          if (_editorCtrl.text != before) {
-                                            ctrl.updateOpenedFileContent(_editorCtrl.text);
-                                          }
-                                          return KeyEventResult.handled;
-                                        }
-                                        if (event.logicalKey == LogicalKeyboardKey.enter ||
-                                            event.logicalKey ==
-                                                LogicalKeyboardKey.numpadEnter) {
-                                          final before = _editorCtrl.text;
-                                          _editorCtrl.insertNewlineWithAutoIndent();
-                                          if (_editorCtrl.text != before) {
-                                            ctrl.updateOpenedFileContent(_editorCtrl.text);
-                                          }
-                                          return KeyEventResult.handled;
-                                        }
-                                        final ch = event.character;
-                                        if (ch != null &&
-                                            _editorCtrl.tryAutoClosePair(ch)) {
-                                          ctrl.updateOpenedFileContent(_editorCtrl.text);
-                                          return KeyEventResult.handled;
-                                        }
-                                        return KeyEventResult.ignored;
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(10),
-                                        child: TextField(
-                                          controller: _editorCtrl,
-                                          focusNode: _editorFocusNode,
-                                          onChanged: ctrl.updateOpenedFileContent,
-                                          expands: true,
-                                          maxLines: null,
-                                          minLines: null,
-                                          textAlignVertical: TextAlignVertical.top,
-                                          style: TextStyle(
-                                            fontFamily: 'Consolas',
-                                            fontSize: ctrl.settings.codeFontSize - 0.5,
-                                            height: 1.45,
-                                          ),
-                                          decoration: const InputDecoration(
-                                            border: InputBorder.none,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                            },
-                          ),
-                          if (_splitFileUri != null &&
-                              _splitFileUri != ctrl.openedFileUri) ...[
-                            VerticalDivider(
-                              width: 1,
-                              color: scheme.outlineVariant.withValues(alpha: 0.35),
-                            ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Container(
-                                    color: scheme.surfaceContainerLow,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            p.basename(fileUriToPath(_splitFileUri!)),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .labelSmall
-                                                ?.copyWith(fontFamily: 'Consolas'),
-                                          ),
-                                        ),
-                                        InkWell(
-                                          onTap: () => setState(() {
-                                            _splitFileUri = null;
-                                            _splitFileContent = '';
-                                          }),
-                                          child: const Icon(Icons.close_rounded, size: 14),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: HighlightedCodeViewer(
-                                      content: _splitFileContent,
-                                      filePath: fileUriToPath(_splitFileUri!),
-                                      fontSize: ctrl.settings.codeFontSize - 0.5,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
     );
   }
 
@@ -2510,122 +1185,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
           final cell = cells[idx] is Map<String, dynamic>
               ? cells[idx] as Map<String, dynamic>
               : const <String, dynamic>{};
-          final type = cell['cell_type']?.toString() ?? 'code';
-          final rawSrc = cell['source'];
-          final src = rawSrc is List
-              ? rawSrc.map((e) => e.toString()).join()
-              : (rawSrc?.toString() ?? '');
-          if (type == 'markdown') {
-            return AgyMarkdownView(
-              data: src,
-              codeFontSize: codeFontSize,
-              onOpenFile: widget.controller.openFile,
-            );
-          }
-          final execCount = cell['execution_count'];
-          final outputs = cell['outputs'] as List<dynamic>? ?? const [];
-          final outText = StringBuffer();
-          final errText = StringBuffer();
-          final outImages = <Uint8List>[];
-          for (final o in outputs.whereType<Map<String, dynamic>>()) {
-            if (o['output_type'] == 'error') {
-              final ename = o['ename']?.toString() ?? 'Error';
-              final evalue = o['evalue']?.toString() ?? '';
-              errText.writeln('$ename: $evalue');
-              final tb = o['traceback'] as List<dynamic>? ?? const [];
-              for (final line in tb) {
-                errText.writeln(line.toString().replaceAll(_ansiRe, ''));
-              }
-              continue;
-            }
-            final t = o['text'];
-            if (t is List) {
-              outText.write(t.map((e) => e.toString()).join());
-            } else if (t is String) {
-              outText.write(t);
-            }
-            final data = o['data'];
-            if (data is Map) {
-              final tp = data['text/plain'];
-              if (tp != null) {
-                outText.write(tp is List ? tp.join() : tp.toString());
-              }
-              final rawImg = data['image/png'] ?? data['image/jpeg'];
-              if (rawImg != null) {
-                final b64 = (rawImg is List ? rawImg.join() : rawImg.toString())
-                    .replaceAll(RegExp(r'\s+'), '');
-                try {
-                  outImages.add(base64Decode(b64));
-                } catch (_) {}
-              }
-            }
-          }
-          return ExpressiveCard(
-            color: scheme.surfaceContainerLow,
-            corner: ExpressiveShape.medium,
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'In [${execCount ?? ' '}]',
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.primary,
-                    fontFamily: 'Consolas',
-                  ),
-                ),
-                const SizedBox(height: 4),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SelectableText.rich(
-                    highlightCodeBlock(
-                      src.trimRight(),
-                      brightness: Theme.of(context).brightness,
-                      language: 'python',
-                      baseStyle: TextStyle(
-                        fontFamily: 'Consolas',
-                        fontSize: codeFontSize - 0.5,
-                        height: 1.4,
-                      ),
-                    ),
-                  ),
-                ),
-                if (outText.isNotEmpty || errText.isNotEmpty || outImages.isNotEmpty) ...[
-                  Divider(
-                    height: 16,
-                    color: scheme.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                  if (outText.isNotEmpty)
-                    SelectableText(
-                      outText.toString().trimRight(),
-                      style: TextStyle(
-                        fontFamily: 'Consolas',
-                        fontSize: codeFontSize - 1,
-                        color: scheme.onSurfaceVariant,
-                        height: 1.35,
-                      ),
-                    ),
-                  if (errText.isNotEmpty)
-                    SelectableText(
-                      errText.toString().trimRight(),
-                      style: TextStyle(
-                        fontFamily: 'Consolas',
-                        fontSize: codeFontSize - 1,
-                        color: scheme.error,
-                        height: 1.35,
-                      ),
-                    ),
-                  for (final bytes in outImages)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.memory(bytes, fit: BoxFit.contain),
-                      ),
-                    ),
-                ],
-              ],
-            ),
+          return _NotebookCell(
+            cell: cell,
+            codeFontSize: codeFontSize,
+            onOpenFile: widget.controller.openFile,
           );
         },
       );
@@ -2835,565 +1398,6 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
     );
     msgCtrl.dispose();
-  }
-
-  Widget _buildDiffsTab(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final allDiffs = ctrl.activeDiffs;
-    final snapshotsByUri = {for (final d in allDiffs) d.uri: _snapshotOf(d)};
-    _acceptedDiffsByUri.removeWhere((uri, snapshot) {
-      if (snapshotsByUri[uri] == snapshot) return false;
-      _collapsedDiffUris.remove(uri);
-      return true;
-    });
-
-    if (allDiffs.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            'No file diffs in the active conversation yet.',
-            textAlign: TextAlign.center,
-            style: textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-    }
-
-    final turns = _collectReviewTurns(ctrl);
-    final selectedTurn = _selectedTurnStepIndex == null
-        ? null
-        : turns.where((t) => t.stepIndex == _selectedTurnStepIndex).firstOrNull;
-    final visibleDiffs = selectedTurn == null
-        ? allDiffs
-        : allDiffs.where((d) {
-            final norm = fileUriToPath(d.uri).replaceAll('\\', '/').toLowerCase();
-            return selectedTurn.fileUris.contains(norm);
-          }).toList();
-    final diffs = visibleDiffs.isNotEmpty ? visibleDiffs : allDiffs;
-
-    final activeUri = diffs.any((d) => d.uri == _selectedDiffUri)
-        ? _selectedDiffUri!
-        : diffs.first.uri;
-    final allCollapsed = diffs.every((d) => _collapsedDiffUris.contains(d.uri));
-
-    final reviewFiles = diffs.map((d) {
-      final fsPath = fileUriToPath(d.uri);
-      final relDir = _relativeDirFor(d.uri, ctrl);
-      final isImg =
-          AgyController.classifyFilePreviewKind(fsPath) == FilePreviewKind.image;
-      if (isImg) {
-        // The text diff RPC has no exact binary snapshots from the agent edit.
-        Uint8List? diskBytes;
-        try {
-          final f = File(fsPath);
-          if (f.existsSync()) diskBytes = f.readAsBytesSync();
-        } catch (_) {}
-        return ReviewDiffFile(
-          uri: d.uri,
-          filePath: fsPath,
-          fileName: d.displayName,
-          displayDir: relDir,
-          diff: const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
-          collapsed: _collapsedDiffUris.contains(d.uri),
-          accepted: _acceptedDiffsByUri.containsKey(d.uri),
-          customCardBuilder: (_) => VisualImageDiffCard(
-            filePath: fsPath,
-            fileName: d.displayName,
-            displayDir: relDir,
-            afterBytes: diskBytes,
-            beforeUnavailable: true,
-            afterLabel: 'On disk',
-            onOpenFile: () {
-              ctrl.openFile(d.uri);
-              widget.onTabChanged(InspectorTab.files);
-            },
-          ),
-        );
-      }
-      final asyncDiff = _cachedDiffOrScheduleAsync(d);
-      return ReviewDiffFile(
-        uri: d.uri,
-        filePath: fsPath,
-        fileName: d.displayName,
-        displayDir: relDir,
-        diff: asyncDiff ??
-            const ComputedDiff(rawRows: [], addedCount: 0, removedCount: 0),
-        loading: asyncDiff == null,
-        collapsed: _collapsedDiffUris.contains(d.uri),
-        accepted: _acceptedDiffsByUri.containsKey(d.uri),
-      );
-    }).toList();
-
-    var reviewTotalAdded = 0;
-    var reviewTotalRemoved = 0;
-    for (final rf in reviewFiles) {
-      reviewTotalAdded += rf.diff.addedCount;
-      reviewTotalRemoved += rf.diff.removedCount;
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Antigravity 2.0 Review Sub-Toolbar: For Turn selector + total +X -Y + Commit split button
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 10, 8),
-          child: Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 180),
-                child: PopupMenuButton<int?>(
-                  tooltip: 'Filter changes by turn',
-                  padding: EdgeInsets.zero,
-                  onSelected: (val) => setState(() => _selectedTurnStepIndex = val),
-                  itemBuilder: (_) => [
-                    PopupMenuItem<int?>(
-                      value: null,
-                      child: Text('Uncommitted (${allDiffs.length} files)'),
-                    ),
-                    for (final t in turns.reversed)
-                      PopupMenuItem<int?>(
-                        value: t.stepIndex,
-                        child: Text(
-                          t.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainer,
-                      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            selectedTurn?.label ?? 'Uncommitted',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurface,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 15,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (reviewTotalAdded > 0 || reviewTotalRemoved > 0) ...[
-                const SizedBox(width: 8),
-                Text(
-                  '+$reviewTotalAdded',
-                  style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
-                    fontWeight: FontWeight.w600,
-                    color: const Color(0xFF4CAF50),
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '-$reviewTotalRemoved',
-                  style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
-                    fontWeight: FontWeight.w600,
-                    color: scheme.error,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-              const SizedBox(width: 8),
-              // Primary Commit split button (kequi style)
-              Material(
-                color: scheme.primary,
-                borderRadius: BorderRadius.circular(999),
-                clipBehavior: Clip.antiAlias,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    InkWell(
-                      onTap: () => _showQuickCommitDialog(context, ctrl),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
-                        child: Text(
-                          'Commit',
-                          style: textTheme.labelSmall?.copyWith(
-                            color: scheme.onPrimary,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Container(
-                      width: 1,
-                      height: 16,
-                      color: scheme.onPrimary.withValues(alpha: 0.25),
-                    ),
-                    PopupMenuButton<String>(
-                      tooltip: 'Commit & Git options',
-                      padding: EdgeInsets.zero,
-                      onSelected: (action) {
-                        if (action == 'commit') {
-                          _showQuickCommitDialog(context, ctrl);
-                        } else if (action == 'git') {
-                          widget.onTabChanged(InspectorTab.git);
-                        } else if (action == 'refresh') {
-                          ctrl.refreshActiveDiffs();
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
-                        PopupMenuItem(value: 'git', child: Text('Open Git panel')),
-                        PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
-                      ],
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(5, 5, 7, 5),
-                        child: Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 14,
-                          color: scheme.onPrimary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 4),
-              IconButton(
-                tooltip: _expandAllDiffHunks ? 'Collapse unchanged lines' : 'Expand all lines',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                onPressed: () => setState(() => _expandAllDiffHunks = !_expandAllDiffHunks),
-                icon: Icon(
-                  _expandAllDiffHunks
-                      ? Icons.unfold_less_rounded
-                      : Icons.unfold_more_rounded,
-                  color: _expandAllDiffHunks ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-              ),
-              IconButton(
-                tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                onPressed: () => setState(() {
-                  if (allCollapsed) {
-                    _collapsedDiffUris.clear();
-                  } else {
-                    _collapsedDiffUris.addAll(diffs.map((d) => d.uri));
-                  }
-                }),
-                icon: Icon(
-                  allCollapsed
-                      ? Icons.expand_more_rounded
-                      : Icons.expand_less_rounded,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              IconButton(
-                tooltip: _showReviewSidebar ? 'Hide Agent Edits sidebar' : 'Show Agent Edits sidebar',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                onPressed: () => setState(() => _showReviewSidebar = !_showReviewSidebar),
-                icon: Icon(
-                  Icons.view_sidebar_outlined,
-                  color: _showReviewSidebar ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Main Review split: stacked multi-file diff on left + Agent Edits sidebar on right
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final showSidebar = _showReviewSidebar && constraints.maxWidth >= 520;
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: RepaintBoundary(
-                      child: VirtualizedReviewDiffList(
-                        key: _reviewListKey,
-                        scrollController: _diffScrollCtrl,
-                        files: reviewFiles,
-                        fontSize: ctrl.settings.codeFontSize - 0.5,
-                        expandAllHunks: _expandAllDiffHunks,
-                        padding: EdgeInsets.fromLTRB(
-                          10,
-                          0,
-                          showSidebar ? 6 : 10,
-                          14,
-                        ),
-                        onToggleFileCollapse: (uri) => setState(() {
-                          if (_collapsedDiffUris.contains(uri)) {
-                            _collapsedDiffUris.remove(uri);
-                          } else {
-                            _collapsedDiffUris.add(uri);
-                          }
-                        }),
-                        onAcceptFile: (uri) => setState(() {
-                          final snapshot = snapshotsByUri[uri];
-                          if (snapshot == null) return;
-                          if (_acceptedDiffsByUri.remove(uri) == null) {
-                            _acceptedDiffsByUri[uri] = snapshot;
-                            _collapsedDiffUris.add(uri);
-                          }
-                        }),
-                        onRevertFile: (uri) async {
-                          final target = diffs.where((d) => d.uri == uri).firstOrNull;
-                          if (target == null) return;
-                          final confirmed = await showDialog<bool>(
-                            context: context,
-                            builder: (dCtx) => AlertDialog(
-                              title: Text('Revert ${target.displayName}?'),
-                              content: const Text(
-                                'This restores the file on disk to its state before the agent edited it.',
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(dCtx).pop(false),
-                                  child: const Text('Cancel'),
-                                ),
-                                FilledButton(
-                                  onPressed: () => Navigator.of(dCtx).pop(true),
-                                  child: const Text('Revert'),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (confirmed == true) {
-                            final ok = await ctrl.revertFileDiff(target);
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    ok
-                                        ? 'Reverted ${target.displayName}'
-                                        : ctrl.lastError ?? 'Revert failed',
-                                  ),
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
-                            }
-                          }
-                        },
-                        onRevertHunk: (uri, hunkIdx) async {
-                          final target = diffs.where((d) => d.uri == uri).firstOrNull;
-                          if (target == null) return;
-                          final patched = revertReviewHunkContent(target, hunkIdx);
-                          final ok = await ctrl.revertFileDiff(target, patched: patched);
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  ok
-                                      ? 'Reverted hunk ${hunkIdx + 1} in ${target.displayName}'
-                                      : ctrl.lastError ?? 'Revert failed',
-                                ),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                        onOpenFile: (uri) {
-                          ctrl.openFile(uri);
-                          widget.onTabChanged(InspectorTab.files);
-                        },
-                        onCopyPath: (fsPath) {
-                          Clipboard.setData(ClipboardData(text: fsPath));
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Path copied to clipboard'),
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                        onStartLineComment: () {
-                          _reviewCommentTarget = ctrl.captureChatDraft();
-                        },
-                        onAddLineComment: (uri, fsPath, lineNo, comment) {
-                          final note = '@$fsPath#L$lineNo $comment';
-                          final added = ctrl.appendToChatDraft(
-                            note,
-                            target: _reviewCommentTarget,
-                          );
-                          final fileName = p.basename(fsPath);
-                          if (added && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Added review comment on $fileName:$lineNo to chat draft',
-                                ),
-                                duration: const Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                    ),
-                  ),
-                  if (showSidebar)
-                    Container(
-                      width: 196,
-                      padding: const EdgeInsets.fromLTRB(4, 2, 10, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
-                            child: Text(
-                              'Agent Edits',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: ListView.builder(
-                              itemCount: diffs.length,
-                              itemBuilder: (context, i) {
-                                final d = diffs[i];
-                                final isSelected = d.uri == activeUri;
-                                final badge = fileTypeBadge(d.uri, scheme);
-                                final relDir = _relativeDirFor(d.uri, ctrl);
-                                final shortDir = relDir.length > 16
-                                    ? '…${relDir.substring(relDir.length - 14)}'
-                                    : relDir;
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 2),
-                                  child: Material(
-                                    color: isSelected
-                                        ? scheme.secondaryContainer.withValues(alpha: 0.7)
-                                        : Colors.transparent,
-                                    borderRadius: ExpressiveShape.radius(
-                                      ExpressiveShape.small,
-                                    ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: InkWell(
-                                      onTap: () {
-                                        setState(() {
-                                          _selectedDiffUri = d.uri;
-                                          _collapsedDiffUris.remove(d.uri);
-                                        });
-                                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                                          _scrollToDiffFile(d.uri);
-                                        });
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 6,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              badge.icon,
-                                              size: 13,
-                                              color: badge.color,
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Expanded(
-                                              child: Row(
-                                                children: [
-                                                  Flexible(
-                                                    flex: 2,
-                                                    child: Text(
-                                                      d.displayName,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: textTheme.labelSmall?.copyWith(
-                                                        color: isSelected
-                                                            ? scheme.onSecondaryContainer
-                                                            : scheme.onSurface,
-                                                        fontWeight: isSelected
-                                                            ? FontWeight.w600
-                                                            : FontWeight.w500,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                  if (shortDir.isNotEmpty) ...[
-                                                    const SizedBox(width: 5),
-                                                    Flexible(
-                                                      child: Text(
-                                                        shortDir,
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow.ellipsis,
-                                                        style: textTheme.labelSmall?.copyWith(
-                                                          fontSize: 10.5,
-                                                          color: scheme.onSurfaceVariant
-                                                              .withValues(alpha: 0.7),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ],
-                                              ),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Builder(
-                                              builder: (_) {
-                                                final isNew = d.isNewFile;
-                                                final isDel = d.modifiedContent.isEmpty &&
-                                                    d.originalContent.isNotEmpty;
-                                                final letter = isNew
-                                                    ? 'U'
-                                                    : (isDel ? 'D' : 'M');
-                                                final color = isNew
-                                                    ? const Color(0xFF4CAF50)
-                                                    : (isDel
-                                                        ? scheme.error
-                                                        : const Color(0xFFE6A23C));
-                                                return Text(
-                                                  letter,
-                                                  style: textTheme.labelSmall?.copyWith(
-                                                    fontFamily: 'Consolas',
-                                                    fontSize: 10.5,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: color,
-                                                  ),
-                                                );
-                                              },
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              );
-            },
-          ),
-        ),
-      ],
-    );
   }
 
   Future<void> _loadGitWorktrees(String repoPath, {bool force = false}) async {
@@ -3635,613 +1639,44 @@ class _InspectorPanelState extends State<InspectorPanel> {
       await _runGitAction(context, ctrl, 'Create branch $name', () => ctrl.gitCreateBranch(name));
     }
   }
+}
 
-  Widget _buildGitTab(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final vcs = ctrl.vcsState;
-    final generation = ctrl.workspaceGeneration;
-    bool isCurrent() => mounted && widget.controller == ctrl &&
-        generation == ctrl.workspaceGeneration;
-    if (vcs.repoPath.isNotEmpty && !_gitMetaRequested && !_gitBusy) {
-      _gitMetaRequested = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (isCurrent()) _refreshGitMeta(ctrl);
-      });
-    }
+class _InspectorTerminalTab extends StatelessWidget {
+  const _InspectorTerminalTab(this.ctrl, this.state, this.revision);
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-      children: [
-        ExpressiveCard(
-          color: scheme.surface,
-          corner: ExpressiveShape.large,
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.account_tree_rounded, size: 17, color: scheme.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: PopupMenuButton<String>(
-                      tooltip: 'Switch or manage branches',
-                      onSelected: (val) async {
-                        if (!isCurrent()) return;
-                        if (val == '__create__') {
-                          await _showCreateBranchDialog(context, ctrl);
-                        } else if (val.startsWith('del:')) {
-                          final b = val.substring(4);
-                          await _runGitAction(
-                            context,
-                            ctrl,
-                            'Delete branch $b',
-                            () => ctrl.gitDeleteBranch(b),
-                          );
-                        } else {
-                          await _runGitAction(
-                            context,
-                            ctrl,
-                            'Checkout $val',
-                            () => ctrl.gitCheckoutBranch(val),
-                          );
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        const PopupMenuItem(
-                          value: '__create__',
-                          child: Row(
-                            children: [
-                              Icon(Icons.add_rounded, size: 16),
-                              SizedBox(width: 8),
-                              Text('New branch…'),
-                            ],
-                          ),
-                        ),
-                        const PopupMenuDivider(),
-                        for (final b in _gitBranches)
-                          PopupMenuItem(
-                            value: b.name,
-                            child: Row(
-                              children: [
-                                Icon(
-                                  b.isCurrent
-                                      ? Icons.check_rounded
-                                      : Icons.account_tree_outlined,
-                                  size: 15,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(child: Text(b.name)),
-                              ],
-                            ),
-                          ),
-                      ],
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              vcs.currentRef.isNotEmpty
-                                  ? vcs.currentRef
-                                  : 'No Git repo detected',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                            ),
-                          ),
-                          if (vcs.currentRef.isNotEmpty) ...[
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 16,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (vcs.currentRef.isNotEmpty)
-                    Text(
-                      '↑${vcs.commitsAhead} ↓${vcs.commitsBehind}',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                    ),
-                ],
-              ),
-              if (vcs.currentRef.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.sync_rounded, size: 14),
-                      label: const Text('Fetch'),
-                      onPressed: _gitBusy
-                          ? null
-                          : () {
-                              if (isCurrent()) _runGitAction(context, ctrl, 'Fetch', ctrl.gitFetch);
-                            },
-                    ),
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.download_rounded, size: 14),
-                      label: const Text('Pull'),
-                      onPressed: _gitBusy
-                          ? null
-                          : () {
-                              if (isCurrent()) _runGitAction(context, ctrl, 'Pull', ctrl.gitPull);
-                            },
-                    ),
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.upload_rounded, size: 14),
-                      label: const Text('Push'),
-                      onPressed: _gitBusy
-                          ? null
-                          : () {
-                              if (isCurrent()) _runGitAction(context, ctrl, 'Push', ctrl.gitPush);
-                            },
-                    ),
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.inventory_2_outlined, size: 14),
-                      label: const Text('Stash'),
-                      onPressed: _gitBusy
-                          ? null
-                          : () {
-                              if (isCurrent()) _runGitAction(context, ctrl, 'Stash', ctrl.gitStashPush);
-                            },
-                    ),
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: const Icon(Icons.unarchive_outlined, size: 14),
-                      label: const Text('Pop'),
-                      onPressed: _gitBusy
-                          ? null
-                          : () {
-                              if (isCurrent()) _runGitAction(context, ctrl, 'Stash pop', ctrl.gitStashPop);
-                            },
-                    ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 10),
-              Material(
-                color: scheme.surfaceContainerLow,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-                child: TextField(
-                  controller: _commitCtrl,
-                  maxLines: 2,
-                  style: Theme.of(context).textTheme.bodySmall,
-                  decoration: const InputDecoration(
-                    hintText: 'Commit message…',
-                    border: InputBorder.none,
-                    contentPadding: EdgeInsets.all(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: ctrl.serverStatus.isRunning && !_gitBusy
-                          ? () async {
-                              if (!isCurrent()) return;
-                              setState(() => _gitBusy = true);
-                              var ok = false;
-                              String? err;
-                              try {
-                                ok = await ctrl.gitCommit(_commitCtrl.text);
-                                if (!ok) {
-                                  err = ctrl.lastError ?? 'Commit failed';
-                                }
-                              } catch (e) {
-                                err = e.toString();
-                              } finally {
-                                if (mounted) {
-                                  setState(() => _gitBusy = false);
-                                }
-                              }
-                              if (!isCurrent()) return;
-                              if (ok) {
-                                _commitCtrl.clear();
-                                await _refreshGitMeta(ctrl);
-                              } else if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Commit failed: ${err ?? 'unknown error'}',
-                                    ),
-                                    duration: const Duration(seconds: 3),
-                                  ),
-                                );
-                              }
-                            }
-                          : null,
-                      child: const Text('Commit'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonal(
-                    onPressed: ctrl.serverStatus.isRunning && !_gitBusy
-                        ? () async {
-                            if (!isCurrent()) return;
-                            try {
-                              final msg = await ctrl.generateCommitMessage();
-                              if (isCurrent() && msg != null && msg.isNotEmpty) {
-                                _commitCtrl.text = msg;
-                              }
-                            } catch (_) {}
-                          }
-                        : null,
-                    child: const Icon(Icons.auto_awesome_rounded, size: 18),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        if (_gitInlineDiffPath != null) ...[
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 240,
-            child: Material(
-              color: scheme.surface,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  Container(
-                    color: scheme.surfaceContainer,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Diff: $_gitInlineDiffPath',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                  fontFamily: 'Consolas',
-                                ),
-                          ),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 15,
-                          onPressed: () => setState(() {
-                            _gitInlineDiffRequest++;
-                            _gitInlineDiffPath = null;
-                          }),
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: _gitInlineDiffMessage != null
-                        ? Center(child: Text(_gitInlineDiffMessage!))
-                        : UnifiedDiffViewer(
-                            filePath: _gitInlineDiffPath!,
-                            original: _gitInlineDiffOrig,
-                            modified: _gitInlineDiffMod,
-                            fontSize: ctrl.settings.codeFontSize - 0.5,
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-        if (vcs.stagedChanges.isNotEmpty) ...[
-          ExpressiveSectionHeader('Staged (${vcs.stagedChanges.length})'),
-          ExpressiveGroup(
-            outerCorner: ExpressiveShape.large,
-            children: [
-              for (final c in vcs.stagedChanges)
-                ExpressiveGroupTile(
-                  color: scheme.surface,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  onTap: () => _openGitInlineDiff(ctrl, vcs, c),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          c.path,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 16,
-                        tooltip: 'Unstage',
-                        onPressed: _gitBusy
-                            ? null
-                            : () async {
-                                if (!isCurrent()) return;
-                                var ok = false;
-                                String? err;
-                                try {
-                                  ok = await ctrl.gitUnstage(
-                                    c.path,
-                                    snapshot: vcs,
-                                  );
-                                  if (!ok) err = ctrl.lastError;
-                                } catch (e) {
-                                  err = e.toString();
-                                }
-                                if (!isCurrent()) return;
-                                if (!ok && err != null && context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('Unstage failed: $err'),
-                                      duration: const Duration(seconds: 3),
-                                    ),
-                                  );
-                                }
-                              },
-                        icon: const Icon(Icons.remove_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ],
-        if (vcs.workingChanges.isNotEmpty) ...[
-          ExpressiveSectionHeader('Changes (${vcs.workingChanges.length})'),
-          ExpressiveGroup(
-            outerCorner: ExpressiveShape.large,
-            children: [
-              for (final c in vcs.workingChanges)
-                ExpressiveGroupTile(
-                  color: scheme.surface,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  onTap: () => _openGitInlineDiff(ctrl, vcs, c),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          c.path,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 15,
-                        tooltip: 'Discard changes',
-                        onPressed: () => _runGitAction(
-                          context,
-                          ctrl,
-                          'Discard ${p.basename(c.path)}',
-                          () => ctrl.gitDiscardFile(
-                            c.path,
-                            snapshot: vcs,
-                            confirmDelete: () async {
-                              if (!context.mounted) return false;
-                              return await showDialog<bool>(
-                                context: context,
-                                builder: (dialog) => AlertDialog(
-                                  title: const Text('Delete untracked file?'),
-                                  content: Text('Git cannot restore ${c.path}.'),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(dialog, false),
-                                      child: const Text('Cancel'),
-                                    ),
-                                    FilledButton(
-                                      onPressed: () => Navigator.pop(dialog, true),
-                                      child: const Text('Delete'),
-                                    ),
-                                  ],
-                                ),
-                              ) ?? false;
-                            },
-                          ),
-                        ),
-                        icon: Icon(Icons.undo_rounded, color: scheme.error),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 16,
-                        tooltip: 'Stage',
-                        onPressed: _gitBusy
-                            ? null
-                            : () async {
-                                if (!isCurrent()) return;
-                                var ok = false;
-                                String? err;
-                                try {
-                                  ok = await ctrl.gitStage(
-                                    c.path,
-                                    snapshot: vcs,
-                                  );
-                                  if (!ok) err = ctrl.lastError;
-                                } catch (e) {
-                                  err = e.toString();
-                                }
-                                if (!isCurrent()) return;
-                                if (!ok && err != null && context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text('Stage failed: $err'),
-                                      duration: const Duration(seconds: 3),
-                                    ),
-                                  );
-                                }
-                              },
-                        icon: const Icon(Icons.add_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ],
-        if (_gitCommits.isNotEmpty) ...[
-          ExpressiveSectionHeader('Recent Commits (${_gitCommits.length})'),
-          ExpressiveGroup(
-            outerCorner: ExpressiveShape.large,
-            children: [
-              for (final cm in _gitCommits)
-                ExpressiveGroupTile(
-                  color: scheme.surface,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  child: Row(
-                    children: [
-                      Text(
-                        cm.hash,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontFamily: 'Consolas',
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          cm.subject,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        cm.when,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ],
-        if (vcs.repoPath.isNotEmpty) ...[
-          Builder(
-            builder: (context) {
-              if (_worktreesRepoPath != vcs.repoPath && !_loadingWorktrees) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (isCurrent()) _loadGitWorktrees(vcs.repoPath);
-                });
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ExpressiveSectionHeader(
-                          'Worktrees (${_worktrees.length})',
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () {
-                          if (isCurrent()) _createWorktreeDialog(context, ctrl, vcs.repoPath);
-                        },
-                        icon: const Icon(Icons.add_rounded, size: 15),
-                        label: const Text('New'),
-                      ),
-                    ],
-                  ),
-                  if (_worktrees.isNotEmpty)
-                    ExpressiveGroup(
-                      outerCorner: ExpressiveShape.large,
-                      children: [
-                        for (final wt in _worktrees)
-                          ExpressiveGroupTile(
-                            color: scheme.surface,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            onTap: () {
-                              if (isCurrent()) ctrl.openWorkspace(wt.path);
-                            },
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.account_tree_outlined,
-                                  size: 15,
-                                  color: scheme.primary,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        wt.branch.isNotEmpty
-                                            ? wt.branch
-                                            : p.basename(wt.path),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall
-                                            ?.copyWith(fontWeight: FontWeight.w600),
-                                      ),
-                                      Text(
-                                        wt.path,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall
-                                            ?.copyWith(
-                                              color: scheme.onSurfaceVariant,
-                                              fontFamily: 'Consolas',
-                                            ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                ],
-              );
-            },
-          ),
-        ],
-      ],
-    );
-  }
+  final AgyController ctrl;
+  final _InspectorPanelState state;
+  final int revision;
 
-  Widget _buildTerminalTab(BuildContext context, AgyController ctrl) {
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      ctrl.terminalChanges,
+      ctrl.serverChanges,
+      ctrl.settingsChanges,
+    ]),
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final terms = ctrl.terminals;
     final active = ctrl.activeTerminal;
     final otherTerms = terms.where((t) => t.terminalId != active?.terminalId);
-    final secondary = _splitTerminalMode
-        ? otherTerms.where((t) => t.terminalId == _secondaryTerminalId).firstOrNull ??
-            otherTerms.firstOrNull
+    final secondary = state._splitTerminalMode
+        ? otherTerms
+                  .where((t) => t.terminalId == state._secondaryTerminalId)
+                  .firstOrNull ??
+              otherTerms.firstOrNull
         : null;
-    final revision = _terminalViewRevision;
     final generation = ctrl.terminalGeneration;
 
     bool canSend(String id) =>
-        mounted &&
-        widget.activeTab == InspectorTab.terminal &&
-        (widget.isTerminalVisible?.call() ?? true) &&
-        identical(widget.controller, ctrl) &&
-        _terminalViewRevision == revision &&
+        state.mounted &&
+        state.widget.activeTab == InspectorTab.terminal &&
+        (state.widget.isTerminalVisible?.call() ?? true) &&
+        identical(state.widget.controller, ctrl) &&
+        state._terminalViewRevision == revision &&
         ctrl.terminalGeneration == generation &&
         ctrl.activeTerminalId == active?.terminalId &&
         ctrl.canSendTerminalInput(id);
@@ -4254,72 +1689,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       child: Column(
         children: [
-          Row(
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: ctrl.serverStatus.isRunning ? ctrl.createTerminal : null,
-                icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('New'),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: SizedBox(
-                  height: 32,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: terms.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (context, i) {
-                      final t = terms[i];
-                      return InputChip(
-                        visualDensity: VisualDensity.compact,
-                        selected: t.terminalId == active?.terminalId,
-                        label: Text(t.title),
-                        onSelected: (_) {
-                          if (t.terminalId != active?.terminalId) {
-                            _terminalViewRevision++;
-                            _secondaryTerminalId = t.terminalId == secondary?.terminalId
-                                ? active?.terminalId
-                                : secondary?.terminalId;
-                          }
-                          ctrl.selectTerminal(t.terminalId);
-                        },
-                        onDeleted: () => ctrl.closeTerminal(t.terminalId),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              if (terms.length >= 2)
-                IconButton(
-                  tooltip: _splitTerminalMode ? 'Single terminal' : 'Split terminals',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => setState(() {
-                    _terminalViewRevision++;
-                    _splitTerminalMode = !_splitTerminalMode;
-                    if (_splitTerminalMode) {
-                      _secondaryTerminalId = otherTerms.firstOrNull?.terminalId;
-                    }
-                  }),
-                  icon: Icon(
-                    Icons.vertical_split_outlined,
-                    size: 17,
-                    color: _splitTerminalMode ? scheme.primary : null,
-                  ),
-                ),
-              if (active != null)
-                IconButton(
-                  tooltip: 'Send Ctrl+C',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: canSend(active.terminalId)
-                      ? () => send(active.terminalId, '\x03')
-                      : null,
-                  icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                ),
-            ],
+          _toolbar(
+            context,
+            terms,
+            active,
+            secondary,
+            otherTerms.firstOrNull,
+            canSend,
+            send,
           ),
           const SizedBox(height: 8),
           Expanded(
@@ -4330,9 +1707,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     child: Center(
                       child: Text(
                         'Tap New to open an interactive ANSI PTY terminal',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
                       ),
                     ),
                   )
@@ -4350,10 +1726,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: AnsiTerminalView(
-                            key: ValueKey((ctrl, generation, secondary.terminalId)),
+                            key: ValueKey((
+                              ctrl,
+                              generation,
+                              secondary.terminalId,
+                            )),
                             output: secondary.output,
                             fontSize: ctrl.settings.codeFontSize - 0.5,
-                            onSendInput: (seq) => send(secondary.terminalId, seq),
+                            onSendInput: (seq) =>
+                                send(secondary.terminalId, seq),
                           ),
                         ),
                       ],
@@ -4371,6 +1752,88 @@ class _InspectorPanelState extends State<InspectorPanel> {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _toolbar(
+    BuildContext context,
+    List<TerminalSession> terms,
+    TerminalSession? active,
+    TerminalSession? secondary,
+    TerminalSession? firstOther,
+    bool Function(String) canSend,
+    void Function(String, String) send,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        FilledButton.tonalIcon(
+          onPressed: ctrl.serverStatus.isRunning ? ctrl.createTerminal : null,
+          icon: const Icon(Icons.add_rounded, size: 16),
+          label: const Text('New'),
+          style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: SizedBox(
+            height: 32,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: terms.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (context, i) {
+                final t = terms[i];
+                return InputChip(
+                  visualDensity: VisualDensity.compact,
+                  selected: t.terminalId == active?.terminalId,
+                  label: Text(t.title),
+                  onSelected: (_) {
+                    if (t.terminalId != active?.terminalId) {
+                      state._update(() {
+                        state._terminalViewRevision++;
+                        state._secondaryTerminalId =
+                            t.terminalId == secondary?.terminalId
+                            ? active?.terminalId
+                            : secondary?.terminalId;
+                      });
+                    }
+                    ctrl.selectTerminal(t.terminalId);
+                  },
+                  onDeleted: () => ctrl.closeTerminal(t.terminalId),
+                );
+              },
+            ),
+          ),
+        ),
+        if (terms.length >= 2)
+          IconButton(
+            tooltip: state._splitTerminalMode
+                ? 'Single terminal'
+                : 'Split terminals',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => state._update(() {
+              state._terminalViewRevision++;
+              state._splitTerminalMode = !state._splitTerminalMode;
+              if (state._splitTerminalMode) {
+                state._secondaryTerminalId = firstOther?.terminalId;
+              }
+            }),
+            icon: Icon(
+              Icons.vertical_split_outlined,
+              size: 17,
+              color: state._splitTerminalMode ? scheme.primary : null,
+            ),
+          ),
+        if (active != null)
+          IconButton(
+            tooltip: 'Send Ctrl+C',
+            visualDensity: VisualDensity.compact,
+            onPressed: canSend(active.terminalId)
+                ? () => send(active.terminalId, '\x03')
+                : null,
+            icon: const Icon(Icons.stop_circle_outlined, size: 18),
+          ),
+      ],
     );
   }
 }

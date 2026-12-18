@@ -75,6 +75,8 @@ Build Rust first so [CMake](windows/CMakeLists.txt) can copy `agy_core.dll` next
 <details>
 <summary>Linux and macOS development builds</summary>
 
+macOS is not built or tested in CI.
+
 Install the Flutter desktop toolchain for [Linux](https://docs.flutter.dev/platform-integration/linux/setup) or [macOS](https://docs.flutter.dev/platform-integration/macos/setup), plus stable Rust. On Debian and Ubuntu, the native window library also needs the GTK 3, X11 and Xi development packages (`libgtk-3-dev`, `libx11-dev`, `libxi-dev`).
 
 From the repository root, run the following commands. On macOS, replace `linux` with `macos`.
@@ -194,5 +196,5 @@ The following guides are in Russian.
 | [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
 
 <div align="center">
-<sub>Built with <a href="https://flutter.dev/">Flutter</a>, <a href="https://www.rust-lang.org/">Rust</a> and <a href="packages/kequi">kequi</a>. The bundled kequi package is licensed under <a href="packages/kequi/LICENSE">AGPL-3.0</a>.</sub>
+<sub>AgyClient and its bundled <a href="packages/kequi">kequi</a> package are licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>

@@ -1,87 +1,49 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 import '../helpers/fake_backend.dart';
 
 void main() {
-  group('AgyController Region fix state machine', () {
-    final matrix = [
-      (
-        state: 'unpatched',
-        canRestore: false,
-        setting: false,
-        expectedEffective: false,
-        allowDisable: true,
-      ),
-      (
-        state: 'unpatched',
-        canRestore: false,
-        setting: true,
-        expectedEffective: true,
-        allowDisable: true,
-      ),
-      (
-        state: 'patched',
-        canRestore: true,
-        setting: true,
-        expectedEffective: true,
-        allowDisable: true,
-      ),
-      (
-        state: 'patched',
-        canRestore: true,
-        setting: false,
-        expectedEffective: false,
-        allowDisable: true,
-      ),
-      (
-        state: 'patched',
-        canRestore: false,
-        setting: false,
-        expectedEffective: true,
-        allowDisable: false,
-      ),
-      (
-        state: 'unknown',
-        canRestore: false,
-        setting: false,
-        expectedEffective: false,
-        allowDisable: true,
-      ),
-    ];
+  group('AgyCoreFfi library candidates', () {
+    final exeDir = p.absolute('app');
+    final cwd = p.absolute('checkout');
+    const fileName = 'agy_core.dll';
 
-    for (final c in matrix) {
-      test(
-        'state=${c.state} canRestore=${c.canRestore} setting=${c.setting} -> effective=${c.expectedEffective}',
-        () async {
-          final fake = FakeNativeBackend(
-            alphaState: c.state,
-            canRestore: c.canRestore,
-            initialSettings: ClientSettings(
-              autoStartServer: false,
-              alphaChannelOverride: c.setting,
-            ),
-          );
-          final ctrl = AgyController(backend: fake);
-          addTearDown(ctrl.dispose);
-          await ctrl.initialize();
-
-          expect(ctrl.alphaGateState, c.state);
-          expect(ctrl.alphaGateCanRestore, c.canRestore);
-          expect(ctrl.effectiveAlphaOverride, c.expectedEffective);
-
-          if (!c.allowDisable) {
-            ctrl.setAlphaChannelOverride(false);
-            expect(ctrl.inAppNotice, isNotNull);
-            expect(ctrl.effectiveAlphaOverride, isTrue);
-          } else {
-            ctrl.setAlphaChannelOverride(!c.setting);
-            expect(ctrl.settings.alphaChannelOverride, !c.setting);
-          }
-        },
+    test('release uses only executable-relative paths', () {
+      expect(
+        AgyCoreFfi.libraryCandidates(
+          exeDir: exeDir,
+          cwd: cwd,
+          fileName: fileName,
+          isReleaseMode: true,
+        ),
+        [
+          p.join(exeDir, fileName),
+          p.join(exeDir, 'lib', fileName),
+        ],
       );
-    }
+    });
+
+    test('debug and profile include development fallbacks in order', () {
+      expect(
+        AgyCoreFfi.libraryCandidates(
+          exeDir: exeDir,
+          cwd: cwd,
+          fileName: fileName,
+          isReleaseMode: false,
+        ),
+        [
+          p.join(exeDir, fileName),
+          p.join(exeDir, 'lib', fileName),
+          p.join(cwd, 'rust', 'target', 'release', fileName),
+          p.join(cwd, 'rust', 'target', 'debug', fileName),
+          fileName,
+        ],
+      );
+    });
   });
 
   group('AgyController managedBackendsDir and drafts', () {

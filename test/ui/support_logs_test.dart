@@ -105,7 +105,7 @@ void main() {
     final tempDir = Directory.systemTemp.createTempSync('agy-support-export-unit-');
     addTearDown(() => tempDir.deleteSync(recursive: true));
 
-    final targetFile = File('${tempDir.path}/diagnostics.txt')
+    final targetFile = File('${tempDir.path}${Platform.pathSeparator}diagnostics.txt')
       ..writeAsStringSync('OLD_STALE_DIAGNOSTICS_DATA\n' * 150);
     final ctrl = AgyController(
       backend: _SupportLogBackend(const [
@@ -114,7 +114,7 @@ void main() {
         'csrf_token=csrf-secret-value',
         'ghp_1234567890abcdef and github_pat_11AA_22BB',
       ]),
-      geminiConfigFile: File('${tempDir.path}/gemini.json'),
+      geminiConfigFile: File('${tempDir.path}${Platform.pathSeparator}gemini.json'),
     );
     addTearDown(ctrl.dispose);
     await ctrl.initialize();
@@ -186,7 +186,7 @@ void main() {
     final tempDir = Directory.systemTemp.createTempSync('agy-support-export-ui-');
     addTearDown(() => tempDir.deleteSync(recursive: true));
 
-    final targetFile = File('${tempDir.path}/existing_support_logs.txt')
+    final targetFile = File('${tempDir.path}${Platform.pathSeparator}existing_support_logs.txt')
       ..writeAsStringSync('STALE_EXISTING_LINE\n' * 120);
 
     final ctrl = AgyController(
@@ -197,7 +197,7 @@ void main() {
         '{"api_key":"ui-api-key","token":"ghp_uiSecretToken123"}',
         'safe-tail-marker',
       ]),
-      geminiConfigFile: File('${tempDir.path}/gemini.json'),
+      geminiConfigFile: File('${tempDir.path}${Platform.pathSeparator}gemini.json'),
     );
     addTearDown(ctrl.dispose);
     await ctrl.initialize();

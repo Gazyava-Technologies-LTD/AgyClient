@@ -1,0 +1,340 @@
+import 'package:agy_client/core/agy_controller.dart';
+import 'package:agy_client/core/models.dart';
+import 'package:agy_client/ui/app_shell.dart';
+import 'package:agy_client/ui/theme.dart';
+import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
+import 'package:agy_client/ui/widgets/conversation_delete_dialog.dart';
+import 'package:agy_client/ui/widgets/model_picker_popover.dart';
+import 'package:agy_client/ui/widgets/permission_picker_popover.dart';
+import 'package:agy_client/ui/widgets/popover_motion.dart';
+import 'package:agy_client/ui/widgets/split_chat_pane.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../helpers/fake_backend.dart';
+
+class _SmokeController extends AgyController {
+  _SmokeController() : super(backend: FakeNativeBackend(nativeLoaded: false));
+
+  bool sideQuestion = false;
+  String? deleted;
+  String? selected = 'project-chat';
+
+  @override
+  String? get activeCascadeId => selected;
+
+  @override
+  ServerStatus get serverStatus =>
+      const ServerStatus(state: 'running', port: 7671);
+
+  @override
+  List<ProjectItem> get projects => const [
+    ProjectItem(
+      id: 'project',
+      name: 'Smoke project',
+      conversationIds: ['project-chat'],
+    ),
+  ];
+
+  @override
+  List<ProjectItem> get visibleProjects => projects;
+
+  @override
+  List<ConversationSummary> get conversations => const [
+    ConversationSummary(
+      cascadeId: 'project-chat',
+      trajectoryId: '',
+      title: 'Project chat',
+    ),
+    ConversationSummary(
+      cascadeId: 'loose-chat',
+      trajectoryId: '',
+      title: 'Unassigned chat',
+    ),
+  ];
+
+  @override
+  List<ModelOption> get models => const [
+    ModelOption(label: 'Gemini Pro', id: 'gemini'),
+  ];
+
+  @override
+  ModelOption get splitSelectedModel => models.first;
+
+  @override
+  String? get splitCascadeId => sideQuestion ? 'side' : null;
+
+  @override
+  bool get splitIsSideQuestion => sideQuestion;
+
+  @override
+  void closeSplitConversation({bool notify = true}) {
+    sideQuestion = false;
+    super.closeSplitConversation(notify: notify);
+  }
+
+  @override
+  void startNewDraft({ProjectItem? project, bool preserveDraft = false}) {
+    selected = null;
+    super.startNewDraft(project: project, preserveDraft: preserveDraft);
+  }
+
+  @override
+  Future<void> deleteConversation(String cascadeId) async {
+    deleted = cascadeId;
+  }
+}
+
+Future<void> _pump(
+  WidgetTester tester,
+  Widget home, {
+  double textScale = 2,
+}) async {
+  tester.view.physicalSize = const Size(920, 620);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: buildAgyTheme(
+        brightness: Brightness.light,
+        seedColor: const Color(kAgyDefaultSeedArgb),
+      ),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: home,
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  expect(finder.hitTestable(), findsOneWidget);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+void _expectOnScreen(WidgetTester tester, Finder finder) {
+  expect(finder, findsWidgets);
+  for (final element in finder.evaluate()) {
+    final bounds = tester.getRect(find.byWidget(element.widget));
+    expect(bounds.left, greaterThanOrEqualTo(0));
+    expect(bounds.top, greaterThanOrEqualTo(0));
+    expect(bounds.right, lessThanOrEqualTo(920));
+    expect(bounds.bottom, lessThanOrEqualTo(620));
+  }
+}
+
+void main() {
+  late _SmokeController ctrl;
+
+  setUp(() {
+    ctrl = _SmokeController();
+    addTearDown(ctrl.dispose);
+  });
+
+  testWidgets('sidebar lists, filters and collapses at 2x text scale', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    final sidebarList = find
+        .descendant(
+          of: find.byType(ListView).first,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final project = find.text('Smoke project');
+    final looseChat = find.text('Unassigned chat');
+    await tester.scrollUntilVisible(project, 40, scrollable: sidebarList);
+    expect(project, findsOneWidget);
+    final projectChat = find.descendant(
+      of: sidebarList,
+      matching: find.text('Project chat'),
+    );
+    await tester.scrollUntilVisible(projectChat, 40, scrollable: sidebarList);
+    expect(projectChat, findsOneWidget);
+    await tester.scrollUntilVisible(looseChat, 40, scrollable: sidebarList);
+    expect(looseChat, findsOneWidget);
+
+    await _tap(tester, find.byTooltip('Search conversations'));
+    final search = find.widgetWithText(TextField, 'Search conversations…');
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+    await tester.enterText(search, 'no matching conversation');
+    await tester.pumpAndSettle();
+    expect(looseChat, findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    await tester.scrollUntilVisible(looseChat, 40, scrollable: sidebarList);
+    expect(looseChat, findsOneWidget);
+
+    await _tap(tester, find.byTooltip('Collapse sidebar (Ctrl+B)'));
+    expect(find.text('Smoke project'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('sidebar starts a new draft', (tester) async {
+    await _pump(tester, AgyAppShell(controller: ctrl), textScale: 1);
+    await _tap(tester, find.text('New Conversation'));
+    expect(ctrl.activeCascadeId, isNull);
+    expect(find.text("Good to see you. What's next?"), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('split pane shows the /btw header and composer', (tester) async {
+    ctrl.sideQuestion = true;
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    final pane = find.byType(SplitChatPane);
+    expect(pane, findsOneWidget);
+    expect(find.text('Side Question (/btw)').hitTestable(), findsOneWidget);
+    final composer = find.widgetWithText(TextField, 'Ask a side question…');
+    expect(composer.hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(of: pane, matching: find.byType(ModelPickerButton)),
+      findsOneWidget,
+    );
+    ctrl.setDraftText('side', 'A side draft', split: true);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(composer).controller!.text, 'A side draft');
+    await _tap(tester, find.byTooltip('Close Split View'));
+    expect(pane, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('command palette searches conversations and dismisses', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    final search = find.widgetWithText(
+      TextField,
+      'Search chats, projects, files, or commands…',
+    );
+    expect(search.hitTestable(), findsOneWidget);
+    _expectOnScreen(tester, find.byType(Dialog));
+    await tester.enterText(search, 'Unassigned');
+    await tester.pumpAndSettle();
+    expect(
+      find
+          .descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Unassigned chat'),
+          )
+          .hitTestable(),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('model, permission and account popovers fit and dismiss', (
+    tester,
+  ) async {
+    ModelOption? model;
+    String? preset;
+    final modelButton = ModelPickerButton(
+      models: ctrl.models,
+      selected: ctrl.models.first,
+      quotaGroups: const [],
+      onSelected: (value) => model = value,
+    );
+    final permissionButton = PermissionPickerButton(
+      effectivePreset: kPresetRequestReview,
+      globalPreset: kPresetRequestReview,
+      onSelected: (value) => preset = value,
+    );
+    final accountButton = AccountSwitcherPill(
+      controller: ctrl,
+      onOpenSettings: () {},
+    );
+    await _pump(
+      tester,
+      Scaffold(
+        body: Align(
+          alignment: Alignment.bottomLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(width: 268, child: accountButton),
+              modelButton,
+              permissionButton,
+            ],
+          ),
+        ),
+      ),
+    );
+    final popover = find.byType(PopoverFocus);
+    final card = find.descendant(
+      of: popover,
+      matching: find.byType(PopoverMotion),
+    );
+    Finder option(String title) =>
+        find.descendant(of: popover, matching: find.text(title));
+
+    await _tap(tester, find.byWidget(modelButton));
+    _expectOnScreen(tester, card);
+    await _tap(tester, option('View Usage'));
+    _expectOnScreen(tester, find.byKey(const ValueKey('usage_flyout')));
+    await _tap(
+      tester,
+      find.descendant(of: card.first, matching: find.text('Gemini Pro')),
+    );
+    expect(model, ctrl.models.first);
+    expect(popover, findsNothing);
+
+    await _tap(tester, find.byWidget(permissionButton));
+    _expectOnScreen(tester, card);
+    await tester.ensureVisible(option('Auto'));
+    await tester.pumpAndSettle();
+    await _tap(tester, option('Auto'));
+    expect(preset, kPresetAuto);
+    expect(popover, findsNothing);
+
+    await _tap(tester, find.byWidget(accountButton));
+    _expectOnScreen(tester, card);
+    expect(option('Account settings').hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(popover, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('delete dialog cancels and confirms the requested chat', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => confirmConversationDeletion(
+              context,
+              ctrl,
+              'project-chat',
+              'Project chat',
+            ),
+            child: const Text('Open delete dialog'),
+          ),
+        ),
+      ),
+    );
+    await _tap(tester, find.text('Open delete dialog'));
+    expect(find.text('Delete conversation?'), findsOneWidget);
+    expect(find.text('Project chat'), findsOneWidget);
+    await _tap(tester, find.text('Cancel'));
+    expect(ctrl.deleted, isNull);
+    await _tap(tester, find.text('Open delete dialog'));
+    await _tap(tester, find.text('Delete'));
+    expect(ctrl.deleted, 'project-chat');
+    expect(tester.takeException(), isNull);
+  });
+}

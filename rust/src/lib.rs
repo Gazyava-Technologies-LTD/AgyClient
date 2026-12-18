@@ -1,6 +1,5 @@
 #![allow(clippy::missing_safety_doc)]
 
-pub mod alpha_patch;
 pub mod clipboard;
 pub mod config;
 pub mod connect;
@@ -10,6 +9,8 @@ pub mod service;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, MutexGuard};
 
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
@@ -69,73 +70,86 @@ fn get_service() -> Result<&'static AgyService, String> {
         .map_err(|e| e.to_string())
 }
 
+fn ffi_boundary<T>(fn_name: &str, on_panic: impl FnOnce(String) -> T, body: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(payload) => {
+            // A custom panic payload can panic again when dropped.
+            if !payload.is::<&str>() && !payload.is::<String>() {
+                std::mem::forget(payload);
+            }
+            on_panic(format!("internal error in {fn_name}"))
+        }
+    }
+}
+
+#[track_caller]
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            tracing::error!(caller = %std::panic::Location::caller(), "recovering poisoned mutex");
+            poisoned.into_inner()
+        }
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn agy_core_free_string(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        drop(CString::from_raw(ptr));
-    }
+    ffi_boundary("agy_core_free_string", |_| (), || {
+        if !ptr.is_null() {
+            drop(CString::from_raw(ptr));
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_char {
-    let raw = read_c_str(options_json);
-    let opts: InitOptions = if raw.trim().is_empty() {
-        InitOptions::default()
-    } else {
-        match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => return err_json(format!("invalid init options: {e}")),
+    ffi_boundary("agy_core_init", err_json, || {
+        let raw = read_c_str(options_json);
+        let opts: InitOptions = if raw.trim().is_empty() {
+            InitOptions::default()
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => return err_json(format!("invalid init options: {e}")),
+            }
+        };
+        match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
+            Ok(settings) => ok_json(settings),
+            Err(e) => err_json(e),
         }
-    };
-    match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
-        Ok(settings) => ok_json(settings),
-        Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_discover_binary() -> *mut c_char {
-    match get_service() {
+    ffi_boundary("agy_core_discover_binary", err_json, || match get_service() {
         Ok(s) => ok_json(s.discover_binary()),
         Err(e) => err_json(e),
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn agy_core_start_server(options_json: *const c_char) -> *mut c_char {
-    let raw = read_c_str(options_json);
-    let opts: StartServerOptions = if raw.trim().is_empty() {
-        StartServerOptions::default()
-    } else {
-        match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => return err_json(format!("invalid start options: {e}")),
-        }
-    };
-    match get_service().and_then(|s| s.start_server(opts).map_err(|e| e.to_string())) {
-        Ok(status) => ok_json(status),
-        Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn agy_core_start_server_async(options_json: *const c_char) -> *mut c_char {
-    let raw = read_c_str(options_json);
-    let opts: StartServerOptions = if raw.trim().is_empty() {
-        StartServerOptions::default()
-    } else {
-        match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => return err_json(format!("invalid start options: {e}")),
+    ffi_boundary("agy_core_start_server_async", err_json, || {
+        let raw = read_c_str(options_json);
+        let opts: StartServerOptions = if raw.trim().is_empty() {
+            StartServerOptions::default()
+        } else {
+            match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => return err_json(format!("invalid start options: {e}")),
+            }
+        };
+        match get_service() {
+            Ok(s) => {
+                s.start_server_async(opts);
+                ok_json(true)
+            }
+            Err(e) => err_json(e),
         }
-    };
-    match get_service() {
-        Ok(s) => {
-            s.start_server_async(opts);
-            ok_json(true)
-        }
-        Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
@@ -145,91 +159,100 @@ pub unsafe extern "C" fn agy_core_rpc_async(
     method: *const c_char,
     body_json: *const c_char,
 ) -> *mut c_char {
-    let rid = read_c_str(request_id);
-    let svc = read_c_str(service);
-    let m = read_c_str(method);
-    let body = read_c_str(body_json);
-    match get_service().and_then(|s| s.rpc_async(rid, svc, m, body).map_err(|e| e.to_string())) {
-        Ok(()) => ok_json(true),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_rpc_async", err_json, || {
+        let rid = read_c_str(request_id);
+        let svc = read_c_str(service);
+        let m = read_c_str(method);
+        let body = read_c_str(body_json);
+        match get_service().and_then(|s| s.rpc_async(rid, svc, m, body).map_err(|e| e.to_string()))
+        {
+            Ok(()) => ok_json(true),
+            Err(e) => err_json(e),
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_stop_server() -> *mut c_char {
-    match get_service().and_then(|s| s.stop_server().map_err(|e| e.to_string())) {
-        Ok(status) => ok_json(status),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_stop_server", err_json, || {
+        match get_service().and_then(|s| s.stop_server().map_err(|e| e.to_string())) {
+            Ok(status) => ok_json(status),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_stop_server_async() -> *mut c_char {
+    ffi_boundary("agy_core_stop_server_async", err_json, || {
+        match get_service() {
+            Ok(s) => ok_json(s.stop_server_async()),
+            Err(e) => err_json(e),
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_server_status() -> *mut c_char {
-    match get_service() {
+    ffi_boundary("agy_core_server_status", err_json, || match get_service() {
         Ok(s) => ok_json(s.get_status()),
         Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_server_logs() -> *mut c_char {
-    match get_service() {
+    ffi_boundary("agy_core_server_logs", err_json, || match get_service() {
         Ok(s) => ok_json(s.get_logs()),
         Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_get_client_settings() -> *mut c_char {
-    match get_service().and_then(|s| s.read_settings().map_err(|e| e.to_string())) {
-        Ok(settings) => ok_json(settings),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_get_client_settings", err_json, || {
+        match get_service().and_then(|s| s.read_settings().map_err(|e| e.to_string())) {
+            Ok(settings) => ok_json(settings),
+            Err(e) => err_json(e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn agy_core_save_client_settings(settings_json: *const c_char) -> *mut c_char {
-    let raw = read_c_str(settings_json);
-    let next: ClientSettings = match serde_json::from_str(&raw) {
-        Ok(next) => next,
-        Err(e) => return err_json(format!("invalid settings json: {e}")),
-    };
-    match get_service().and_then(|s| s.save_settings(None, next).map_err(|e| e.to_string())) {
-        Ok(saved) => ok_json(saved),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_save_client_settings", err_json, || {
+        let raw = read_c_str(settings_json);
+        let next: ClientSettings = match serde_json::from_str(&raw) {
+            Ok(next) => next,
+            Err(e) => return err_json(format!("invalid settings json: {e}")),
+        };
+        match get_service().and_then(|s| s.save_settings(None, next).map_err(|e| e.to_string())) {
+            Ok(saved) => ok_json(saved),
+            Err(e) => err_json(e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn agy_core_save_client_settings_changes(edit_json: *const c_char) -> *mut c_char {
-    #[derive(Deserialize)]
-    struct Edit {
-        before: ClientSettings,
-        after: ClientSettings,
-    }
-    let edit = match serde_json::from_str::<Edit>(&read_c_str(edit_json)) {
-        Ok(edit) => edit,
-        Err(e) => return err_json(format!("invalid settings edit: {e}")),
-    };
-    match get_service().and_then(|s| s.save_settings(Some(edit.before), edit.after).map_err(|e| e.to_string())) {
-        Ok(saved) => ok_json(saved),
-        Err(e) => err_json(e),
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn agy_core_rpc(
-    service: *const c_char,
-    method: *const c_char,
-    body_json: *const c_char,
-) -> *mut c_char {
-    let svc = read_c_str(service);
-    let m = read_c_str(method);
-    let body = read_c_str(body_json);
-    match get_service().and_then(|s| s.rpc_unary(&svc, &m, &body).map_err(|e| e.to_string())) {
-        Ok(val) => ok_json(val),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_save_client_settings_changes", err_json, || {
+        #[derive(Deserialize)]
+        struct Edit {
+            before: ClientSettings,
+            after: ClientSettings,
+        }
+        let edit = match serde_json::from_str::<Edit>(&read_c_str(edit_json)) {
+            Ok(edit) => edit,
+            Err(e) => return err_json(format!("invalid settings edit: {e}")),
+        };
+        match get_service().and_then(|s| {
+            s.save_settings(Some(edit.before), edit.after)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(saved) => ok_json(saved),
+            Err(e) => err_json(e),
+        }
+    })
 }
 
 #[no_mangle]
@@ -239,53 +262,84 @@ pub unsafe extern "C" fn agy_core_stream_start(
     method: *const c_char,
     body_json: *const c_char,
 ) -> *mut c_char {
-    let id = read_c_str(stream_id);
-    let svc = read_c_str(service);
-    let m = read_c_str(method);
-    let body = read_c_str(body_json);
-    match get_service().and_then(|s| s.start_stream(id, svc, m, body).map_err(|e| e.to_string())) {
-        Ok(()) => ok_json(true),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_stream_start", err_json, || {
+        let id = read_c_str(stream_id);
+        let svc = read_c_str(service);
+        let m = read_c_str(method);
+        let body = read_c_str(body_json);
+        match get_service().and_then(|s| {
+            s.start_stream(id, svc, m, body)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(()) => ok_json(true),
+            Err(e) => err_json(e),
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn agy_core_stream_stop(stream_id: *const c_char) -> *mut c_char {
-    let id = read_c_str(stream_id);
-    match get_service() {
-        Ok(s) => {
-            s.stop_stream(&id);
-            ok_json(true)
+    ffi_boundary("agy_core_stream_stop", err_json, || {
+        let id = read_c_str(stream_id);
+        match get_service() {
+            Ok(s) => {
+                s.stop_stream(&id);
+                ok_json(true)
+            }
+            Err(e) => err_json(e),
         }
-        Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_poll_events() -> *mut c_char {
-    match get_service() {
+    ffi_boundary("agy_core_poll_events", err_json, || match get_service() {
         Ok(s) => ok_json(s.poll_events()),
         Err(e) => err_json(e),
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_read_clipboard_media() -> *mut c_char {
-    ok_json(crate::clipboard::read_clipboard_media())
-}
-
-#[no_mangle]
-pub extern "C" fn agy_core_get_alpha_gate_state() -> *mut c_char {
-    match get_service() {
-        Ok(s) => ok_json(s.get_alpha_gate_status()),
-        Err(e) => err_json(e),
-    }
+    ffi_boundary("agy_core_read_clipboard_media", err_json, || {
+        ok_json(crate::clipboard::read_clipboard_media())
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn agy_core_shutdown() -> *mut c_char {
-    if let Some(s) = SERVICE.get() {
-        s.shutdown();
+    ffi_boundary("agy_core_shutdown", err_json, || {
+        if let Some(s) = SERVICE.get() {
+            s.shutdown();
+        }
+        ok_json(true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn ffi_boundary_returns_json_on_panic() {
+        let ptr = ffi_boundary("agy_core_test", err_json, || panic!("test panic"));
+        let response = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap(),
+            json!({"ok": false, "error": "internal error in agy_core_test"})
+        );
     }
-    ok_json(true)
+
+    #[test]
+    fn ffi_async_stop_returns_stopped_status() {
+        let ptr = agy_core_stop_server_async();
+        let response = unsafe { read_c_str(ptr) };
+        unsafe { agy_core_free_string(ptr) };
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap(),
+            json!({"ok": true, "data": crate::server::ServerStatus::default()})
+        );
+    }
 }
