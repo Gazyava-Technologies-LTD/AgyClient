@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -44,7 +45,10 @@ void main() {
         backend,
         File(p.join(directory.path, 'config.json')),
       );
-      await controller.initialize();
+      final watcher = StreamController<FileSystemEvent>.broadcast();
+      addTearDown(watcher.close);
+      controller.debugSettingsWatcher = (_) => watcher.stream;
+      await controller.initialize(dataDir: directory.path);
       try {
         backend.saveClientSettings(
           const ClientSettings(
@@ -56,7 +60,14 @@ void main() {
           ),
         );
 
-        await tester.pump(const Duration(seconds: 1));
+        watcher.add(
+          FileSystemModifyEvent(
+            p.join(directory.path, 'client_settings.json'),
+            false,
+            false,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
 
         expect(controller.settings.themeMode, 'dark');
         expect(controller.settings.notifyTaskComplete, isFalse);
