@@ -59,14 +59,27 @@ class _BatchedBackend extends _Backend {
   final List<CoreEvent> first;
   final List<CoreEvent> last;
   final largeBatch = Completer<List<CoreEvent>>();
+  final startedChats = <String>[];
   int polls = 0;
 
   @override
+  void startStream(
+    String streamId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    if (streamId == 'agent_state') {
+      startedChats.add(body['conversationId'] as String);
+    }
+  }
+
+  @override
   Future<List<CoreEvent>> pollEventsAsync() async => switch (++polls) {
-    1 => first,
+    1 => [...first, ...pollEvents()],
     2 => await largeBatch.future,
-    3 => last,
-    _ => const [],
+    3 => [...last, ...pollEvents()],
+    _ => pollEvents(),
   };
 }
 
@@ -263,6 +276,118 @@ void main() {
       roots.last.complete(resolved);
       expect((await current).ok, isTrue);
       expect(gitCalls, 3);
+    },
+  );
+
+  test(
+    'discard refuses a workspace link retargeted during confirmation',
+    () async {
+      final root = Directory.systemTemp.createTempSync('agy-discard-link-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final repoA = Directory(p.join(root.path, 'repo-A'))..createSync();
+      final repoB = Directory(p.join(root.path, 'repo-B'))..createSync();
+      for (final repo in [repoA, repoB]) {
+        final result = Process.runSync('git', [
+          'init',
+          '-q',
+        ], workingDirectory: repo.path);
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+      }
+      final noteA = File(p.join(repoA.path, 'note.txt'))
+        ..writeAsStringSync('A');
+      final noteB = File(p.join(repoB.path, 'note.txt'))
+        ..writeAsStringSync('B');
+      final workspace = Link(p.join(root.path, 'current'))
+        ..createSync(repoA.path);
+      final controller = _Controller(_Backend(nativeLoaded: false));
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.openWorkspace(workspace.path);
+
+      var confirmed = false;
+      final discard = await controller.gitDiscardFile(
+        'note.txt',
+        confirmDelete: () async {
+          workspace.updateSync(repoB.path);
+          confirmed = true;
+          return true;
+        },
+      );
+      expect(confirmed, isTrue);
+      expect(discard, (
+        ok: false,
+        output: 'Bad state: Workspace or editor changed',
+      ));
+      expect(noteA.readAsStringSync(), 'A');
+      expect(noteB.readAsStringSync(), 'B');
+
+      final gitRoots = <String>[];
+      controller.debugGitRunner = (args, repo) async {
+        gitRoots.add(repo);
+        return (ok: true, output: '');
+      };
+      expect((await controller.gitPull()).ok, isTrue);
+      expect((await controller.gitCheckoutBranch('branch')).ok, isTrue);
+      expect(gitRoots, List.filled(2, repoB.resolveSymbolicLinksSync()));
+    },
+  );
+
+  testWidgets(
+    'drops messages and closes from an in-flight previous chat poll',
+    (tester) async {
+      final backend = _BatchedBackend([], [])..serverState = 'running';
+      final controller = _Controller(backend);
+      try {
+        await controller.initialize();
+        final firstChat = controller.selectConversation('chat-A');
+        await tester.pump(const Duration(milliseconds: 200));
+        await firstChat;
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(backend.polls, 2);
+
+        final nextChat = controller.selectConversation('chat-B');
+        expect(backend.startedChats, ['chat-A', 'chat-B']);
+        backend.largeBatch.complete([
+          CoreEvent(
+            type: 'streamMessage',
+            raw: const {
+              'streamId': 'agent_state',
+              'payload': {
+                'update': {
+                  'mainTrajectoryUpdate': {
+                    'stepsUpdate': {
+                      'indices': [0],
+                      'steps': [
+                        {
+                          'type': 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                          'plannerResponse': {'response': 'stale reply'},
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ),
+          CoreEvent(
+            type: 'streamClosed',
+            raw: const {'streamId': 'agent_state'},
+          ),
+        ]);
+        await tester.pump();
+        final receivedSteps = controller.activeSteps
+            .map((step) => step.text)
+            .toList();
+        await tester.pump(const Duration(milliseconds: 200));
+        await nextChat;
+        await tester.pump(const Duration(milliseconds: 1500));
+        expect(
+          [receivedSteps, backend.startedChats],
+          [[], ['chat-A', 'chat-B']],
+        );
+      } finally {
+        controller.dispose();
+      }
     },
   );
 

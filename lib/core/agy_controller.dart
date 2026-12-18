@@ -140,6 +140,8 @@ class AgyController extends ChangeNotifier {
   bool _pollingEvents = false;
   Timer? _followupTimer;
   final _watches = <String, void Function()>{};
+  final _streamGenerations = <String, int>{};
+  int _nextStreamGeneration = 0;
   final _reconnectTimers = <String, Timer>{};
   final _retryDelays = <String, int>{};
   Timer? _cloudSyncTimer;
@@ -1742,7 +1744,10 @@ class AgyController extends ChangeNotifier {
   void _watch(String id, String service, String method, Map<String, dynamic> body) {
     _reconnectTimers.remove(id)?.cancel();
     _retryDelays.remove(id);
-    void subscribe() => _backend.startStream(id, service, method, body);
+    void subscribe() {
+      _streamGenerations[id] = ++_nextStreamGeneration;
+      _backend.startStream(id, service, method, body);
+    }
     _watches[id] = subscribe;
     try {
       subscribe();
@@ -1765,6 +1770,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void _stopWatch(String id) {
+    _streamGenerations[id] = ++_nextStreamGeneration;
     _reconnectTimers.remove(id)?.cancel();
     _retryDelays.remove(id);
     _watches.remove(id);
@@ -1772,6 +1778,7 @@ class AgyController extends ChangeNotifier {
   }
 
   void _clearWatches() {
+    _streamGenerations.clear();
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
@@ -1815,16 +1822,22 @@ class AgyController extends ChangeNotifier {
     if (_disposed || _pollingEvents) return;
     _pollingEvents = true;
     final context = _serverContext;
+    final streamGenerations = Map<String, int>.of(_streamGenerations);
     try {
       final events = await _backend.pollEventsAsync();
-      if (!_disposed && context == _serverContext) _applyPolledEvents(events);
+      if (!_disposed && context == _serverContext) {
+        _applyPolledEvents(events, streamGenerations);
+      }
     } finally {
       _pollingEvents = false;
       _scheduleNextPoll();
     }
   }
 
-  void _applyPolledEvents(List<CoreEvent> events) {
+  void _applyPolledEvents(
+    List<CoreEvent> events,
+    Map<String, int> streamGenerations,
+  ) {
     if (events.isEmpty) return;
 
     final slices = <_Slice>{};
@@ -1856,6 +1869,9 @@ class AgyController extends ChangeNotifier {
 
         case 'streamMessage':
           final streamId = ev.raw['streamId']?.toString() ?? '';
+          if (streamGenerations[streamId] != _streamGenerations[streamId]) {
+            break;
+          }
           final payload = ev.raw['payload'];
           if (payload is Map<String, dynamic>) {
             _retryDelays.remove(streamId);
@@ -1864,6 +1880,9 @@ class AgyController extends ChangeNotifier {
 
         case 'streamClosed':
           final streamId = ev.raw['streamId']?.toString() ?? '';
+          if (streamGenerations[streamId] != _streamGenerations[streamId]) {
+            break;
+          }
           final err = ev.raw['error']?.toString();
           if (streamId.startsWith('term_')) {
             final terminalId = streamId.substring(5);
@@ -5150,22 +5169,35 @@ class AgyController extends ChangeNotifier {
     return fs.isNotEmpty ? fs : null;
   }
 
+  String? _resolveWorkspacePath(String workspace) {
+    try {
+      return Directory(workspace).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return null;
+    }
+  }
+
   Future<String?> _resolveGitRoot(String workspace) async {
-    final cached = _gitRoots[workspace];
+    final resolvedWorkspace = _resolveWorkspacePath(workspace);
+    if (resolvedWorkspace == null) return null;
+    final cached = _gitRoots[resolvedWorkspace];
     if (cached != null) return cached;
     final generation = _workspaceGeneration;
     try {
-      final result = await (debugGitRootRunner?.call(workspace) ?? Process.run(
-        'git',
-        ['rev-parse', '--show-toplevel'],
-        workingDirectory: workspace,
-        stdoutEncoding: utf8,
-      ));
+      final result = await (debugGitRootRunner?.call(resolvedWorkspace) ??
+          Process.run(
+            'git',
+            ['rev-parse', '--show-toplevel'],
+            workingDirectory: resolvedWorkspace,
+            stdoutEncoding: utf8,
+          ));
       if (result.exitCode != 0) return null;
       final root = (result.stdout as String).replaceFirst(RegExp(r'\r?\n$'), '');
       final resolved = await Directory(root).resolveSymbolicLinks();
-      if (!_disposed && generation == _workspaceGeneration) {
-        return _gitRoots[workspace] = resolved;
+      if (!_disposed &&
+          generation == _workspaceGeneration &&
+          p.equals(_resolveWorkspacePath(workspace) ?? '', resolvedWorkspace)) {
+        return _gitRoots[resolvedWorkspace] = resolved;
       }
     } catch (_) {}
     return null;
@@ -5177,12 +5209,16 @@ class AgyController extends ChangeNotifier {
     if (workspace == null) return null;
     final generation = _workspaceGeneration;
     final root = await _resolveGitRoot(workspace);
-    if (generation != _workspaceGeneration || !isCurrentVcsSnapshot(snapshot)) return null;
-    if (root == null || snapshot.repoPath.isEmpty) return root;
+    if (root == null) return null;
+    bool isCurrent() =>
+        generation == _workspaceGeneration &&
+        isCurrentVcsSnapshot(snapshot) &&
+        p.equals(_gitRoots[_resolveWorkspacePath(workspace)] ?? '', root);
+    if (!isCurrent()) return null;
+    if (snapshot.repoPath.isEmpty) return root;
     try {
       final declared = await Directory(fileUriToPath(snapshot.repoPath)).resolveSymbolicLinks();
-      return generation == _workspaceGeneration &&
-          isCurrentVcsSnapshot(snapshot) && p.equals(root, declared) ? root : null;
+      return isCurrent() && p.equals(root, declared) ? root : null;
     } catch (_) {
       return null;
     }
@@ -5249,10 +5285,15 @@ class AgyController extends ChangeNotifier {
       final repo = await _resolveGitRoot(workspace);
       if (!isCurrent()) return (ok: false, output: 'The Git repository changed');
       if (repo == null) return (ok: false, output: 'No active Git repository');
+      bool isCurrentRepo() =>
+          p.equals(_gitRoots[_resolveWorkspacePath(workspace)] ?? '', repo);
+      if (!isCurrentRepo()) {
+        return (ok: false, output: 'The Git repository changed');
+      }
       final result = debugGitRunner != null
           ? await debugGitRunner!(args, repo)
           : await _runGit(args, repo: repo);
-      if (!isCurrent()) {
+      if (!isCurrent() || !isCurrentRepo()) {
         return (ok: false, output: 'The Git repository changed');
       }
       _workingTreeRevision++;
@@ -5320,7 +5361,12 @@ class AgyController extends ChangeNotifier {
     final generation = _workspaceGeneration;
     try {
       // Protect changes made before discardGitFile can pin the working file.
-      final candidateRoot = _gitRoots[workspace] ?? _findDiscardRoot(workspace);
+      final resolvedWorkspace = _resolveWorkspacePath(workspace);
+      if (resolvedWorkspace == null) {
+        return (ok: false, output: 'The Git repository changed');
+      }
+      final candidateRoot =
+          _gitRoots[resolvedWorkspace] ?? _findDiscardRoot(resolvedWorkspace);
       final parts = p.split(relPath);
       final path = p.normalize(p.join(candidateRoot, relPath));
       if (p.isAbsolute(relPath) || parts.contains('..') ||
@@ -5383,7 +5429,7 @@ class AgyController extends ChangeNotifier {
   }
 
   String _findDiscardRoot(String workspace) {
-    var directory = Directory(Directory(workspace).resolveSymbolicLinksSync());
+    var directory = Directory(workspace);
     while (true) {
       final marker = FileSystemEntity.typeSync(p.join(directory.path, '.git'));
       if (marker == FileSystemEntityType.directory || marker == FileSystemEntityType.file) {
@@ -5398,7 +5444,7 @@ class AgyController extends ChangeNotifier {
   bool _isDiscardContextCurrent(String workspace, int generation, String repo) =>
       !_disposed && generation == _workspaceGeneration &&
       _activeRepoFsPath == workspace && !_gitWorkingTreeBusy &&
-      p.equals(_gitRoots[workspace] ?? '', repo);
+      p.equals(_gitRoots[_resolveWorkspacePath(workspace)] ?? '', repo);
 
   Future<String> gitShowHeadFile(String relPath) async {
     final bytes = await gitShowHeadBytes(relPath);

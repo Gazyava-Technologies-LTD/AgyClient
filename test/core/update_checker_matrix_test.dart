@@ -1,13 +1,133 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:agy_client/core/models.dart';
 import 'package:agy_client/core/update_checker.dart';
 
+class _OfflineClient implements HttpClient {
+  _OfflineClient(this.failure);
+
+  final StateError failure;
+
+  @override
+  set autoUncompress(bool value) {}
+
+  @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => throw failure;
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  for (final trusted in [false, true]) {
+    test(
+      'install verifies an existing signed-platform binary (trusted: $trusted)',
+      () async {
+        final root = Directory.systemTemp.createTempSync(
+          'agy-install-signature-',
+        );
+        addTearDown(() => root.deleteSync(recursive: true));
+        const release = HubReleaseInfo(
+          version: '2.1.0',
+          executionId: 'fixture',
+        );
+        final dest = Directory(p.join(root.path, release.version))
+          ..createSync();
+        final bin = File(p.join(dest.path, languageServerBinaryName()));
+        final header = ByteData(88);
+        if (Platform.isWindows) {
+          header.setUint16(0, 0x4d5a);
+          header.setUint32(60, 64, Endian.little);
+          header.setUint32(64, 0x50450000);
+          header.setUint16(
+            68,
+            Abi.current() == Abi.windowsArm64 ? 0xaa64 : 0x8664,
+            Endian.little,
+          );
+        } else {
+          header.setUint32(0, 0xcffaedfe);
+          header.setUint32(
+            4,
+            Abi.current() == Abi.macosArm64 ? 0x0100000c : 0x01000007,
+            Endian.little,
+          );
+          header.setUint32(12, 2, Endian.little);
+        }
+        bin.writeAsBytesSync(header.buffer.asUint8List());
+        File(p.join(dest.path, '.install-size')).writeAsStringSync('88');
+        File(p.join(dest.path, 'version.txt'))
+            .writeAsStringSync(release.version);
+
+        final verified = <String>[];
+        final offline = StateError('download unavailable');
+        final result = HttpOverrides.runZoned(
+          () => installLanguageServerVersion(
+            release,
+            managedRootOverride: root,
+            signatureCommandRunner: (_, args, {environment}) async {
+              verified.add(environment?['AGY_VERIFY_PATH'] ?? args.last);
+              if (Platform.isWindows) {
+                return ProcessResult(
+                  0,
+                  0,
+                  jsonEncode({
+                    'status': trusted ? 'Valid' : 'HashMismatch',
+                    'subject': 'O=Google LLC',
+                  }),
+                  '',
+                );
+              }
+              if (args.first == '--verify') {
+                return ProcessResult(0, trusted ? 0 : 1, '', '');
+              }
+              return ProcessResult(
+                0,
+                0,
+                '',
+                'Authority=Developer ID Application: Google LLC',
+              );
+            },
+          ),
+          createHttpClient: (_) => _OfflineClient(offline),
+        );
+        if (trusted) {
+          expect(await result, bin.path);
+        } else {
+          await expectLater(
+            result,
+            throwsA(
+              anyOf(
+                same(offline),
+                isStateError.having(
+                  (e) => e.message,
+                  'message',
+                  contains('7-Zip'),
+                ),
+              ),
+            ),
+          );
+        }
+        expect(
+          verified,
+          List.filled(trusted && Platform.isMacOS ? 2 : 1, bin.path),
+        );
+      },
+      skip: !Platform.isWindows && !Platform.isMacOS,
+    );
+  }
+
   group('language_server signature', () {
     const path = "test dir/language_server 'fixture'";
 
