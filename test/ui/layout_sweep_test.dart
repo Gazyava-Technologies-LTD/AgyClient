@@ -54,7 +54,7 @@ Future<void> _hotkey(WidgetTester tester, LogicalKeyboardKey key) async {
 Finder _field(String hint) => find.widgetWithText(TextField, hint);
 
 void main() {
-  group('Layout sweep', _registerSweep, skip: 'enabled after WP-10..13');
+  group('Layout sweep', _registerSweep);
 }
 
 void _registerSweep() {
@@ -231,6 +231,11 @@ void _registerSweep() {
                   .first;
               final work = find.textContaining('Worked for');
               await tester.scrollUntilVisible(work, 200, scrollable: timeline);
+              await Scrollable.ensureVisible(
+                tester.element(work),
+                alignment: 0.5,
+              );
+              await _pump(tester);
               await tester.tap(work);
               await _pump(tester);
               final thought = find.text('Thought for 4s');
@@ -239,6 +244,11 @@ void _registerSweep() {
                 160,
                 scrollable: timeline,
               );
+              await Scrollable.ensureVisible(
+                tester.element(thought),
+                alignment: 0.5,
+              );
+              await _pump(tester);
               await tester.tap(thought);
               await _pump(tester);
               expect(
