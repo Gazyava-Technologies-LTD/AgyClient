@@ -1500,22 +1500,21 @@ mod tests {
 
             let parked_events = Arc::clone(&service.events);
             let parked_server = Arc::clone(&service.server);
-            let parked = tokio::spawn(async move {
-                AgyService::push_stream_event_into(
-                    &parked_server,
-                    1,
-                    &parked_events,
-                    "agent_state",
-                    json!(999),
-                    1,
-                )
-                .await
-            });
-
-            {
+            let parked = {
                 let mut server = service.server.lock().unwrap();
                 server.generation = 1;
                 server.running = Some(running);
+                let parked = tokio::spawn(async move {
+                    AgyService::push_stream_event_into(
+                        &parked_server,
+                        1,
+                        &parked_events,
+                        "agent_state",
+                        json!(999),
+                        1,
+                    )
+                    .await
+                });
                 server.subscriptions.insert(
                     "agent_state".to_string(),
                     Subscription {
@@ -1523,7 +1522,8 @@ mod tests {
                         task: parked.abort_handle(),
                     },
                 );
-            }
+                parked
+            };
             tokio::task::yield_now().await;
 
             tokio::time::timeout(
