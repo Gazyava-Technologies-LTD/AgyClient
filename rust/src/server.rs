@@ -14,6 +14,7 @@ use tokio::sync::oneshot;
 use crate::config::{build_ls_args, DEFAULT_APP_DATA_DIR_NAME, DEFAULT_IDE_VERSION, LS_SERVICE};
 use crate::connect::ConnectClient;
 use crate::error::{CoreError, CoreResult};
+use crate::lock_or_recover;
 
 const MAX_LOG_LINES: usize = 600;
 const STARTUP_TIMEOUT_SECS: u64 = 60;
@@ -213,6 +214,27 @@ fn attach_kill_on_close_job(pid: u32) -> Option<WinJobGuard> {
 }
 
 impl RunningServer {
+    #[cfg(all(test, any(unix, windows)))]
+    pub(crate) fn spawn_test(mut command: Command) -> Self {
+        command.kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn().unwrap();
+        let pid = child.id();
+        Self {
+            child,
+            pid,
+            port: 12345,
+            csrf_token: "test".to_string(),
+            binary_path: command.as_std().get_program().into(),
+            client: ConnectClient::new(12345, "test".to_string()).unwrap(),
+            #[cfg(unix)]
+            process_group: pid.and_then(ProcessGroup::new),
+            #[cfg(target_os = "windows")]
+            _job_guard: None,
+        }
+    }
+
     pub async fn terminate(&mut self) {
         terminate_child(
             &mut self.child,
@@ -332,12 +354,11 @@ pub(crate) fn bounded_log_line(line: &str) -> &str {
 }
 
 pub(crate) fn append_log(logs: &Mutex<VecDeque<String>>, line: &str) {
-    if let Ok(mut buf) = logs.lock() {
-        if buf.len() >= MAX_LOG_LINES {
-            buf.pop_front();
-        }
-        buf.push_back(bounded_log_line(line).to_string());
+    let mut buf = lock_or_recover(logs);
+    if buf.len() >= MAX_LOG_LINES {
+        buf.pop_front();
     }
+    buf.push_back(bounded_log_line(line).to_string());
 }
 
 /// Keeps only a bounded prefix, consuming the remainder through the next newline.
@@ -481,11 +502,35 @@ where
     #[cfg(unix)]
     cmd.process_group(0);
 
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let parent_pid = libc::getpid();
+        cmd.pre_exec(move || {
+            let unused: libc::c_ulong = 0;
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                unused,
+                unused,
+                unused,
+            ) == -1
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent_pid {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 
+    // queue_server_start polls this on a long-lived Tokio worker. Keep spawn off
+    // spawn_blocking: Linux delivers PDEATHSIG when the forking thread exits.
     let mut child = cmd.spawn().map_err(|e| {
         CoreError::Transport(format!(
             "failed to spawn {}: {e}",
@@ -531,10 +576,8 @@ where
                 let decoded = String::from_utf8_lossy(&bytes);
                 let line = bounded_log_line(&decoded);
                 if let Some(p) = parse_listening_port(line) {
-                    if let Ok(mut guard) = port_tx.lock() {
-                        if let Some(tx) = guard.take() {
-                            let _ = tx.send(p);
-                        }
+                    if let Some(tx) = lock_or_recover(&port_tx).take() {
+                        let _ = tx.send(p);
                     }
                 }
                 if !truncated && line.len() == decoded.len() {
