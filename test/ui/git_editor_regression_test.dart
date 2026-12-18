@@ -605,12 +605,24 @@ void main() {
       final bFile = _file(b)..writeAsStringSync('B edited');
       final pullA = Completer<({bool ok, String output})>();
       final pullB = Completer<({bool ok, String output})>();
+      final firstPullEntered = Completer<void>();
+      controller.debugGitRootRunner = (path) async {
+        // Make a workspace switch before the Git runner observable.
+        await Future<void>.delayed(Duration.zero);
+        return ProcessResult(0, 0, '$path\n', '');
+      };
       var calls = 0;
-      controller.debugGitRunner = (_, _) =>
-          calls++ == 0 ? pullA.future : pullB.future;
+      controller.debugGitRunner = (_, _) {
+        if (calls++ == 0) {
+          firstPullEntered.complete();
+          return pullA.future;
+        }
+        return pullB.future;
+      };
 
       final firstPull = controller.gitPull();
       expect(controller.gitWorkingTreeBusy, isTrue);
+      await firstPullEntered.future;
 
       await controller.openWorkspace(b.path);
       expect(controller.gitWorkingTreeBusy, isFalse);
@@ -627,6 +639,7 @@ void main() {
       pullB.complete((ok: true, output: 'pulled b'));
       expect((await secondPull).ok, isTrue);
       expect(controller.gitWorkingTreeBusy, isFalse);
+      expect(calls, 2);
     },
   );
 

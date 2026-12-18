@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -821,6 +822,36 @@ typedef SignatureCommandRunner = Future<ProcessResult> Function(
   Map<String, String>? environment,
 });
 
+Future<void> _backendInstallCommit = Future.value();
+
+Future<void> _verifyBackendBinary(
+  File binary,
+  SignatureCommandRunner runCommand,
+) async {
+  _validateExtractedBinary(binary);
+  await verifyLanguageServerSignature(
+    binary.absolute.path,
+    operatingSystem: Platform.operatingSystem,
+    runCommand: runCommand,
+  );
+}
+
+Future<bool> _isVerifiedManagedBackendReady(
+  Directory dir,
+  File binary,
+  SignatureCommandRunner runCommand,
+) async {
+  if (!_isManagedBackendReady(dir)) return false;
+  try {
+    await _verifyBackendBinary(binary, runCommand);
+    return true;
+  } on Exception {
+    return false;
+  } on StateError {
+    return false;
+  }
+}
+
 /// Downloads the official Antigravity release archive for [release] and extracts
 /// ONLY `language_server(.exe)` into AgyClient's managed backends directory,
 /// without installing the Electron/React desktop application.
@@ -850,7 +881,11 @@ Future<String> installLanguageServerVersion(
   _assertNoSymlinkedInstallTargets(destDir, targetNames);
 
   // Already extracted locally.
-  if (_isManagedBackendReady(destDir)) {
+  if (await _isVerifiedManagedBackendReady(
+    destDir,
+    finalBin,
+    signatureCommandRunner,
+  )) {
     return finalBin.path;
   }
 
@@ -940,31 +975,41 @@ Future<String> installLanguageServerVersion(
     }
 
     final binary = File(p.join(prepared.path, binName));
-    _validateExtractedBinary(binary);
-    await verifyLanguageServerSignature(
-      binary.absolute.path,
-      operatingSystem: Platform.operatingSystem,
-      runCommand: signatureCommandRunner,
-    );
+    await _verifyBackendBinary(binary, signatureCommandRunner);
     File(p.join(prepared.path, '.install-size'))
         .writeAsStringSync('${binary.lengthSync()}', flush: true);
     File(p.join(prepared.path, 'version.txt'))
         .writeAsStringSync(release.version, flush: true);
 
-    final lock = File(p.join(root.path, '.agy-install.lock'))
-        .openSync(mode: FileMode.append);
+    // POSIX file locks are process-wide, so also serialize commits in this isolate.
+    final previousCommit = _backendInstallCommit;
+    final commitDone = Completer<void>();
+    _backendInstallCommit = commitDone.future;
+    await previousCommit;
     try {
-      lock.lockSync(FileLock.blockingExclusive);
-      _assertNoSymlinkedInstallTargets(destDir, targetNames);
-      if (_isManagedBackendReady(destDir)) return finalBin.path;
-      commitPreparedBackend(
-        prepared: prepared,
-        destDir: destDir,
-        binName: binName,
-        backupParent: root,
-      );
+      final lock = File(p.join(root.path, '.agy-install.lock'))
+          .openSync(mode: FileMode.append);
+      try {
+        await lock.lock(FileLock.blockingExclusive);
+        _assertNoSymlinkedInstallTargets(destDir, targetNames);
+        if (await _isVerifiedManagedBackendReady(
+          destDir,
+          finalBin,
+          signatureCommandRunner,
+        )) {
+          return finalBin.path;
+        }
+        commitPreparedBackend(
+          prepared: prepared,
+          destDir: destDir,
+          binName: binName,
+          backupParent: root,
+        );
+      } finally {
+        lock.closeSync();
+      }
     } finally {
-      lock.closeSync();
+      commitDone.complete();
     }
     return finalBin.path;
   } finally {
