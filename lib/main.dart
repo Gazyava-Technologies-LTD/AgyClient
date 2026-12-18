@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/agy_controller.dart';
-import 'core/agy_ffi.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 
@@ -144,7 +143,3 @@ class _AgyClientAppState extends State<AgyClientApp> {
     );
   }
 }
-
-AgyController createTestController() => AgyController(
-      backend: MockAgyCoreBackend(),
-    );

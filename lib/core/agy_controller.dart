@@ -180,8 +180,6 @@ class AgyController extends ChangeNotifier {
   String? _installingBackendVersion;
   String _backendInstallStage = '';
   double? _backendInstallProgress;
-  String _alphaGateState = 'unknown';
-  bool _alphaGateCanRestore = false;
   String? _inAppNotice;
   Timer? _noticeTimer;
   int _lastWaitingStepIndex = -1;
@@ -402,12 +400,6 @@ class AgyController extends ChangeNotifier {
   String? get installingBackendVersion => _installingBackendVersion;
   String get backendInstallStage => _backendInstallStage;
   double? get backendInstallProgress => _backendInstallProgress;
-  String get alphaGateState => _alphaGateState;
-  bool get alphaGateCanRestore => _alphaGateCanRestore;
-  bool get effectiveAlphaOverride =>
-      (_alphaGateState == 'patched' && !_alphaGateCanRestore)
-          ? true
-          : _settings.alphaChannelOverride;
   String? get activeBackendBinaryPath =>
       _serverStatus.binaryPath ??
       _settings.languageServerPath ??
@@ -886,25 +878,6 @@ class AgyController extends ChangeNotifier {
       updateAvailable: updateAvailable,
       installedBackends: installed,
     );
-    refreshAlphaGateState();
-  }
-
-  void refreshAlphaGateState() {
-    if (!_backend.isNativeLoaded) return;
-    final info = _backend.getAlphaGateState();
-    _alphaGateState = info['state']?.toString() ?? 'unknown';
-    _alphaGateCanRestore = info['canRestore'] == true;
-  }
-
-  void setAlphaChannelOverride(bool next) {
-    if (_alphaGateState == 'patched' && !_alphaGateCanRestore && !next) {
-      _setInAppNotice(
-        'Backend was patched externally without backup; switch to a clean version to revert to 0.',
-      );
-      notifyListeners();
-      return;
-    }
-    updateClientSettings(_settings.copyWith(alphaChannelOverride: next));
   }
 
   Future<void> checkBackendUpdates({bool silent = false}) async {
@@ -1552,8 +1525,6 @@ class AgyController extends ChangeNotifier {
     if (backendPathsChanged) {
       _invalidateBackendUpdateCheck();
       _refreshLocalBackendsState();
-    } else {
-      refreshAlphaGateState();
     }
     if (notify) notifyListeners();
   }

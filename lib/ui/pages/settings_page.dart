@@ -1386,13 +1386,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
-            _switchTile(
-              context,
-              title: 'Region fix (experimental)',
-              subtitle: _alphaGateSubtitle(ctrl, settings),
-              value: ctrl.alphaGateState != 'read_only' && ctrl.effectiveAlphaOverride,
-              onChanged: ctrl.alphaGateState == 'read_only' ? null : ctrl.setAlphaChannelOverride,
-            ),
           ],
         ),
         _groupTitle(context, 'Version'),
@@ -2935,26 +2928,6 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
-  }
-
-  String _alphaGateSubtitle(AgyController ctrl, ClientSettings settings) {
-    final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
-    return switch (ctrl.alphaGateState) {
-      'read_only' =>
-        'Unavailable in this build. AgyClient leaves the server executable unchanged.',
-      'patched' when !ctrl.alphaGateCanRestore =>
-        'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
-      'patched' when settings.alphaChannelOverride =>
-        'Active on disk (1) — turn off and $actionVerb server to restore original (0).',
-      'patched' =>
-        'Patched on disk (1) — $actionVerb server to restore original (0).',
-      'unpatched' when settings.alphaChannelOverride =>
-        'Inactive on disk (0) — $actionVerb server to apply region fix (1).',
-      'unpatched' =>
-        'Inactive on disk (0) — applies region fix (1) to language_server.exe before launch.',
-      _ =>
-        'Region fix pattern not found on current language_server.exe.',
-    };
   }
 
   Widget _switchTile(

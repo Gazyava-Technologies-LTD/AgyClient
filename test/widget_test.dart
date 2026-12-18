@@ -17,6 +17,8 @@ import 'package:agy_client/ui/widgets/markdown_view.dart';
 import 'package:agy_client/ui/widgets/rich_renderers.dart';
 import 'package:agy_client/ui/widgets/swarm_panel.dart';
 
+import 'helpers/test_controller.dart';
+
 void main() {
   testWidgets('AgyClient renders Antigravity 2.0 shell and switches sections',
       (WidgetTester tester) async {

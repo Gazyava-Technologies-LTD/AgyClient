@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
@@ -34,7 +35,6 @@ abstract class AgyCoreBackend {
   void stopStream(String streamId);
   List<CoreEvent> pollEvents();
   Map<String, dynamic> readClipboardMedia();
-  Map<String, dynamic> getAlphaGateState();
   void shutdown();
 }
 
@@ -80,8 +80,6 @@ class AgyCoreFfi implements AgyCoreBackend {
     _pollEvents = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_poll_events');
     _readClipboardMedia =
         _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_read_clipboard_media');
-    _getAlphaGateState =
-        _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_alpha_gate_state');
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
   }
 
@@ -101,7 +99,6 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _Str1Dart _streamStop;
   late final _NoArgDart _pollEvents;
   late final _NoArgDart _readClipboardMedia;
-  late final _NoArgDart _getAlphaGateState;
   late final _NoArgDart _shutdown;
 
   @override
@@ -111,7 +108,17 @@ class AgyCoreFfi implements AgyCoreBackend {
   String? get loadError => null;
 
   static AgyCoreBackend loadOrMock() {
-    final candidates = _libraryCandidates();
+    final fileName = switch (Platform.operatingSystem) {
+      'windows' => 'agy_core.dll',
+      'macos' => 'libagy_core.dylib',
+      _ => 'libagy_core.so',
+    };
+    final candidates = libraryCandidates(
+      exeDir: p.dirname(Platform.resolvedExecutable),
+      cwd: Directory.current.path,
+      fileName: fileName,
+      isReleaseMode: const bool.fromEnvironment('dart.vm.product'),
+    );
     final errors = <String>[];
     for (final candidate in candidates) {
       if (!File(candidate).existsSync() && candidate.contains(Platform.pathSeparator)) {
@@ -131,22 +138,21 @@ class AgyCoreFfi implements AgyCoreBackend {
     );
   }
 
-  static List<String> _libraryCandidates() {
-    final fileName = switch (Platform.operatingSystem) {
-      'windows' => 'agy_core.dll',
-      'macos' => 'libagy_core.dylib',
-      _ => 'libagy_core.so',
-    };
-    final exeDir = p.dirname(Platform.resolvedExecutable);
-    final cwd = Directory.current.path;
-    return [
-      p.join(exeDir, fileName),
-      p.join(exeDir, 'lib', fileName),
+  @visibleForTesting
+  static List<String> libraryCandidates({
+    required String exeDir,
+    required String cwd,
+    required String fileName,
+    required bool isReleaseMode,
+  }) => [
+    p.join(exeDir, fileName),
+    p.join(exeDir, 'lib', fileName),
+    if (!isReleaseMode) ...[
       p.join(cwd, 'rust', 'target', 'release', fileName),
       p.join(cwd, 'rust', 'target', 'debug', fileName),
       fileName,
-    ];
-  }
+    ],
+  ];
 
   dynamic _consume(Pointer<Utf8> ptr) {
     try {
@@ -299,18 +305,6 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
-  Map<String, dynamic> getAlphaGateState() {
-    try {
-      final data = _consume(_getAlphaGateState());
-      return data is Map<String, dynamic>
-          ? data
-          : const {'state': 'unknown', 'canRestore': false};
-    } catch (_) {
-      return const {'state': 'unknown', 'canRestore': false};
-    }
-  }
-
-  @override
   void shutdown() {
     _consume(_shutdown());
   }
@@ -423,10 +417,6 @@ class MockAgyCoreBackend implements AgyCoreBackend {
 
   @override
   Map<String, dynamic> readClipboardMedia() => const {'kind': 'none'};
-
-  @override
-  Map<String, dynamic> getAlphaGateState() =>
-      const {'state': 'unknown', 'canRestore': false};
 
   @override
   void shutdown() {}

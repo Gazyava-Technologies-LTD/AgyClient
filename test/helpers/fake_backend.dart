@@ -4,15 +4,11 @@ import 'package:agy_client/core/models.dart';
 class FakeNativeBackend extends MockAgyCoreBackend {
   FakeNativeBackend({
     this.nativeLoaded = true,
-    this.alphaState = 'unpatched',
-    this.canRestore = false,
     this.serverState = 'stopped',
     ClientSettings? initialSettings,
   }) : _storedSettings = initialSettings ?? const ClientSettings();
 
   final bool nativeLoaded;
-  String alphaState;
-  bool canRestore;
   String serverState;
   ClientSettings _storedSettings;
   int startServerCalls = 0;
@@ -51,10 +47,4 @@ class FakeNativeBackend extends MockAgyCoreBackend {
     lastStartedBinaryPath = binaryPath;
     serverState = 'running';
   }
-
-  @override
-  Map<String, dynamic> getAlphaGateState() => {
-        'state': alphaState,
-        'canRestore': canRestore,
-      };
 }
