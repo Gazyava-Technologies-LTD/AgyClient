@@ -1,11 +1,10 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use directories::BaseDirs;
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
@@ -20,14 +19,14 @@ const MAX_LOG_LINES: usize = 600;
 const STARTUP_TIMEOUT_SECS: u64 = 60;
 const READY_WAIT_TIMEOUT_SECS: u64 = 30;
 
-static PORT_REGEX: Lazy<Regex> = Lazy::new(|| {
+static PORT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)listening on \w+ port at (\d+) for HTTP(S)?\b").expect("valid port regex")
 });
 
-static OPEN_URL_REGEX: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"ANTIGRAVITY_OPEN_URL:\s*(\S+)").expect("valid open url regex"));
+static OPEN_URL_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"ANTIGRAVITY_OPEN_URL:\s*(\S+)").expect("valid open url regex"));
 
-static OAUTH_URL_REGEX: Lazy<Regex> = Lazy::new(|| {
+static OAUTH_URL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"https://accounts\.google\.com/o/oauth2/auth\S+").expect("valid oauth url regex")
 });
 
@@ -415,47 +414,12 @@ async fn wait_for_readiness(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn spawn_language_server<F>(
-    binary_path: PathBuf,
-    app_data_dir: Option<String>,
-    profile_home_dir: Option<PathBuf>,
-    force_file_token_storage: bool,
-    kill_on_exit_job: bool,
-    alpha_channel_override: bool,
-    _data_dir: Option<PathBuf>,
-    logs: Arc<Mutex<VecDeque<String>>>,
-    on_event: Arc<F>,
-) -> CoreResult<RunningServer>
-where
-    F: Fn(ServerEvent) + Send + Sync + 'static,
-{
-    spawn_language_server_cancellable(
-        binary_path,
-        app_data_dir,
-        profile_home_dir,
-        force_file_token_storage,
-        kill_on_exit_job,
-        alpha_channel_override,
-        Arc::new(move |event| {
-            if let ServerEvent::LogLine(line) = &event {
-                append_log(&logs, line);
-            }
-            on_event(event);
-        }),
-        std::future::pending(),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn spawn_language_server_cancellable<F>(
     binary_path: PathBuf,
     app_data_dir: Option<String>,
     profile_home_dir: Option<PathBuf>,
     force_file_token_storage: bool,
     kill_on_exit_job: bool,
-    alpha_channel_override: bool,
     on_event: Arc<F>,
     cancelled: impl std::future::Future<Output = ()>,
 ) -> CoreResult<RunningServer>
@@ -491,13 +455,6 @@ where
         &data_dir_name,
         native_gemini_str.as_deref(),
     );
-
-    // The existing backup is not tied to a specific binary and cannot safely restore it.
-    if alpha_channel_override {
-        on_event(ServerEvent::LogLine(
-            "[alpha-override] Disabled: no verified recovery for this installation".to_string(),
-        ));
-    }
 
     let mut cmd = Command::new(&binary_path);
     cmd.args(&args)

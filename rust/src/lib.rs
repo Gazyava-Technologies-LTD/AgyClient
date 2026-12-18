@@ -1,6 +1,5 @@
 #![allow(clippy::missing_safety_doc)]
 
-pub mod alpha_patch;
 pub mod clipboard;
 pub mod config;
 pub mod connect;
@@ -97,23 +96,6 @@ pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_ch
 pub extern "C" fn agy_core_discover_binary() -> *mut c_char {
     match get_service() {
         Ok(s) => ok_json(s.discover_binary()),
-        Err(e) => err_json(e),
-    }
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn agy_core_start_server(options_json: *const c_char) -> *mut c_char {
-    let raw = read_c_str(options_json);
-    let opts: StartServerOptions = if raw.trim().is_empty() {
-        StartServerOptions::default()
-    } else {
-        match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => return err_json(format!("invalid start options: {e}")),
-        }
-    };
-    match get_service().and_then(|s| s.start_server(opts).map_err(|e| e.to_string())) {
-        Ok(status) => ok_json(status),
         Err(e) => err_json(e),
     }
 }
@@ -218,21 +200,6 @@ pub unsafe extern "C" fn agy_core_save_client_settings_changes(edit_json: *const
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn agy_core_rpc(
-    service: *const c_char,
-    method: *const c_char,
-    body_json: *const c_char,
-) -> *mut c_char {
-    let svc = read_c_str(service);
-    let m = read_c_str(method);
-    let body = read_c_str(body_json);
-    match get_service().and_then(|s| s.rpc_unary(&svc, &m, &body).map_err(|e| e.to_string())) {
-        Ok(val) => ok_json(val),
-        Err(e) => err_json(e),
-    }
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn agy_core_stream_start(
     stream_id: *const c_char,
     service: *const c_char,
@@ -272,14 +239,6 @@ pub extern "C" fn agy_core_poll_events() -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn agy_core_read_clipboard_media() -> *mut c_char {
     ok_json(crate::clipboard::read_clipboard_media())
-}
-
-#[no_mangle]
-pub extern "C" fn agy_core_get_alpha_gate_state() -> *mut c_char {
-    match get_service() {
-        Ok(s) => ok_json(s.get_alpha_gate_status()),
-        Err(e) => err_json(e),
-    }
 }
 
 #[no_mangle]
