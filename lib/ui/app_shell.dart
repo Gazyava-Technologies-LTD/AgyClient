@@ -27,9 +27,16 @@ enum _ShellSection { chat, tools }
 /// - Floating rounded main surface sheet (`borderRadius: 28px`, zero 1px borders)
 /// - Optional floating rounded right Inspector sheet (Files / Diffs / Git / Terminal)
 class AgyAppShell extends StatefulWidget {
-  const AgyAppShell({super.key, required this.controller});
+  const AgyAppShell({
+    super.key,
+    required this.controller,
+    this.onRootShellBuild,
+  });
 
   final AgyController controller;
+
+  @visibleForTesting
+  final VoidCallback? onRootShellBuild;
 
   @override
   State<AgyAppShell> createState() => _AgyAppShellState();
@@ -140,7 +147,12 @@ class _AgyAppShellState extends State<AgyAppShell> {
             ),
             clipBehavior: Clip.antiAlias,
             child: ListenableBuilder(
-              listenable: widget.controller,
+              listenable: Listenable.merge([
+                widget.controller.settingsChanges,
+                widget.controller.serverChanges,
+                widget.controller.sidebarChanges,
+                widget.controller.extensionsChanges,
+              ]),
               builder: (context, _) => SettingsPage(
                 controller: widget.controller,
                 sidebarCollapsed: _sidebarCollapsed,
@@ -263,8 +275,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     return ListenableBuilder(
-      listenable: ctrl,
-      builder: (context, _) => _buildShell(context, ctrl),
+      listenable: ctrl.shellChanges,
+      builder: (context, _) {
+        widget.onRootShellBuild?.call();
+        return _buildShell(context, ctrl);
+      },
     );
   }
 
@@ -541,28 +556,38 @@ class _AgyAppShellState extends State<AgyAppShell> {
               borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
               clipBehavior: Clip.hardEdge,
               child: switch (_section) {
-                _ShellSection.chat => ChatPage(
-                  controller: ctrl,
-                  sidebarCollapsed: _sidebarCollapsed,
-                  onToggleSidebar: () =>
-                      setState(() => _sidebarCollapsed = !_sidebarCollapsed),
-                  inspectorOpen: showInspector,
-                  inspectorTab: _inspectorTab,
-                  onOpenInspectorTab: _openInspectorTab,
-                  onOpenReviewFile: _openReviewForFile,
-                  onOpenPlugins: () => setState(() {
-                    _section = _ShellSection.tools;
-                    _extensionsTab = 1;
-                  }),
+                _ShellSection.chat => ListenableBuilder(
+                  listenable: Listenable.merge([
+                    ctrl.conversationChanges,
+                    ctrl.workspaceChanges,
+                    ctrl.extensionsChanges,
+                  ]),
+                  builder: (context, _) => ChatPage(
+                    controller: ctrl,
+                    sidebarCollapsed: _sidebarCollapsed,
+                    onToggleSidebar: () =>
+                        setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+                    inspectorOpen: showInspector,
+                    inspectorTab: _inspectorTab,
+                    onOpenInspectorTab: _openInspectorTab,
+                    onOpenReviewFile: _openReviewForFile,
+                    onOpenPlugins: () => setState(() {
+                      _section = _ShellSection.tools;
+                      _extensionsTab = 1;
+                    }),
+                  ),
                 ),
-                _ShellSection.tools => ExtensionsPage(
-                  controller: ctrl,
-                  sidebarCollapsed: _sidebarCollapsed,
-                  initialTab: _extensionsTab,
-                  onToggleSidebar: () =>
-                      setState(() => _sidebarCollapsed = !_sidebarCollapsed),
-                  onBackToChat: () =>
-                      setState(() => _section = _ShellSection.chat),
+                _ShellSection.tools => ListenableBuilder(
+                  listenable: ctrl.extensionsChanges,
+                  builder: (context, _) => ExtensionsPage(
+                    controller: ctrl,
+                    sidebarCollapsed: _sidebarCollapsed,
+                    initialTab: _extensionsTab,
+                    onToggleSidebar: () =>
+                        setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+                    onBackToChat: () =>
+                        setState(() => _section = _ShellSection.chat),
+                  ),
                 ),
               },
             ),
@@ -578,15 +603,18 @@ class _AgyAppShellState extends State<AgyAppShell> {
                   panelSwitcher(inspectorSelected: false),
                   Expanded(
                     child: RepaintBoundary(
-                      child: SplitChatPane(
-                        controller: ctrl,
-                        onOpenFile: (uri) {
-                          ctrl.openFile(uri);
-                          if (!showInspector ||
-                              _inspectorTab != InspectorTab.files) {
-                            _openInspectorTab(InspectorTab.files);
-                          }
-                        },
+                      child: ListenableBuilder(
+                        listenable: ctrl.conversationChanges,
+                        builder: (context, _) => SplitChatPane(
+                          controller: ctrl,
+                          onOpenFile: (uri) {
+                            ctrl.openFile(uri);
+                            if (!showInspector ||
+                                _inspectorTab != InspectorTab.files) {
+                              _openInspectorTab(InspectorTab.files);
+                            }
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -609,40 +637,48 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 children: [
                   panelSwitcher(inspectorSelected: true),
                   Expanded(
-                    child: InspectorPanel(
-                      controller: ctrl,
-                      activeTab: _inspectorTab,
-                      isTerminalVisible: () =>
-                          _section == _ShellSection.chat &&
-                          _inspectorOpen &&
-                          _inspectorTab == InspectorTab.terminal &&
-                          !_settingsOpen &&
-                          (!_auxPanelsShareSlot ||
-                              _inspectorPreferredSplitId == ctrl.splitCascadeId),
-                      focusDiffUri: _focusDiffUri,
-                      isExpandedWidth: _inspectorExpanded,
-                      onToggleExpandWidth: () => setState(
-                        () => _inspectorExpanded = !_inspectorExpanded,
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([
+                        ctrl.conversationChanges,
+                        ctrl.workspaceChanges,
+                        ctrl.terminalChanges,
+                      ]),
+                      builder: (context, _) => InspectorPanel(
+                        controller: ctrl,
+                        activeTab: _inspectorTab,
+                        isTerminalVisible: () =>
+                            _section == _ShellSection.chat &&
+                            _inspectorOpen &&
+                            _inspectorTab == InspectorTab.terminal &&
+                            !_settingsOpen &&
+                            (!_auxPanelsShareSlot ||
+                                _inspectorPreferredSplitId ==
+                                    ctrl.splitCascadeId),
+                        focusDiffUri: _focusDiffUri,
+                        isExpandedWidth: _inspectorExpanded,
+                        onToggleExpandWidth: () => setState(
+                          () => _inspectorExpanded = !_inspectorExpanded,
+                        ),
+                        onTabChanged: (tab) =>
+                            setState(() => _inspectorTab = tab),
+                        onOpenPlugins: () => setState(() {
+                          _section = _ShellSection.tools;
+                          _extensionsTab = 1;
+                        }),
+                        onOpenSideQuestion: (cascadeId) => _openSplitConversation(
+                          ctrl,
+                          cascadeId,
+                          isSideQuestion: true,
+                        ),
+                        onNewSideQuestion: () {
+                          setState(() {
+                            _section = _ShellSection.chat;
+                            _inspectorPreferredSplitId = null;
+                          });
+                          ctrl.askSideQuestion('');
+                        },
+                        onClose: () => setState(() => _inspectorOpen = false),
                       ),
-                      onTabChanged: (tab) =>
-                          setState(() => _inspectorTab = tab),
-                      onOpenPlugins: () => setState(() {
-                        _section = _ShellSection.tools;
-                        _extensionsTab = 1;
-                      }),
-                      onOpenSideQuestion: (cascadeId) => _openSplitConversation(
-                        ctrl,
-                        cascadeId,
-                        isSideQuestion: true,
-                      ),
-                      onNewSideQuestion: () {
-                        setState(() {
-                          _section = _ShellSection.chat;
-                          _inspectorPreferredSplitId = null;
-                        });
-                        ctrl.askSideQuestion('');
-                      },
-                      onClose: () => setState(() => _inspectorOpen = false),
                     ),
                   ),
                 ],

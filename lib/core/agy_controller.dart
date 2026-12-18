@@ -16,6 +16,16 @@ import 'update_checker.dart';
 
 enum FilePreviewKind { text, markdown, notebook, image, binary }
 
+enum _Slice {
+  server,
+  settings,
+  conversation,
+  workspace,
+  terminal,
+  extensions,
+  sidebar,
+}
+
 const Set<String> _kImageExtensions = {
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
 };
@@ -138,7 +148,7 @@ class AgyController extends ChangeNotifier {
   Stream<FileSystemEvent> Function(Directory)? debugSettingsWatcher;
   bool _disposed = false;
   bool _inTray = false;
-  bool _dirtyWhileInTray = false;
+  final _dirtyWhileInTray = <_Slice>{};
   static const MethodChannel _trayChannel = MethodChannel('agy_client/tray');
   int _rpcSeq = 0;
   final Map<String, ({Completer<Map<String, dynamic>> completer, Timer timer})>
@@ -221,6 +231,20 @@ class AgyController extends ChangeNotifier {
   final Map<String, List<PendingAttachment>> _draftAttachments = {};
   final Map<String, int> _draftRevisions = {};
   final ChangeNotifier _draftChanges = ChangeNotifier();
+  final ChangeNotifier _shellChanges = ChangeNotifier();
+  final _sliceChanges = {
+    for (final slice in _Slice.values) slice: ChangeNotifier(),
+  };
+  String? _notifiedError;
+
+  Listenable get serverChanges => _sliceChanges[_Slice.server]!;
+  Listenable get settingsChanges => _sliceChanges[_Slice.settings]!;
+  Listenable get conversationChanges => _sliceChanges[_Slice.conversation]!;
+  Listenable get workspaceChanges => _sliceChanges[_Slice.workspace]!;
+  Listenable get terminalChanges => _sliceChanges[_Slice.terminal]!;
+  Listenable get extensionsChanges => _sliceChanges[_Slice.extensions]!;
+  Listenable get sidebarChanges => _sliceChanges[_Slice.sidebar]!;
+  Listenable get shellChanges => _shellChanges;
   int _newDraftRevision = 0;
   final Map<String, ({String status, bool idle})> _conversationRunStates = {};
   bool _activeOpenElsewhere = false;
@@ -448,7 +472,7 @@ class AgyController extends ChangeNotifier {
 
   void selectSplitModel(ModelOption model) {
     _splitSelectedModel = model;
-    notifyListeners();
+    _notify({_Slice.conversation});
   }
   bool get loadingConversation => _loadingConversation;
   List<QueuedChatMessage> get queuedMessages => _messagesFor(_activeCascadeId);
@@ -464,12 +488,30 @@ class AgyController extends ChangeNotifier {
       ];
 
   @override
-  void notifyListeners() {
+  void notifyListeners() => _notify(_Slice.values.toSet());
+
+  void _notify(Set<_Slice> slices, {bool shellVisible = false}) {
     if (_disposed) return;
-    _activeStepsCache = null;
-    _splitStepsCache = null;
-    _visibleProjectsCache = null;
-    super.notifyListeners();
+    if (slices.contains(_Slice.conversation)) {
+      _activeStepsCache = null;
+      _splitStepsCache = null;
+    }
+    if (slices.contains(_Slice.sidebar)) _visibleProjectsCache = null;
+    // Errors can surface during an operation that also changes a pane.
+    final errorChanged = _notifiedError != _lastError;
+    _notifiedError = _lastError;
+    final notifyShell = shellVisible ||
+        errorChanged ||
+        slices.contains(_Slice.server) ||
+        slices.contains(_Slice.settings) ||
+        slices.contains(_Slice.sidebar);
+    for (final slice in slices) {
+      _sliceChanges[slice]!.notifyListeners();
+    }
+    if (notifyShell) _shellChanges.notifyListeners();
+    if (notifyShell || slices.any((slice) => slice != _Slice.conversation)) {
+      super.notifyListeners();
+    }
   }
 
   String get activeRunStatus => _stateFor(_activeCascadeId).status;
@@ -595,15 +637,15 @@ class AgyController extends ChangeNotifier {
       try {
         PaintingBinding.instance.imageCache.clear();
       } catch (_) {}
-      notifyListeners();
+      _notify({}, shellVisible: true);
     } else {
       if (activeIsCloud && _activeCascadeId != null) {
         _ensureCloudSyncTimer(_activeCascadeId!);
       }
-      final hadUpdates = _dirtyWhileInTray;
-      _dirtyWhileInTray = false;
-      notifyListeners();
-      if (hadUpdates && _activeCascadeId != null) {
+      final pending = Set<_Slice>.of(_dirtyWhileInTray);
+      _dirtyWhileInTray.clear();
+      _notify(pending, shellVisible: true);
+      if (pending.isNotEmpty && _activeCascadeId != null) {
         unawaited(refreshActiveDiffs());
       }
     }
@@ -646,6 +688,7 @@ class AgyController extends ChangeNotifier {
       _draftTexts[key] = text;
     }
     _draftChanges.notifyListeners();
+    _notify({_Slice.conversation});
   }
 
   List<PendingAttachment> getDraftAttachments(String? cascadeId) =>
@@ -665,6 +708,7 @@ class AgyController extends ChangeNotifier {
       _draftAttachments[key] = List.of(items);
     }
     _draftChanges.notifyListeners();
+    _notify({_Slice.conversation});
   }
 
   void clearDraft(String? cascadeId, {bool split = false}) {
@@ -674,6 +718,7 @@ class AgyController extends ChangeNotifier {
     final attachments = split ? null : _draftAttachments.remove(key);
     if (!_disposed && (text != null || attachments != null)) {
       _draftChanges.notifyListeners();
+      _notify({_Slice.conversation});
     }
   }
 
@@ -857,7 +902,7 @@ class AgyController extends ChangeNotifier {
 
   void dismissBackendUpdateBanner() {
     _backendUpdateBannerDismissed = true;
-    notifyListeners();
+    _notify({_Slice.server});
   }
 
   Directory? get managedBackendsOverrideDir {
@@ -891,7 +936,7 @@ class AgyController extends ChangeNotifier {
     if (_checkingBackendUpdates || _serverStatus.isStarting) return;
     final request = ++_backendUpdateRequest;
     _checkingBackendUpdates = true;
-    notifyListeners();
+    _notify({_Slice.server});
     final binaryPath = _serverStatus.isError ? null : activeBackendBinaryPath;
     try {
       final status = await checkAntigravityBackendUpdates(
@@ -923,7 +968,7 @@ class AgyController extends ChangeNotifier {
     } finally {
       if (!_disposed && request == _backendUpdateRequest) {
         _checkingBackendUpdates = false;
-        notifyListeners();
+        _notify({_Slice.server});
       }
     }
   }
@@ -958,7 +1003,7 @@ class AgyController extends ChangeNotifier {
     _installingBackendVersion = release.version;
     _backendInstallStage = 'Preparing v${release.version}…';
     _backendInstallProgress = 0.0;
-    notifyListeners();
+    _notify({_Slice.server});
     try {
       final installedPath = await installLanguageServerVersion(
         release,
@@ -967,7 +1012,7 @@ class AgyController extends ChangeNotifier {
           if (_disposed) return;
           _backendInstallStage = stage;
           _backendInstallProgress = progress;
-          notifyListeners();
+          _notify({_Slice.server});
         },
       );
       if (_disposed) return;
@@ -978,7 +1023,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (!_disposed) {
         _lastError = 'Failed to install language_server v${release.version}: $e';
-        notifyListeners();
+        _notify({});
       }
     } finally {
       _applyingBackendUpdate = false;
@@ -986,7 +1031,7 @@ class AgyController extends ChangeNotifier {
       _backendInstallStage = '';
       _backendInstallProgress = null;
       if (!_disposed) {
-        notifyListeners();
+        _notify({_Slice.server});
       }
     }
   }
@@ -1000,7 +1045,7 @@ class AgyController extends ChangeNotifier {
     }
 
     _applyingBackendUpdate = true;
-    notifyListeners();
+    _notify({_Slice.server});
     try {
       final targetUrl = _backendUpdateStatus.downloadUrl.isNotEmpty
           ? _backendUpdateStatus.downloadUrl
@@ -1012,10 +1057,10 @@ class AgyController extends ChangeNotifier {
       );
     } catch (e) {
       _lastError = 'Failed to open Antigravity download page: $e';
-      notifyListeners();
+      _notify({});
     } finally {
       _applyingBackendUpdate = false;
-      notifyListeners();
+      _notify({_Slice.server});
     }
   }
 
@@ -1025,10 +1070,10 @@ class AgyController extends ChangeNotifier {
     _noticeTimer = Timer(const Duration(seconds: 6), () {
       if (!_disposed) {
         _inAppNotice = null;
-        notifyListeners();
+        _notify({}, shellVisible: true);
       }
     });
-    notifyListeners();
+    _notify({}, shellVisible: true);
   }
 
   Future<void> openBackendChangelog() async {
@@ -1039,13 +1084,13 @@ class AgyController extends ChangeNotifier {
 
   void clearError() {
     _lastError = null;
-    notifyListeners();
+    _notify({});
   }
 
   void clearInAppNotice() {
     _noticeTimer?.cancel();
     _inAppNotice = null;
-    notifyListeners();
+    _notify({}, shellVisible: true);
   }
 
   void _triggerNotification({
@@ -1065,10 +1110,10 @@ class AgyController extends ChangeNotifier {
     _noticeTimer = Timer(const Duration(seconds: 6), () {
       if (!_disposed) {
         _inAppNotice = null;
-        notifyListeners();
+        _notify({}, shellVisible: true);
       }
     });
-    notifyListeners();
+    _notify({}, shellVisible: true);
   }
 
   void triggerTestNotification() {
@@ -1080,10 +1125,10 @@ class AgyController extends ChangeNotifier {
     _noticeTimer = Timer(const Duration(seconds: 4), () {
       if (!_disposed) {
         _inAppNotice = null;
-        notifyListeners();
+        _notify({}, shellVisible: true);
       }
     });
-    notifyListeners();
+    _notify({}, shellVisible: true);
   }
 
   File? _geminiConfigFile() {
@@ -1126,7 +1171,7 @@ class AgyController extends ChangeNotifier {
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
     if (jsonEncode(settings.toJsonPatch()) == jsonEncode(_geminiUserSettings.toJsonPatch())) return;
     _geminiUserSettings = settings;
-    notifyListeners();
+    _notify({_Slice.settings});
   }
 
   Future<void> updateGeminiUserSettings(GeminiUserSettings next) {
@@ -1191,7 +1236,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed) return;
       _lastError = 'Failed to save ~/.gemini/config/config.json: $e';
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -1215,7 +1260,7 @@ class AgyController extends ChangeNotifier {
           .where((s) => s.isNotEmpty)
           .toList();
       _wslDistros = distros;
-      notifyListeners();
+      _notify({_Slice.settings});
     } catch (_) {}
   }
 
@@ -1226,7 +1271,7 @@ class AgyController extends ChangeNotifier {
         buildWslTerminalCommand(distro, useWindowsTerminal: false);
     if (wtCmd == null || fallbackCmd == null) {
       _lastError = 'Invalid WSL distribution name: $distro';
-      notifyListeners();
+      _notify({});
       return;
     }
     try {
@@ -1236,7 +1281,7 @@ class AgyController extends ChangeNotifier {
         await Process.start(fallbackCmd.executable, fallbackCmd.arguments);
       } catch (e) {
         _lastError = 'Could not launch WSL terminal for $distro: $e';
-        notifyListeners();
+        _notify({});
       }
     }
   }
@@ -1247,7 +1292,7 @@ class AgyController extends ChangeNotifier {
       await Process.start('explorer.exe', ['\\\\wsl.localhost\\$distro']);
     } catch (e) {
       _lastError = 'Could not open WSL folder for $distro: $e';
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -1301,7 +1346,7 @@ class AgyController extends ChangeNotifier {
         _watchSettingsFile(geminiConfig, () => unawaited(loadGeminiUserSettings()));
       }
     }
-    notifyListeners();
+    _notify({_Slice.server, _Slice.settings});
 
     if (_backend.isNativeLoaded && _settings.autoStartServer && !_serverStatus.isRunning) {
       final hasLocalBinary = activeBackendBinaryPath != null &&
@@ -1385,6 +1430,7 @@ class AgyController extends ChangeNotifier {
 
   void startServer({String? binaryPath}) {
     _lastError = null;
+    final slices = {_Slice.server};
     final active = activeAccount;
     try {
       _backend.startServerAsync(
@@ -1404,16 +1450,23 @@ class AgyController extends ChangeNotifier {
       _clearTransientRunState();
       _clearPendingRpcs('Server restarted');
       _resetTerminals();
-      _applyServerStatus(_backend.getServerStatus());
+      slices.addAll({
+        _Slice.conversation,
+        _Slice.sidebar,
+        _Slice.workspace,
+        _Slice.terminal,
+      });
+      _applyServerStatus(_backend.getServerStatus(), slices);
       _scheduleNextPoll();
     } catch (e) {
       _switchingBackendPath = null;
       _lastError = e.toString();
     }
-    notifyListeners();
+    _notify(slices);
   }
 
   void stopServer() {
+    final slices = {_Slice.server};
     try {
       final status = _backend.stopServerAsync();
       _serverContext++;
@@ -1427,15 +1480,22 @@ class AgyController extends ChangeNotifier {
       _clearTransientRunState();
       _resetTerminals();
       _clearPendingRpcs('Server stopped');
-      _applyServerStatus(status);
+      slices.addAll({
+        _Slice.conversation,
+        _Slice.sidebar,
+        _Slice.workspace,
+        _Slice.terminal,
+      });
+      _applyServerStatus(status, slices);
       _scheduleNextPoll();
     } catch (e) {
       _lastError = e.toString();
     }
-    notifyListeners();
+    _notify(slices);
   }
 
-  void _applyServerStatus(ServerStatus status) {
+  void _applyServerStatus(ServerStatus status, Set<_Slice> slices) {
+    slices.add(_Slice.server);
     final previous = _serverStatus;
     final serverChanged = previous.isRunning &&
         (!status.isRunning || previous.pid != status.pid || previous.port != status.port);
@@ -1449,6 +1509,12 @@ class AgyController extends ChangeNotifier {
       _resetTerminals();
       _resetWorkspaceWatch();
       _clearTransientRunState();
+      slices.addAll({
+        _Slice.conversation,
+        _Slice.sidebar,
+        _Slice.workspace,
+        _Slice.terminal,
+      });
       _clearPendingRpcs(
         status.lastError?.isNotEmpty == true
             ? status.lastError!
@@ -1456,6 +1522,7 @@ class AgyController extends ChangeNotifier {
       );
     } else if (!status.isRunning) {
       _clearTransientRunState();
+      slices.addAll({_Slice.conversation, _Slice.sidebar, _Slice.workspace});
     }
     final newlyRunning = status.isRunning &&
         (!previous.isRunning || serverChanged || _serverProfileId == null ||
@@ -1505,7 +1572,7 @@ class AgyController extends ChangeNotifier {
       return true;
     } catch (e) {
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
       return false;
     }
   }
@@ -1583,7 +1650,7 @@ class AgyController extends ChangeNotifier {
       final error = 'Could not load client settings: $e';
       if (_lastError == error) return;
       _lastError = error;
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -1614,7 +1681,9 @@ class AgyController extends ChangeNotifier {
       _invalidateBackendUpdateCheck();
       _refreshLocalBackendsState();
     }
-    if (notify) notifyListeners();
+    if (notify) {
+      _notify({_Slice.settings, if (backendPathsChanged) _Slice.server});
+    }
   }
 
   Future<Map<String, dynamic>> rpc(
@@ -1758,13 +1827,12 @@ class AgyController extends ChangeNotifier {
   void _applyPolledEvents(List<CoreEvent> events) {
     if (events.isEmpty) return;
 
-    var shouldNotify = false;
+    final slices = <_Slice>{};
     for (final ev in events) {
       switch (ev.type) {
         case 'serverStatus':
           final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
-          _applyServerStatus(ServerStatus.fromJson(rawStatus));
-          shouldNotify = true;
+          _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
 
         case 'rpcResult':
           final rid = ev.raw['requestId']?.toString() ?? '';
@@ -1791,8 +1859,7 @@ class AgyController extends ChangeNotifier {
           final payload = ev.raw['payload'];
           if (payload is Map<String, dynamic>) {
             _retryDelays.remove(streamId);
-            _handleStreamMessage(streamId, payload);
-            shouldNotify = true;
+            _handleStreamMessage(streamId, payload, slices);
           }
 
         case 'streamClosed':
@@ -1808,7 +1875,7 @@ class AgyController extends ChangeNotifier {
           }
           if (err != null && err.isNotEmpty) {
             _appendLog('[stream] $streamId closed: $err');
-            shouldNotify = true;
+            slices.add(_Slice.server);
           }
 
         case 'openExternalUrl':
@@ -1816,7 +1883,7 @@ class AgyController extends ChangeNotifier {
           if (_loginInProgress && url.isNotEmpty && _loginUrl == null) {
             _loginUrl = url;
             unawaited(_launchExternalUrl(url));
-            shouldNotify = true;
+            slices.add(_Slice.server);
           }
 
         case 'logLine':
@@ -1825,12 +1892,10 @@ class AgyController extends ChangeNotifier {
       }
     }
 
-    if (shouldNotify) {
-      if (_inTray) {
-        _dirtyWhileInTray = true;
-      } else {
-        notifyListeners();
-      }
+    if (_inTray) {
+      _dirtyWhileInTray.addAll(slices);
+    } else if (slices.isNotEmpty) {
+      _notify(slices);
     }
   }
 
@@ -1852,7 +1917,7 @@ class AgyController extends ChangeNotifier {
     final context = _serverContext;
     final workspaceGeneration = _workspaceGeneration;
     _busy = true;
-    notifyListeners();
+    _notify({_Slice.server});
     try {
       await Future.wait([
         refreshAuthAndProfile(),
@@ -1924,7 +1989,7 @@ class AgyController extends ChangeNotifier {
     } finally {
       if (context == _serverContext) {
         _busy = false;
-        notifyListeners();
+        _notify({_Slice.server});
       }
     }
   }
@@ -1939,7 +2004,7 @@ class AgyController extends ChangeNotifier {
     if (!_serverStatus.isRunning || _refreshingQuota) return;
     final context = _serverContext;
     _refreshingQuota = true;
-    notifyListeners();
+    _notify({_Slice.server});
     try {
       final quota = await rpc('RetrieveUserQuotaSummary', {
         if (forceRefresh) 'forceRefresh': true,
@@ -1955,7 +2020,7 @@ class AgyController extends ChangeNotifier {
     } catch (_) {} finally {
       if (context == _serverContext) {
         _refreshingQuota = false;
-        notifyListeners();
+        _notify({_Slice.server});
       }
     }
   }
@@ -2016,7 +2081,7 @@ class AgyController extends ChangeNotifier {
             .toList();
       } catch (_) {}
       if (_disposed || context != _serverContext || profileId != _serverProfileId) return;
-      notifyListeners();
+      _notify({_Slice.server});
 
       if (_autoLoginProfileId == activeAccount.id) {
         _autoLoginProfileId = null;
@@ -2151,6 +2216,16 @@ class AgyController extends ChangeNotifier {
     _sidecars = const [];
 
     startServer();
+    if (!_disposed) {
+      _draftChanges.notifyListeners();
+      _notify({
+        _Slice.settings,
+        _Slice.conversation,
+        _Slice.sidebar,
+        _Slice.workspace,
+        _Slice.extensions,
+      });
+    }
   }
 
   /// Creates a new isolated local account profile and opens Google OAuth once
@@ -2203,7 +2278,7 @@ class AgyController extends ChangeNotifier {
   Future<void> startLogin({String? loginHintEmail}) async {
     if (!_serverStatus.isRunning) {
       _lastError = 'Start language_server first before signing in.';
-      notifyListeners();
+      _notify({});
       return;
     }
     final attempt = ++_loginAttempt;
@@ -2218,7 +2293,7 @@ class AgyController extends ChangeNotifier {
     _loginInProgress = true;
     _loginUrl = null;
     _lastError = null;
-    notifyListeners();
+    _notify({_Slice.server});
 
     try {
       unawaited(
@@ -2232,7 +2307,7 @@ class AgyController extends ChangeNotifier {
           _authStatus = AuthStatus.fromAuthResult(resp);
           _loginInProgress = false;
           _loginUrl = null;
-          notifyListeners();
+          _notify({_Slice.server});
           await Future.wait([
             refreshAuthAndProfile(),
             refreshModels(),
@@ -2247,7 +2322,7 @@ class AgyController extends ChangeNotifier {
             _lastError = msg;
           }
           unawaited(refreshAuthAndProfile());
-          notifyListeners();
+          _notify({_Slice.server});
         }),
       );
 
@@ -2272,7 +2347,7 @@ class AgyController extends ChangeNotifier {
               finalUrl = parsed.replace(queryParameters: nextParams).toString();
             }
             _loginUrl = finalUrl;
-            notifyListeners();
+            _notify({_Slice.server});
             await _launchExternalUrl(finalUrl);
             break;
           }
@@ -2282,7 +2357,7 @@ class AgyController extends ChangeNotifier {
       if (!isCurrent()) return;
       _loginInProgress = false;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({_Slice.server});
     }
   }
 
@@ -2302,7 +2377,7 @@ class AgyController extends ChangeNotifier {
     _autoLoginProfileId = null;
     _loginInProgress = false;
     _loginUrl = null;
-    notifyListeners();
+    _notify({_Slice.server});
     if (_serverStatus.isRunning) {
       try {
         await rpc('CancelLogin');
@@ -2329,7 +2404,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -2340,11 +2415,11 @@ class AgyController extends ChangeNotifier {
       await rpc('AuthLogout');
       if (_disposed || context != _serverContext) return;
       _authStatus = const AuthStatus();
-      notifyListeners();
+      _notify({_Slice.server});
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -2368,7 +2443,7 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(ModelModeOption.fromJson)
           .toList();
-      notifyListeners();
+      _notify({_Slice.settings});
     } catch (_) {
       if (_disposed || context != _serverContext) return;
       try {
@@ -2379,14 +2454,14 @@ class AgyController extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(ModelOption.fromJson)
             .toList();
-        notifyListeners();
+        _notify({_Slice.settings});
       } catch (_) {}
     }
   }
 
   void setPlannerMode(String mode) {
     _plannerMode = mode;
-    notifyListeners();
+    _notify({_Slice.conversation});
   }
 
   void setExecutionMode(String mode) {
@@ -2403,7 +2478,7 @@ class AgyController extends ChangeNotifier {
     if (proj != null && proj.workspaceUris.isNotEmpty) {
       unawaited(openWorkspace(proj.workspaceUris.first));
     }
-    notifyListeners();
+    _notify({_Slice.conversation}, shellVisible: true);
   }
 
   Future<void> createProjectFromFolder(String folderPathOrUri, {String? name}) async {
@@ -2469,6 +2544,7 @@ class AgyController extends ChangeNotifier {
               .firstOrNull;
           if (created != null) {
             _projects = [created, ..._projects.where((project) => project.id != createdId)];
+            _notify({_Slice.sidebar});
           }
         } catch (_) {}
       }
@@ -2496,12 +2572,12 @@ class AgyController extends ChangeNotifier {
       if (_draftProject?.id == projectId) {
         _draftProject = null;
       }
-      notifyListeners();
+      _notify({_Slice.sidebar, _Slice.conversation});
       await refreshConversations();
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -2513,7 +2589,7 @@ class AgyController extends ChangeNotifier {
     if (saveAsGlobal) {
       _globalPermissionPreset = preset;
     }
-    notifyListeners();
+    _notify({_Slice.conversation, if (saveAsGlobal) _Slice.settings});
     if (saveAsGlobal && _serverStatus.isRunning) {
       final context = _serverContext;
       try {
@@ -2523,7 +2599,7 @@ class AgyController extends ChangeNotifier {
       } catch (e) {
         if (_disposed || context != _serverContext) return;
         _lastError = e.toString();
-        notifyListeners();
+        _notify({});
       }
     }
   }
@@ -2866,11 +2942,11 @@ class AgyController extends ChangeNotifier {
           );
         }
       }
-      notifyListeners();
+      _notify({_Slice.sidebar, _Slice.conversation});
     } catch (e) {
       if (!current()) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -2967,7 +3043,7 @@ class AgyController extends ChangeNotifier {
       }
       if (changed) {
         unawaited(_loadGeneratorMetadata(cascadeId));
-        notifyListeners();
+        _notify({_Slice.conversation});
       }
     } catch (_) {}
   }
@@ -3049,7 +3125,7 @@ class AgyController extends ChangeNotifier {
           turnObserved: true,
         );
       }
-      if (changed) notifyListeners();
+      if (changed) _notify({_Slice.conversation});
     } catch (_) {}
   }
 
@@ -3064,7 +3140,7 @@ class AgyController extends ChangeNotifier {
     _splitCascadeId = cascadeId;
     _splitIsSideQuestion = isSideQuestion;
     _splitSteps.clear();
-    notifyListeners();
+    _notify({_Slice.conversation}, shellVisible: true);
 
     final startEpoch = _agentStateEpochFor(cascadeId);
     _watchConversation(cascadeId, split: true);
@@ -3103,7 +3179,7 @@ class AgyController extends ChangeNotifier {
           turnObserved: true,
         );
       }
-      notifyListeners();
+      _notify({_Slice.conversation});
     } catch (_) {}
   }
 
@@ -3114,7 +3190,7 @@ class AgyController extends ChangeNotifier {
     _splitCascadeId = null;
     _splitIsSideQuestion = false;
     _splitSteps.clear();
-    if (notify) notifyListeners();
+    if (notify) _notify({_Slice.conversation}, shellVisible: true);
   }
 
   Future<void> cancelSplitRun() async {
@@ -3126,7 +3202,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -3217,7 +3293,7 @@ class AgyController extends ChangeNotifier {
       queue.messages.add(
         QueuedChatMessage._(cascadeId, text, const [], request),
       );
-      notifyListeners();
+      _notify({_Slice.conversation});
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
@@ -3262,7 +3338,7 @@ class AgyController extends ChangeNotifier {
       if (_splitSelectionRevision == selection) {
         await openSplitConversation(newId, isSideQuestion: true);
       } else {
-        notifyListeners();
+        _notify({_Slice.conversation});
       }
       if (!_disposed &&
           context == _serverContext &&
@@ -3278,7 +3354,7 @@ class AgyController extends ChangeNotifier {
         return false;
       }
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
       return false;
     }
   }
@@ -3350,7 +3426,7 @@ class AgyController extends ChangeNotifier {
     _activeContextUsage = null;
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
-    notifyListeners();
+    _notify({_Slice.conversation}, shellVisible: true);
     _scheduleNextPoll();
 
     // Subscribe to live agent state stream.
@@ -3397,7 +3473,7 @@ class AgyController extends ChangeNotifier {
     if (activeIsCloud) {
       _ensureCloudSyncTimer(cascadeId);
     }
-    notifyListeners();
+    _notify({_Slice.conversation});
   }
 
   Future<void> _loadGeneratorMetadata(String cascadeId) async {
@@ -3418,7 +3494,7 @@ class AgyController extends ChangeNotifier {
       }
       final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
       _ingestGeneratorMetadatas(list);
-      notifyListeners();
+      _notify({_Slice.conversation});
     } catch (_) {}
   }
 
@@ -3469,7 +3545,7 @@ class AgyController extends ChangeNotifier {
       return;
     }
     _pruneMessageQueue(id, queue);
-    notifyListeners();
+    _notify({_Slice.conversation});
     unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -3484,7 +3560,7 @@ class AgyController extends ChangeNotifier {
       return;
     }
     message._error = null;
-    notifyListeners();
+    _notify({_Slice.conversation});
     unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -3714,14 +3790,14 @@ class AgyController extends ChangeNotifier {
       message._error = error.toString();
     }
     _pruneMessageQueue(id, queue);
-    notifyListeners();
+    _notify({_Slice.conversation});
     if (error == null) unawaited(_dispatchQueuedMessage(id));
   }
 
   void dismissOpenElsewhereBanner() {
     if (_openElsewhereDismissed) return;
     _openElsewhereDismissed = true;
-    notifyListeners();
+    _notify({_Slice.conversation});
   }
 
   Future<void> reloadActiveConversation() async {
@@ -3755,7 +3831,7 @@ class AgyController extends ChangeNotifier {
     _activeExecutionStatus = '';
     _lastWaitingStepIndex = -1;
     if (!preserveDraft) clearDraft(null);
-    notifyListeners();
+    _notify({_Slice.conversation}, shellVisible: true);
   }
 
   Future<String?> createNewConversation({String? workspaceUri}) async {
@@ -3838,7 +3914,7 @@ class AgyController extends ChangeNotifier {
         return null;
       }
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
       return null;
     }
   }
@@ -3863,13 +3939,13 @@ class AgyController extends ChangeNotifier {
     var cascadeId = selectedId;
     if (cascadeId == null) {
       if (!_startingConversations.add(sourceDraft._key)) return;
-      notifyListeners();
+      _notify({_Slice.conversation});
       try {
         cascadeId = await createNewConversation();
       } finally {
         if (sourceDraft._accountRevision == _conversationAccountRevision) {
           _startingConversations.remove(sourceDraft._key);
-          notifyListeners();
+          _notify({_Slice.conversation});
         }
       }
       if (_disposed ||
@@ -3909,7 +3985,7 @@ class AgyController extends ChangeNotifier {
         (wasActivelyGenerating || _messageQueues.containsKey(cascadeId))) {
       final queue = _messageQueues.putIfAbsent(cascadeId, _ConversationMessageQueue.new);
       queue.messages.add(QueuedChatMessage._(cascadeId, trimmed, staged, request));
-      notifyListeners();
+      _notify({_Slice.conversation});
       unawaited(_dispatchQueuedMessage(cascadeId));
       return;
     }
@@ -3955,7 +4031,7 @@ class AgyController extends ChangeNotifier {
       }
     }
     _pruneMessageQueue(cascadeId, queue);
-    notifyListeners();
+    _notify({_Slice.conversation});
     if (error == null) unawaited(_dispatchQueuedMessage(cascadeId));
   }
 
@@ -4044,7 +4120,7 @@ class AgyController extends ChangeNotifier {
         if (attachments.isNotEmpty)
           'media': [for (final attachment in attachments) attachment.toMediaJson()],
       });
-      notifyListeners();
+      _notify({_Slice.conversation});
       _scheduleNextPoll();
       final rpcResp = await response;
       if (!_disposed &&
@@ -4111,7 +4187,7 @@ class AgyController extends ChangeNotifier {
         return false;
       }
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
       return false;
     }
   }
@@ -4151,7 +4227,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4180,7 +4256,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4207,7 +4283,7 @@ class AgyController extends ChangeNotifier {
       _conversations = _conversations.where((c) => c.cascadeId != cascadeId).toList();
       if (_splitCascadeId == cascadeId) closeSplitConversation();
       if (_activeCascadeId == cascadeId) startNewDraft(preserveDraft: true);
-      notifyListeners();
+      _notify({_Slice.sidebar, _Slice.conversation});
       await refreshConversations();
     } catch (e) {
       if (_disposed ||
@@ -4216,7 +4292,7 @@ class AgyController extends ChangeNotifier {
         return;
       }
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4254,7 +4330,7 @@ class AgyController extends ChangeNotifier {
         return;
       }
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4274,7 +4350,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return null;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
       return null;
     }
   }
@@ -4298,7 +4374,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4321,7 +4397,7 @@ class AgyController extends ChangeNotifier {
           .map(FileDiffItem.fromJson)
           .where((d) => !d.isNoop)
           .toList();
-      notifyListeners();
+      _notify({_Slice.workspace});
     } catch (_) {}
   }
 
@@ -4331,7 +4407,7 @@ class AgyController extends ChangeNotifier {
       return false;
     }
     message._editing = true;
-    notifyListeners();
+    _notify({_Slice.conversation});
     return true;
   }
 
@@ -4348,7 +4424,7 @@ class AgyController extends ChangeNotifier {
       message._error = null;
     }
     message._editing = false;
-    notifyListeners();
+    _notify({_Slice.conversation});
     unawaited(_dispatchQueuedMessage(id));
   }
 
@@ -4365,7 +4441,7 @@ class AgyController extends ChangeNotifier {
       await Process.start(exe, args, mode: ProcessStartMode.detached);
     } catch (e) {
       _lastError = 'Failed to open new window: $e';
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4525,12 +4601,12 @@ class AgyController extends ChangeNotifier {
           _openedFileSizeBytes = replacement.length;
         }
       }
-      notifyListeners();
+      _notify({_Slice.workspace});
       await refreshActiveDiffs();
       return true;
     } catch (e) {
       _lastError = 'Failed to revert ${diff.displayName}: $e';
-      notifyListeners();
+      _notify({});
       return false;
     }
   }
@@ -4569,7 +4645,7 @@ class AgyController extends ChangeNotifier {
             .toList();
       } catch (_) {}
       if (_disposed || context != _serverContext) return;
-      notifyListeners();
+      _notify({_Slice.workspace, _Slice.conversation});
     } catch (_) {}
   }
 
@@ -4632,7 +4708,7 @@ class AgyController extends ChangeNotifier {
         {'workspaceUri': uri},
       );
     }
-    notifyListeners();
+    _notify({_Slice.workspace});
   }
 
   Future<void> loadDirectory(String dirUri) async {
@@ -4642,7 +4718,7 @@ class AgyController extends ChangeNotifier {
     final generation = _workspaceGeneration;
     if (_currentDirUri != dirUri) _dirEntries = const [];
     _currentDirUri = dirUri;
-    notifyListeners();
+    _notify({_Slice.workspace});
     bool isCurrent() => !_disposed &&
         context == _serverContext &&
         request == _directoryRequest &&
@@ -4662,11 +4738,11 @@ class AgyController extends ChangeNotifier {
           return a.name.toLowerCase().compareTo(b.name.toLowerCase());
         });
       _dirEntries = entries;
-      notifyListeners();
+      _notify({_Slice.workspace});
     } catch (e) {
       if (!isCurrent()) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4726,7 +4802,7 @@ class AgyController extends ChangeNotifier {
       _openedFileRemote = false;
       _openedFileKind = kind;
       _openedFileSizeBytes = sizeBytes;
-      notifyListeners();
+      _notify({_Slice.workspace});
       return;
     }
 
@@ -4784,7 +4860,7 @@ class AgyController extends ChangeNotifier {
       }
       _openedFileKind = kind;
       _openedFileSizeBytes = sizeBytes ?? text.length;
-      notifyListeners();
+      _notify({_Slice.workspace});
     } catch (e) {
       if (_disposed ||
           request != _openRequest ||
@@ -4792,7 +4868,7 @@ class AgyController extends ChangeNotifier {
         return;
       }
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -4808,7 +4884,7 @@ class AgyController extends ChangeNotifier {
       target: _openedFileTarget,
       remote: _openedFileRemote,
     );
-    notifyListeners();
+    _notify({_Slice.workspace});
   }
 
   Future<void> saveOpenedFile() async {
@@ -4823,7 +4899,7 @@ class AgyController extends ChangeNotifier {
     }
     _savingTargets.add(writeTarget);
     final serverContext = _serverContext;
-    notifyListeners();
+    _notify({_Slice.workspace});
     try {
       final path = fileUriToPath(uri);
       final file = File(path);
@@ -4869,7 +4945,7 @@ class AgyController extends ChangeNotifier {
     } finally {
       _savingFiles.remove(key);
       _savingTargets.remove(writeTarget);
-      notifyListeners();
+      _notify({_Slice.workspace});
     }
   }
 
@@ -4929,7 +5005,7 @@ class AgyController extends ChangeNotifier {
       remote: comparison.remote,
     );
     _fileConflicts.remove(key);
-    notifyListeners();
+    _notify({_Slice.workspace});
   }
 
   Future<void> searchFilesInWorkspace(String query) async {
@@ -4939,7 +5015,7 @@ class AgyController extends ChangeNotifier {
     final trimmedQuery = query.trim();
     if (ws == null || trimmedQuery.isEmpty || !_serverStatus.isRunning) {
       _searchResults = const [];
-      notifyListeners();
+      _notify({_Slice.workspace});
       return;
     }
     List<String> results = const [];
@@ -4961,7 +5037,7 @@ class AgyController extends ChangeNotifier {
       return;
     }
     _searchResults = results;
-    notifyListeners();
+    _notify({_Slice.workspace});
   }
 
   bool isCurrentVcsSnapshot(VcsState snapshot) =>
@@ -4992,7 +5068,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (!_disposed && context == _serverContext) {
         _lastError = e.toString();
-        notifyListeners();
+        _notify({});
       }
       return false;
     }
@@ -5020,7 +5096,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (!_disposed && context == _serverContext) {
         _lastError = e.toString();
-        notifyListeners();
+        _notify({});
       }
       return false;
     }
@@ -5033,6 +5109,7 @@ class AgyController extends ChangeNotifier {
     final context = _serverContext;
     final generation = _workspaceGeneration;
     _lastError = null;
+    _notify({});
     try {
       await rpc('GitCommit', {
         'workspaceUri': ws,
@@ -5044,7 +5121,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (!_disposed && context == _serverContext) {
         _lastError = e.toString();
-        notifyListeners();
+        _notify({});
       }
       return false;
     }
@@ -5061,7 +5138,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return null;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
       return null;
     }
   }
@@ -5167,7 +5244,7 @@ class AgyController extends ChangeNotifier {
         workspace == _activeRepoFsPath &&
         op == _gitWorkingTreeOp;
     _gitWorkingTreeBusy = true;
-    notifyListeners();
+    _notify({_Slice.workspace});
     try {
       final repo = await _resolveGitRoot(workspace);
       if (!isCurrent()) return (ok: false, output: 'The Git repository changed');
@@ -5186,7 +5263,7 @@ class AgyController extends ChangeNotifier {
       if (op == _gitWorkingTreeOp) {
         _gitWorkingTreeBusy = false;
       }
-      if (!_disposed) notifyListeners();
+      if (!_disposed) _notify({_Slice.workspace});
     }
   }
 
@@ -5292,7 +5369,7 @@ class AgyController extends ChangeNotifier {
         // An in-flight ReadFile for the discarded file must read again.
         if (_lastOpenKey == key) _workingTreeRevision++;
         _refreshFileAfterGit(repo, onlyKey: key);
-        notifyListeners();
+        _notify({_Slice.workspace});
       }
       await refreshActiveDiffs();
       if (deleted && FileSystemEntity.typeSync(path, followLinks: false) !=
@@ -5481,7 +5558,7 @@ class AgyController extends ChangeNotifier {
         if (isNew || restartStreams) _ensureTerminalStream(session);
       }
       _activeTerminalId ??= _terminals.keys.firstOrNull;
-      notifyListeners();
+      _notify({_Slice.terminal});
     } catch (_) {}
   }
 
@@ -5544,13 +5621,13 @@ class AgyController extends ChangeNotifier {
           );
           _activeTerminalId = session.terminalId;
           _ensureTerminalStream(current);
-          notifyListeners();
+          _notify({_Slice.terminal});
         }
       }
     } catch (e) {
       if (_disposed || generation != _terminalGeneration) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -5559,7 +5636,7 @@ class AgyController extends ChangeNotifier {
     if (session == null || !_serverStatus.isRunning) return;
     _activeTerminalId = terminalId;
     _ensureTerminalStream(session);
-    notifyListeners();
+    _notify({_Slice.terminal});
   }
 
   Future<void> sendTerminalInput(String terminalId, String input) async {
@@ -5573,7 +5650,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || generation != _terminalGeneration) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -5607,7 +5684,7 @@ class AgyController extends ChangeNotifier {
         _closingTerminals.remove(terminalId);
       }
     }
-    notifyListeners();
+    _notify({_Slice.terminal});
   }
 
   // ---------------------------------------------------------------------------
@@ -5625,7 +5702,7 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(McpServerItem.fromJson)
           .toList();
-      notifyListeners();
+      _notify({_Slice.extensions});
     } catch (_) {}
   }
 
@@ -5639,7 +5716,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -5664,7 +5741,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -5681,7 +5758,7 @@ class AgyController extends ChangeNotifier {
     } catch (e) {
       if (_disposed || context != _serverContext) return;
       _lastError = e.toString();
-      notifyListeners();
+      _notify({});
     }
   }
 
@@ -5721,7 +5798,7 @@ class AgyController extends ChangeNotifier {
       _customizationTokenBase = CustomizationTokenBase.fromJson(tResp);
     } catch (_) {}
     if (_disposed || context != _serverContext) return;
-    notifyListeners();
+    _notify({_Slice.extensions});
   }
 
   Future<void> refreshPlugins() async {
@@ -5734,7 +5811,7 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(PluginItem.fromJson)
           .toList();
-      notifyListeners();
+      _notify({_Slice.extensions});
     } catch (_) {}
   }
 
@@ -5757,7 +5834,7 @@ class AgyController extends ChangeNotifier {
           .toList();
     } catch (_) {}
     if (_disposed || context != _serverContext) return;
-    notifyListeners();
+    _notify({_Slice.extensions});
   }
 
   Future<void> refreshCloudEnvironments() async {
@@ -5791,7 +5868,7 @@ class AgyController extends ChangeNotifier {
         _cloudUnavailableReason = 'Cloud environments unavailable: $e';
       }
     }
-    notifyListeners();
+    _notify({_Slice.server});
   }
 
   Future<void> refreshServerSettings() async {
@@ -5820,14 +5897,18 @@ class AgyController extends ChangeNotifier {
     } catch (_) {}
     if (_disposed || context != _serverContext) return;
     unawaited(refreshCloudEnvironments());
-    notifyListeners();
+    _notify({_Slice.settings});
   }
 
   // ---------------------------------------------------------------------------
   // Stream Message Handlers
   // ---------------------------------------------------------------------------
 
-  void _handleStreamMessage(String streamId, Map<String, dynamic> payload) {
+  void _handleStreamMessage(
+    String streamId,
+    Map<String, dynamic> payload,
+    Set<_Slice> slices,
+  ) {
     if (_disposed || !_serverStatus.isRunning) return;
     if (streamId == 'agent_state_split') {
       final update = payload['update'] as Map<String, dynamic>?;
@@ -5835,6 +5916,7 @@ class AgyController extends ChangeNotifier {
       if (update == null || splitId == null) return;
       final cid = update['conversationId']?.toString();
       if (cid != null && cid != splitId) return;
+      final previousRun = _stateFor(splitId);
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
@@ -5873,6 +5955,8 @@ class AgyController extends ChangeNotifier {
               _hasObservedPendingTurn(splitId, _splitSteps.values),
         );
       }
+      slices.add(_Slice.conversation);
+      if (previousRun != _stateFor(splitId)) slices.add(_Slice.sidebar);
       return;
     }
 
@@ -5884,6 +5968,7 @@ class AgyController extends ChangeNotifier {
       if (activeId == null || (cid != null && cid != activeId)) {
         return;
       }
+      final previousRun = _stateFor(activeId);
       final mainUpd = update['mainTrajectoryUpdate'] as Map<String, dynamic>?;
       final fullyIdle = mainUpd?['fullyIdle'] ?? update['fullyIdle'];
       final runStatus = (mainUpd?['status'] ?? update['status'])?.toString();
@@ -6004,6 +6089,8 @@ class AgyController extends ChangeNotifier {
               _hasObservedPendingTurn(activeId, _activeSteps.values),
         );
       }
+      slices.add(_Slice.conversation);
+      if (previousRun != _stateFor(activeId)) slices.add(_Slice.sidebar);
       return;
     }
 
@@ -6080,12 +6167,14 @@ class AgyController extends ChangeNotifier {
 
       if (changed) {
         _mergeStreamedSummariesIntoState();
+        slices.addAll({_Slice.sidebar, _Slice.conversation});
       }
       return;
     }
 
     if (streamId == _vcsStreamId && _vcsWorkspaceUri == _settings.activeWorkspaceUri) {
       _vcsState = VcsState.fromJson(payload);
+      slices.add(_Slice.workspace);
       return;
     }
 
@@ -6096,6 +6185,7 @@ class AgyController extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(McpServerItem.fromJson)
             .toList();
+        slices.add(_Slice.extensions);
       }
       return;
     }
@@ -6107,6 +6197,7 @@ class AgyController extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(PluginItem.fromJson)
             .toList();
+        slices.add(_Slice.extensions);
       }
       return;
     }
@@ -6134,7 +6225,10 @@ class AgyController extends ChangeNotifier {
       if (payload['exitCode'] is num) {
         next = next.copyWith(exitCode: (payload['exitCode'] as num).toInt());
       }
-      _terminals[tid] = next;
+      if (!identical(existing, next)) {
+        _terminals[tid] = next;
+        slices.add(_Slice.terminal);
+      }
     }
   }
 
@@ -6269,6 +6363,10 @@ class AgyController extends ChangeNotifier {
     _cloudSyncTimer?.cancel();
     _noticeTimer?.cancel();
     _draftChanges.dispose();
+    _shellChanges.dispose();
+    for (final notifier in _sliceChanges.values) {
+      notifier.dispose();
+    }
     _clearPendingRpcs('Controller disposed');
     _backend.shutdown();
     super.dispose();
