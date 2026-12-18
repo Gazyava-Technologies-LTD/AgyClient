@@ -2,7 +2,6 @@
 
 #include <dwmapi.h>
 #include <flutter_windows.h>
-#include <windowsx.h>
 
 #include "resource.h"
 
@@ -149,14 +148,6 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
-  // Enable borderless frameless titlebar while preserving DWM shadow,
-  // Windows 11 rounded corners, and native Aero Snap.
-  const MARGINS margins = {0, 0, 0, 1};
-  DwmExtendFrameIntoClientArea(window, &margins);
-  SetWindowPos(window, nullptr, 0, 0, 0, 0,
-               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                   SWP_NOACTIVATE);
-
   return OnCreate();
 }
 
@@ -197,46 +188,6 @@ Win32Window::MessageHandler(HWND hwnd,
         PostQuitMessage(0);
       }
       return 0;
-
-    case WM_NCCALCSIZE: {
-      if (wparam == TRUE) {
-        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
-        if (IsZoomed(hwnd)) {
-          HMONITOR monitor =
-              MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-          MONITORINFO mi = {};
-          mi.cbSize = sizeof(mi);
-          if (GetMonitorInfo(monitor, &mi)) {
-            params->rgrc[0] = mi.rcWork;
-          }
-        }
-        return 0;
-      }
-      break;
-    }
-
-    case WM_NCHITTEST: {
-      if (!IsZoomed(hwnd)) {
-        POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        RECT rc = {};
-        GetWindowRect(hwnd, &rc);
-        constexpr int kBorder = 6;
-        const bool left = pt.x >= rc.left && pt.x < rc.left + kBorder;
-        const bool right = pt.x <= rc.right && pt.x > rc.right - kBorder;
-        const bool top = pt.y >= rc.top && pt.y < rc.top + kBorder;
-        const bool bottom = pt.y <= rc.bottom && pt.y > rc.bottom - kBorder;
-
-        if (top && left) return HTTOPLEFT;
-        if (top && right) return HTTOPRIGHT;
-        if (bottom && left) return HTBOTTOMLEFT;
-        if (bottom && right) return HTBOTTOMRIGHT;
-        if (left) return HTLEFT;
-        if (right) return HTRIGHT;
-        if (top) return HTTOP;
-        if (bottom) return HTBOTTOM;
-      }
-      return HTCLIENT;
-    }
 
     case WM_DPICHANGED: {
       auto newRectSize = reinterpret_cast<RECT*>(lparam);

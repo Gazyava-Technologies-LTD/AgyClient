@@ -138,6 +138,8 @@ class AgyController extends ChangeNotifier {
 
   Timer? _pollTimer;
   bool _pollingEvents = false;
+  Timer? _heartbeatTimer;
+  String _lastBreadcrumb = 'init';
   Timer? _followupTimer;
   Timer? _modelsRetryTimer;
   int _modelsRetryAttempts = 0;
@@ -618,6 +620,28 @@ class AgyController extends ChangeNotifier {
   }
 
   bool get isInTray => _inTray;
+  String? get logFilePath => _backend.getLogFilePath();
+
+  void logDiag(String level, String tag, String message) {
+    _backend.logDiag(level, tag, message);
+  }
+
+  void _recordBreadcrumb(String name) {
+    _lastBreadcrumb = name;
+    if (_backend.isNativeLoaded) {
+      _backend.uiHeartbeat(name, paused: _inTray);
+    }
+  }
+
+  void _startHeartbeatTimer() {
+    _heartbeatTimer?.cancel();
+    if (!_backend.isNativeLoaded || _disposed) return;
+    _backend.uiHeartbeat(_lastBreadcrumb, paused: _inTray);
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed) return;
+      _backend.uiHeartbeat(_lastBreadcrumb, paused: _inTray);
+    });
+  }
 
   /// Computes the adaptive FFI event-poll interval (slowed down dramatically
   /// when hidden in the Windows system tray to keep idle CPU near 0%).
@@ -645,6 +669,8 @@ class AgyController extends ChangeNotifier {
   void setInTray(bool inTray) {
     if (_inTray == inTray) return;
     _inTray = inTray;
+    logDiag('INFO', 'TRAY', 'inTray=$inTray');
+    _recordBreadcrumb(inTray ? 'in_tray' : 'restored_from_tray');
     if (_inTray) {
       _cloudSyncTimer?.cancel();
       try {
@@ -1367,6 +1393,7 @@ class AgyController extends ChangeNotifier {
 
     _scheduleNextPoll();
     if (_backend.isNativeLoaded) {
+      _startHeartbeatTimer();
       for (final stop in _stopSettingsWatches) {
         stop();
       }
@@ -1531,6 +1558,16 @@ class AgyController extends ChangeNotifier {
   }
 
   void _applyServerStatus(ServerStatus status, Set<_Slice> slices) {
+    if (status.state != _serverStatus.state ||
+        status.port != _serverStatus.port ||
+        status.lastError != _serverStatus.lastError) {
+      logDiag(
+        status.state == 'error' ? 'ERROR' : 'INFO',
+        'UI_SERVER',
+        'state=${status.state} port=${status.port} pid=${status.pid} err=${status.lastError ?? ""}',
+      );
+      _recordBreadcrumb('server:${status.state}');
+    }
     slices.add(_Slice.server);
     final previous = _serverStatus;
     final serverChanged = previous.isRunning &&
@@ -1877,6 +1914,7 @@ class AgyController extends ChangeNotifier {
     Map<String, int> streamGenerations,
   ) {
     if (events.isEmpty) return;
+    _lastBreadcrumb = 'poll_events(${events.length})';
 
     final slices = <_Slice>{};
     for (final ev in events) {
@@ -2255,6 +2293,8 @@ class AgyController extends ChangeNotifier {
 
   void _switchProfile(ClientSettings next, {String? loginFrom}) {
     if (!_saveClientSettings(next, notify: false)) return;
+    logDiag('INFO', 'PROFILE', 'switch to=${next.activeAccountId} loginFrom=${loginFrom ?? ""}');
+    _recordBreadcrumb('switch_profile:${next.activeAccountId}');
     _loginReturnProfileId = loginFrom;
     _autoLoginProfileId = loginFrom == null ? null : next.activeAccountId;
 
@@ -3574,6 +3614,7 @@ class AgyController extends ChangeNotifier {
 
   Future<void> selectConversation(String cascadeId) async {
     if (!_serverStatus.isRunning) return;
+    _recordBreadcrumb('select_conversation:$cascadeId');
     _cloudSyncTimer?.cancel();
     final revision = ++_activeSelectionRevision;
     _activeCascadeId = cascadeId;
@@ -4910,6 +4951,7 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> openFile(String fileUri, {bool recordHistory = true}) async {
+    _recordBreadcrumb('open_file:${p.basename(fileUri)}');
     final request = ++_openRequest;
     final workingTreeRevision = _workingTreeRevision;
     final parsed = parseFileLineFragment(fileUri);
@@ -6545,6 +6587,7 @@ class AgyController extends ChangeNotifier {
     _disposed = true;
     _clearWatches();
     _pollTimer?.cancel();
+    _heartbeatTimer?.cancel();
     for (final stop in _stopSettingsWatches) {
       stop();
     }

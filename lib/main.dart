@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,40 +11,64 @@ import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 
 Future<void> main(List<String> args) async {
-  WidgetsFlutterBinding.ensureInitialized();
+  AgyController? activeController;
+  await runZonedGuarded<Future<void>>(() async {
+    WidgetsFlutterBinding.ensureInitialized();
 
-  String? initialWorkspace;
-  for (var i = 0; i < args.length; i++) {
-    if (args[i] == '--workspace' && i + 1 < args.length) {
-      initialWorkspace = args[i + 1];
-      break;
-    }
-  }
+    FlutterError.onError = (FlutterErrorDetails details) {
+      activeController?.logDiag(
+        'ERROR',
+        'FLUTTER',
+        '${details.exceptionAsString()}\n${details.stack ?? ""}',
+      );
+      FlutterError.presentError(details);
+    };
+    PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+      activeController?.logDiag('ERROR', 'PLATFORM', '$error\n$stack');
+      return false;
+    };
 
-  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-    try {
-      final window = WindowManager.instance.getCurrent();
-      if (window != null) {
-        window.title = 'AgyClient';
-        if (Platform.isWindows) {
-          window.titleBarStyle = TitleBarStyle.hidden;
-        }
-        window.setSize(const Size(1340, 860).toNative(), false);
-        window.minimumSize = const Size(920, 620).toNative();
-        window.center();
-        window.show();
-        window.focus();
+    String? initialWorkspace;
+    for (var i = 0; i < args.length; i++) {
+      if (args[i] == '--workspace' && i + 1 < args.length) {
+        initialWorkspace = args[i + 1];
+        break;
       }
-    } catch (_) {}
-  }
-
-  final controller = AgyController();
-  unawaited(controller.initialize().then((_) {
-    if (initialWorkspace != null && initialWorkspace.isNotEmpty) {
-      unawaited(controller.openWorkspace(initialWorkspace));
     }
-  }));
-  runApp(AgyClientApp(controller: controller));
+
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+      try {
+        final window = WindowManager.instance.getCurrent();
+        if (window != null) {
+          window.title = 'AgyClient';
+          if (Platform.isWindows) {
+            window.titleBarStyle = TitleBarStyle.hidden;
+          }
+          window.setSize(const Size(1340, 860).toNative(), false);
+          window.minimumSize = const Size(920, 620).toNative();
+          window.center();
+          window.show();
+          window.focus();
+        }
+      } catch (_) {}
+    }
+
+    final controller = AgyController();
+    activeController = controller;
+    unawaited(controller.initialize().then((_) {
+      controller.logDiag(
+        'INFO',
+        'APP',
+        'AgyClient started os=${Platform.operatingSystem} pid=$pid log=${controller.logFilePath ?? ""}',
+      );
+      if (initialWorkspace != null && initialWorkspace.isNotEmpty) {
+        unawaited(controller.openWorkspace(initialWorkspace));
+      }
+    }));
+    runApp(AgyClientApp(controller: controller));
+  }, (Object error, StackTrace stack) {
+    activeController?.logDiag('ERROR', 'ZONE', '$error\n$stack');
+  });
 }
 
 class AgyClientApp extends StatefulWidget {

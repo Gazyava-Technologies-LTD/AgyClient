@@ -39,6 +39,9 @@ abstract class AgyCoreBackend {
   Future<List<CoreEvent>> pollEventsAsync();
   Map<String, dynamic> readClipboardMedia();
   Map<String, dynamic> getAlphaGateState();
+  void logDiag(String level, String tag, String message);
+  void uiHeartbeat(String breadcrumb, {bool paused = false});
+  String? getLogFilePath();
   void shutdown();
 }
 
@@ -89,6 +92,9 @@ class AgyCoreFfi implements AgyCoreBackend {
         _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_read_clipboard_media');
     _getAlphaGateState =
         _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_get_alpha_gate_state');
+    _logLine = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_log_line');
+    _uiHeartbeat = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_ui_heartbeat');
+    _logPath = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_log_path');
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
   }
 
@@ -110,6 +116,9 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _NoArgDart _pollEvents;
   late final _NoArgDart _readClipboardMedia;
   late final _NoArgDart _getAlphaGateState;
+  late final _Str1Dart _logLine;
+  late final _Str1Dart _uiHeartbeat;
+  late final _NoArgDart _logPath;
   late final _NoArgDart _shutdown;
 
   @override
@@ -362,6 +371,37 @@ class AgyCoreFfi implements AgyCoreBackend {
   }
 
   @override
+  void logDiag(String level, String tag, String message) {
+    try {
+      _call1(
+        _logLine,
+        jsonEncode({'level': level, 'tag': tag, 'message': message}),
+      );
+    } catch (_) {}
+  }
+
+  @override
+  void uiHeartbeat(String breadcrumb, {bool paused = false}) {
+    try {
+      _call1(
+        _uiHeartbeat,
+        jsonEncode({'breadcrumb': breadcrumb, 'paused': paused}),
+      );
+    } catch (_) {}
+  }
+
+  @override
+  String? getLogFilePath() {
+    try {
+      final data = _consume(_logPath());
+      final path = data?.toString().trim() ?? '';
+      return path.isEmpty ? null : path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
   void shutdown() {
     _consume(_shutdown());
   }
@@ -484,6 +524,15 @@ class MockAgyCoreBackend implements AgyCoreBackend {
   @override
   Map<String, dynamic> getAlphaGateState() =>
       const {'state': 'unknown', 'canRestore': false};
+
+  @override
+  void logDiag(String level, String tag, String message) {}
+
+  @override
+  void uiHeartbeat(String breadcrumb, {bool paused = false}) {}
+
+  @override
+  String? getLogFilePath() => null;
 
   @override
   void shutdown() {}

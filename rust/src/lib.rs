@@ -4,6 +4,7 @@ pub mod alpha_patch;
 pub mod clipboard;
 pub mod config;
 pub mod connect;
+pub mod diag_log;
 pub mod error;
 pub mod server;
 pub mod service;
@@ -71,14 +72,25 @@ fn get_service() -> Result<&'static AgyService, String> {
         .map_err(|e| e.to_string())
 }
 
-fn ffi_boundary<T>(fn_name: &str, on_panic: impl FnOnce(String) -> T, body: impl FnOnce() -> T) -> T {
+fn ffi_boundary<T>(
+    fn_name: &'static str,
+    on_panic: impl FnOnce(String) -> T,
+    body: impl FnOnce() -> T,
+) -> T {
+    let _call_guard = diag_log::FfiCallGuard::enter(fn_name);
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => value,
         Err(payload) => {
-            // A custom panic payload can panic again when dropped.
-            if !payload.is::<&str>() && !payload.is::<String>() {
+            let detail = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                // A custom panic payload can panic again when dropped.
                 std::mem::forget(payload);
-            }
+                "<non-string panic>".to_string()
+            };
+            diag_log::log_line("ERROR", "PANIC", &format!("in {fn_name}: {detail}"));
             on_panic(format!("internal error in {fn_name}"))
         }
     }
@@ -117,7 +129,15 @@ pub unsafe extern "C" fn agy_core_init(options_json: *const c_char) -> *mut c_ch
             }
         };
         match get_service().and_then(|s| s.init(opts).map_err(|e| e.to_string())) {
-            Ok(settings) => ok_json(settings),
+            Ok(settings) => {
+                diag_log::start_watchdog(|| {
+                    SERVICE
+                        .get()
+                        .map(AgyService::diagnostic_snapshot)
+                        .unwrap_or_else(|| "service: uninitialized".to_string())
+                });
+                ok_json(settings)
+            }
             Err(e) => err_json(e),
         }
     })
@@ -314,6 +334,64 @@ pub extern "C" fn agy_core_get_alpha_gate_state() -> *mut c_char {
             Ok(s) => ok_json(s.get_alpha_gate_status()),
             Err(e) => err_json(e),
         }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_log_line(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_log_line", err_json, || {
+        #[derive(Deserialize)]
+        struct LogPayload {
+            #[serde(default = "default_info_level")]
+            level: String,
+            #[serde(default = "default_dart_tag")]
+            tag: String,
+            #[serde(default)]
+            message: String,
+        }
+        fn default_info_level() -> String {
+            "INFO".to_string()
+        }
+        fn default_dart_tag() -> String {
+            "DART".to_string()
+        }
+        let raw = read_c_str(payload_json);
+        match serde_json::from_str::<LogPayload>(&raw) {
+            Ok(p) => {
+                diag_log::log_line(&p.level, &p.tag, &p.message);
+                ok_json(true)
+            }
+            Err(e) => err_json(format!("invalid log payload: {e}")),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_ui_heartbeat(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_ui_heartbeat", err_json, || {
+        #[derive(Deserialize)]
+        struct HeartbeatPayload {
+            #[serde(default)]
+            breadcrumb: String,
+            #[serde(default)]
+            paused: bool,
+        }
+        let raw = read_c_str(payload_json);
+        let parsed: HeartbeatPayload = serde_json::from_str(&raw).unwrap_or(HeartbeatPayload {
+            breadcrumb: String::new(),
+            paused: false,
+        });
+        diag_log::record_heartbeat(&parsed.breadcrumb, parsed.paused);
+        ok_json(true)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_log_path() -> *mut c_char {
+    ffi_boundary("agy_core_log_path", err_json, || {
+        let path = diag_log::current_log_path()
+            .unwrap_or_else(|| diag_log::default_log_path(None));
+        ok_json(path.to_string_lossy().to_string())
     })
 }
 

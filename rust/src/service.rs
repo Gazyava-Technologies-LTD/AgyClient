@@ -304,6 +304,14 @@ impl ServerState {
     }
 
     fn set_status(&mut self, events: &Mutex<EventQueue>, next: ServerStatus) {
+        crate::diag_log::log_line(
+            if next.state == "error" { "ERROR" } else { "INFO" },
+            "SERVER",
+            &format!(
+                "state={} port={} pid={:?} err={:?}",
+                next.state, next.port, next.pid, next.last_error
+            ),
+        );
         self.status = next.clone();
         AgyService::push_event_into(events, CoreEvent::ServerStatus { status: next });
     }
@@ -402,6 +410,18 @@ impl AgyService {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         let loaded = load_settings(dir.as_deref())?;
+        let log_path = crate::diag_log::init_log_path(dir.as_deref());
+        crate::diag_log::log_line(
+            "INFO",
+            "CORE",
+            &format!(
+                "init pid={} log={} active_account={} planner_mode={}",
+                std::process::id(),
+                log_path.display(),
+                loaded.active_account_id,
+                loaded.planner_mode
+            ),
+        );
         let mut data_dir = lock_or_recover(&self.data_dir);
         let mut settings = lock_or_recover(&self.settings);
         apply_prevent_sleep(loaded.prevent_sleep);
@@ -869,7 +889,59 @@ impl AgyService {
         lock_or_recover(&self.events).drain_batch()
     }
 
+    /// Non-blocking snapshot used by the native UI-freeze watchdog.
+    /// Uses `try_lock` everywhere so a mutex deadlock is reported instead of hanging the watchdog.
+    pub fn diagnostic_snapshot(&self) -> String {
+        let mut out = String::new();
+        match self.server.try_lock() {
+            Ok(s) => {
+                out.push_str(&format!(
+                    "server: state={} port={} pid={:?} gen={} streams={} starting={} running={}\n",
+                    s.status.state,
+                    s.status.port,
+                    s.status.pid,
+                    s.generation,
+                    s.subscriptions.len(),
+                    s.starting.is_some(),
+                    s.running.is_some(),
+                ));
+            }
+            Err(_) => out.push_str("server: MUTEX_LOCKED\n"),
+        }
+        match self.events.try_lock() {
+            Ok(q) => {
+                out.push_str(&format!(
+                    "events: total={} logs={} stream_msgs={} stream_bytes={} rpc_permits_free={}/{}\n",
+                    q.events.len(),
+                    q.log_count,
+                    q.streams.count,
+                    q.streams.bytes,
+                    self.rpc_slots.available_permits(),
+                    MAX_PENDING_RPCS,
+                ));
+            }
+            Err(_) => out.push_str("events: MUTEX_LOCKED\n"),
+        }
+        match self.logs.try_lock() {
+            Ok(buf) => {
+                let tail: Vec<&String> = buf.iter().rev().take(15).collect();
+                if !tail.is_empty() {
+                    out.push_str("last_ls_logs:\n");
+                    for line in tail.into_iter().rev() {
+                        out.push_str("  ");
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
+            }
+            Err(_) => out.push_str("logs: MUTEX_LOCKED\n"),
+        }
+        out
+    }
+
     pub fn shutdown(&self) {
+        crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
+        crate::diag_log::stop_watchdog();
         apply_prevent_sleep(false);
         let _ = self.stop_server();
     }

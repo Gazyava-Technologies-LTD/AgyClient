@@ -63,6 +63,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
   final ValueNotifier<({bool hover, bool dragging})> _inspectorHandleNotifier =
       ValueNotifier((hover: false, dragging: false));
   bool _inspectorExpanded = false;
+  double? _lastLayoutWidth;
   String? _focusDiffUri;
   String _searchQuery = '';
   String _sidebarFilter = 'all'; // all | pinned | active
@@ -125,10 +126,27 @@ class _AgyAppShellState extends State<AgyAppShell> {
   Future<void> _openSettings({bool openAccount = false}) async {
     if (!mounted || _settingsOpen) return;
     setState(() => _settingsOpen = true);
-    await showDialog<void>(
+    await showGeneralDialog<void>(
       context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
       barrierColor: Colors.black.withValues(alpha: 0.52),
-      builder: (context) {
+      transitionDuration: ExpressiveMotion.durationFast,
+      transitionBuilder: (context, animation, secondaryAnimation, child) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          reverseCurve: ExpressiveMotion.emphasizedAccelerate,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+      pageBuilder: (context, animation, secondaryAnimation) {
         final scheme = Theme.of(context).colorScheme;
         void close() => Navigator.of(context).pop();
         return CallbackShortcuts(
@@ -426,64 +444,101 @@ class _AgyAppShellState extends State<AgyAppShell> {
           )
         : const SizedBox.shrink();
 
+    final windowResizing =
+        _lastLayoutWidth != null && (_lastLayoutWidth! - width).abs() > 0.5;
+    _lastLayoutWidth = width;
+    final panelAnimDuration = windowResizing
+        ? Duration.zero
+        : ExpressiveMotion.durationDefault;
+    final inspectorAnimDuration =
+        (windowResizing || _inspectorHandleNotifier.value.dragging)
+        ? Duration.zero
+        : ExpressiveMotion.durationDefault;
+
     return Row(
       children: [
-        if (!hideSidebar)
-          SizedBox(
-            width: sidebarWidth,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: _Sidebar(this, ctrl),
-            ),
-          ),
+        AnimatedSize(
+          duration: panelAnimDuration,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.centerRight,
+          clipBehavior: Clip.hardEdge,
+          child: hideSidebar
+              ? const SizedBox.shrink()
+              : SizedBox(
+                  width: sidebarWidth,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: _Sidebar(this, ctrl),
+                  ),
+                ),
+        ),
         Expanded(
           key: const ValueKey('main-workspace'),
           child: _MainWorkspace(this, ctrl, showInspector: showInspector),
         ),
-        if (showSplit)
-          Padding(
-            padding: const EdgeInsets.only(left: splitGap),
-            child: SizedBox(
-              width: splitWidth,
-              child: Column(
-                children: [
-                  panelSwitcher(inspectorSelected: false),
-                  Expanded(
-                    child: RepaintBoundary(
-                      child: ListenableBuilder(
-                        listenable: ctrl.conversationChanges,
-                        builder: (context, _) => SplitChatPane(
-                          controller: ctrl,
-                          onOpenFile: (uri) {
-                            ctrl.openFile(uri);
-                            if (!showInspector ||
-                                _inspectorTab != InspectorTab.files) {
-                              _openInspectorTab(InspectorTab.files);
-                            }
-                          },
+        AnimatedSize(
+          duration: panelAnimDuration,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.centerLeft,
+          clipBehavior: Clip.hardEdge,
+          child: showSplit
+              ? Padding(
+                  padding: const EdgeInsets.only(left: splitGap),
+                  child: SizedBox(
+                    width: splitWidth,
+                    child: Column(
+                      children: [
+                        panelSwitcher(inspectorSelected: false),
+                        Expanded(
+                          child: RepaintBoundary(
+                            child: ListenableBuilder(
+                              listenable: ctrl.conversationChanges,
+                              builder: (context, _) => SplitChatPane(
+                                controller: ctrl,
+                                onOpenFile: (uri) {
+                                  ctrl.openFile(uri);
+                                  if (!showInspector ||
+                                      _inspectorTab != InspectorTab.files) {
+                                    _openInspectorTab(InspectorTab.files);
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          ),
-        if (showInspector) ...[
-          _buildInspectorResizeHandle(
-            context,
-            inspectorWidth,
-            inspectorMin,
-            inspectorMax,
-            handleWidth,
-          ),
-          _InspectorWorkspace(
-            this,
-            ctrl,
-            width: inspectorWidth,
-            switcher: panelSwitcher(inspectorSelected: true),
-          ),
-        ],
+                )
+              : const SizedBox.shrink(),
+        ),
+        AnimatedSize(
+          duration: inspectorAnimDuration,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.centerLeft,
+          clipBehavior: Clip.hardEdge,
+          child: showInspector
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildInspectorResizeHandle(
+                      context,
+                      inspectorWidth,
+                      inspectorMin,
+                      inspectorMax,
+                      handleWidth,
+                    ),
+                    _InspectorWorkspace(
+                      this,
+                      ctrl,
+                      width: inspectorWidth,
+                      switcher: panelSwitcher(inspectorSelected: true),
+                    ),
+                  ],
+                )
+              : const SizedBox.shrink(),
+        ),
       ],
     );
   }
@@ -910,43 +965,65 @@ class _MainWorkspace extends StatelessWidget {
         color: scheme.surface,
         borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
         clipBehavior: Clip.hardEdge,
-        child: switch (shell._section) {
-          _ShellSection.chat => ListenableBuilder(
-            listenable: Listenable.merge([
-              ctrl.conversationChanges,
-              ctrl.workspaceChanges,
-              ctrl.extensionsChanges,
-            ]),
-            builder: (context, _) => ChatPage(
-              controller: ctrl,
-              sidebarCollapsed: shell._sidebarCollapsed,
-              onToggleSidebar: () => shell._updateShell(
-                () => shell._sidebarCollapsed = !shell._sidebarCollapsed,
+        child: AnimatedSwitcher(
+          duration: ExpressiveMotion.durationFast,
+          switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+          switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+          transitionBuilder: (child, anim) {
+            final slide = Tween<Offset>(
+              begin: const Offset(0, 0.015),
+              end: Offset.zero,
+            ).animate(anim);
+            return FadeTransition(
+              opacity: anim,
+              child: SlideTransition(position: slide, child: child),
+            );
+          },
+          child: switch (shell._section) {
+            _ShellSection.chat => KeyedSubtree(
+              key: const ValueKey('section-chat'),
+              child: ListenableBuilder(
+                listenable: Listenable.merge([
+                  ctrl.conversationChanges,
+                  ctrl.workspaceChanges,
+                  ctrl.extensionsChanges,
+                ]),
+                builder: (context, _) => ChatPage(
+                  controller: ctrl,
+                  sidebarCollapsed: shell._sidebarCollapsed,
+                  onToggleSidebar: () => shell._updateShell(
+                    () => shell._sidebarCollapsed = !shell._sidebarCollapsed,
+                  ),
+                  inspectorOpen: showInspector,
+                  inspectorTab: shell._inspectorTab,
+                  onOpenInspectorTab: shell._openInspectorTab,
+                  onOpenReviewFile: shell._openReviewForFile,
+                  onOpenPlugins: () => shell._updateShell(() {
+                    shell._section = _ShellSection.tools;
+                    shell._extensionsTab = 1;
+                  }),
+                ),
               ),
-              inspectorOpen: showInspector,
-              inspectorTab: shell._inspectorTab,
-              onOpenInspectorTab: shell._openInspectorTab,
-              onOpenReviewFile: shell._openReviewForFile,
-              onOpenPlugins: () => shell._updateShell(() {
-                shell._section = _ShellSection.tools;
-                shell._extensionsTab = 1;
-              }),
             ),
-          ),
-          _ShellSection.tools => ListenableBuilder(
-            listenable: ctrl.extensionsChanges,
-            builder: (context, _) => ExtensionsPage(
-              controller: ctrl,
-              sidebarCollapsed: shell._sidebarCollapsed,
-              initialTab: shell._extensionsTab,
-              onToggleSidebar: () => shell._updateShell(
-                () => shell._sidebarCollapsed = !shell._sidebarCollapsed,
+            _ShellSection.tools => KeyedSubtree(
+              key: const ValueKey('section-tools'),
+              child: ListenableBuilder(
+                listenable: ctrl.extensionsChanges,
+                builder: (context, _) => ExtensionsPage(
+                  controller: ctrl,
+                  sidebarCollapsed: shell._sidebarCollapsed,
+                  initialTab: shell._extensionsTab,
+                  onToggleSidebar: () => shell._updateShell(
+                    () => shell._sidebarCollapsed = !shell._sidebarCollapsed,
+                  ),
+                  onBackToChat: () => shell._updateShell(
+                    () => shell._section = _ShellSection.chat,
+                  ),
+                ),
               ),
-              onBackToChat: () =>
-                  shell._updateShell(() => shell._section = _ShellSection.chat),
             ),
-          ),
-        },
+          },
+        ),
       ),
     );
   }
