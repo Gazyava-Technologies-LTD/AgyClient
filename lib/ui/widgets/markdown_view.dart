@@ -112,57 +112,7 @@ class AgyMarkdownView extends StatelessWidget {
 
     switch (block.kind) {
       case _MdKind.code:
-        if (block.language.toLowerCase() == 'mermaid') {
-          return _MermaidDiagramCard(
-            source: block.text,
-            codeFontSize: codeFontSize,
-          );
-        }
-        return Material(
-          color: scheme.surfaceContainerLow,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                color: scheme.surfaceContainer,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: Row(
-                  children: [
-                    Text(
-                      block.language.isEmpty ? 'code' : block.language,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontFamily: 'Consolas',
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    _QuietCopyButton(text: block.text),
-                  ],
-                ),
-              ),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.all(14),
-                child: Text.rich(
-                  highlightCodeBlock(
-                    block.text,
-                    brightness: Theme.of(context).brightness,
-                    language: block.language.toLowerCase(),
-                    baseStyle: TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: codeFontSize,
-                      height: 1.5,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
+        return _MarkdownCodeBlock(block: block, codeFontSize: codeFontSize);
 
       case _MdKind.heading:
         final style = switch (block.level) {
@@ -1141,4 +1091,68 @@ Future<bool> launchSafeMarkdownLink(
     allowMailto: true,
     launcher: launcher,
   );
+}
+
+class _MarkdownCodeBlock extends StatelessWidget {
+  const _MarkdownCodeBlock({required this.block, required this.codeFontSize});
+
+  final _MdBlock block;
+  final double codeFontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    if (block.language.toLowerCase() == 'mermaid') {
+      return _MermaidDiagramCard(
+        source: block.text,
+        codeFontSize: codeFontSize,
+      );
+    }
+    return Material(
+      color: scheme.surfaceContainerLow,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            color: scheme.surfaceContainer,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              children: [
+                Text(
+                  block.language.isEmpty ? 'code' : block.language,
+                  style: textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                _QuietCopyButton(text: block.text),
+              ],
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(14),
+            child: Text.rich(
+              highlightCodeBlock(
+                block.text,
+                brightness: Theme.of(context).brightness,
+                language: block.language.toLowerCase(),
+                baseStyle: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: codeFontSize,
+                  height: 1.5,
+                  color: scheme.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

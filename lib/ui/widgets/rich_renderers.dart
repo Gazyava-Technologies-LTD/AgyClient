@@ -484,173 +484,13 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-              child: _buildNode(context, ast, widget.fontSize),
+              child: _LatexNodeView(ast, widget.fontSize),
             ),
         ],
       ),
     );
   }
 
-  Widget _buildNode(BuildContext context, LatexNode node, double size) {
-    final scheme = Theme.of(context).colorScheme;
-    final baseStyle = TextStyle(
-      fontFamily: 'Cambria Math',
-      fontFamilyFallback: const ['Georgia', 'Times New Roman', 'Segoe UI'],
-      fontSize: size,
-      height: 1.2,
-      color: scheme.onSurface,
-    );
-
-    return switch (node) {
-      LatexText(:final text, :final italic, :final bold) => Text(
-          text,
-          style: baseStyle.copyWith(
-            fontStyle: italic ? FontStyle.italic : FontStyle.normal,
-            fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-          ),
-        ),
-      LatexSeq(:final children) => Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            for (final child in children) _buildNode(context, child, size),
-          ],
-        ),
-      LatexFrac(:final numerator, :final denominator) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: IntrinsicWidth(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
-                  child: _buildNode(context, numerator, size * 0.86),
-                ),
-                Container(
-                  height: 1.2,
-                  constraints: const BoxConstraints(minWidth: 16),
-                  color: scheme.onSurface.withValues(alpha: 0.85),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: _buildNode(context, denominator, size * 0.86),
-                ),
-              ],
-            ),
-          ),
-        ),
-      LatexSqrt(:final radicand, :final index) => Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            if (index != null)
-              Transform.translate(
-                offset: Offset(3, -size * 0.3),
-                child: _buildNode(context, index, size * 0.65),
-              ),
-            Text(
-              '√',
-              style: baseStyle.copyWith(fontSize: size * 1.18),
-            ),
-            Container(
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(
-                    color: scheme.onSurface.withValues(alpha: 0.85),
-                    width: 1.15,
-                  ),
-                ),
-              ),
-              padding: const EdgeInsets.fromLTRB(3, 2, 3, 0),
-              child: _buildNode(context, radicand, size * 0.94),
-            ),
-          ],
-        ),
-      LatexScript(:final base, :final sup, :final sub) => Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            _buildNode(context, base, size),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (sup != null)
-                  Transform.translate(
-                    offset: Offset(0, -size * 0.16),
-                    child: _buildNode(context, sup, size * 0.72),
-                  ),
-                if (sub != null)
-                  Transform.translate(
-                    offset: Offset(0, size * 0.16),
-                    child: _buildNode(context, sub, size * 0.72),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      LatexBigOp(:final symbol, :final lower, :final upper) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (upper != null) _buildNode(context, upper, size * 0.68),
-              Text(
-                symbol,
-                style: baseStyle.copyWith(
-                  fontSize: symbol == 'lim' ? size * 0.95 : size * 1.55,
-                  height: 1.05,
-                ),
-              ),
-              if (lower != null) _buildNode(context, lower, size * 0.68),
-            ],
-          ),
-        ),
-      LatexMatrix(:final rows, :final leftDelim, :final rightDelim) => Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            if (leftDelim.isNotEmpty)
-              Text(
-                leftDelim,
-                style: baseStyle.copyWith(
-                  fontSize: size * math.max(1.4, rows.length * 0.85),
-                  fontWeight: FontWeight.w200,
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final row in rows)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var c = 0; c < row.length; c++) ...[
-                            if (c > 0) const SizedBox(width: 12),
-                            _buildNode(context, row[c], size * 0.9),
-                          ],
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            if (rightDelim.isNotEmpty)
-              Text(
-                rightDelim,
-                style: baseStyle.copyWith(
-                  fontSize: size * math.max(1.4, rows.length * 0.85),
-                  fontWeight: FontWeight.w200,
-                ),
-              ),
-          ],
-        ),
-    };
-  }
 }
 
 // =============================================================================
@@ -1295,4 +1135,196 @@ class _MermaidPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MermaidPainter oldDelegate) =>
       oldDelegate.graph != graph || oldDelegate.scheme != scheme;
+}
+
+class _LatexNodeView extends StatelessWidget {
+  const _LatexNodeView(this.node, this.size);
+
+  final LatexNode node;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final baseStyle = TextStyle(
+      fontFamily: 'Cambria Math',
+      fontFamilyFallback: const ['Georgia', 'Times New Roman', 'Segoe UI'],
+      fontSize: size,
+      height: 1.2,
+      color: scheme.onSurface,
+    );
+
+    return switch (node) {
+      LatexText(:final text, :final italic, :final bold) => Text(
+        text,
+        style: baseStyle.copyWith(
+          fontStyle: italic ? FontStyle.italic : FontStyle.normal,
+          fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+        ),
+      ),
+      LatexSeq(:final children) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [for (final child in children) _LatexNodeView(child, size)],
+      ),
+      LatexFrac(:final numerator, :final denominator) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: _LatexNodeView(numerator, size * 0.86),
+              ),
+              Container(
+                height: 1.2,
+                constraints: const BoxConstraints(minWidth: 16),
+                color: scheme.onSurface.withValues(alpha: 0.85),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: _LatexNodeView(denominator, size * 0.86),
+              ),
+            ],
+          ),
+        ),
+      ),
+      LatexSqrt(:final radicand, :final index) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (index != null)
+            Transform.translate(
+              offset: Offset(3, -size * 0.3),
+              child: _LatexNodeView(index, size * 0.65),
+            ),
+          Text('√', style: baseStyle.copyWith(fontSize: size * 1.18)),
+          Container(
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(
+                  color: scheme.onSurface.withValues(alpha: 0.85),
+                  width: 1.15,
+                ),
+              ),
+            ),
+            padding: const EdgeInsets.fromLTRB(3, 2, 3, 0),
+            child: _LatexNodeView(radicand, size * 0.94),
+          ),
+        ],
+      ),
+      LatexScript(:final base, :final sup, :final sub) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          _LatexNodeView(base, size),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (sup != null)
+                Transform.translate(
+                  offset: Offset(0, -size * 0.16),
+                  child: _LatexNodeView(sup, size * 0.72),
+                ),
+              if (sub != null)
+                Transform.translate(
+                  offset: Offset(0, size * 0.16),
+                  child: _LatexNodeView(sub, size * 0.72),
+                ),
+            ],
+          ),
+        ],
+      ),
+      LatexBigOp(:final symbol, :final lower, :final upper) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (upper != null) _LatexNodeView(upper, size * 0.68),
+            Text(
+              symbol,
+              style: baseStyle.copyWith(
+                fontSize: symbol == 'lim' ? size * 0.95 : size * 1.55,
+                height: 1.05,
+              ),
+            ),
+            if (lower != null) _LatexNodeView(lower, size * 0.68),
+          ],
+        ),
+      ),
+      LatexMatrix(:final rows, :final leftDelim, :final rightDelim) =>
+        _LatexMatrixView(
+          rows: rows,
+          leftDelim: leftDelim,
+          rightDelim: rightDelim,
+          baseStyle: baseStyle,
+          size: size,
+        ),
+    };
+  }
+}
+
+class _LatexMatrixView extends StatelessWidget {
+  const _LatexMatrixView({
+    required this.rows,
+    required this.leftDelim,
+    required this.rightDelim,
+    required this.baseStyle,
+    required this.size,
+  });
+
+  final List<List<LatexNode>> rows;
+  final String leftDelim;
+  final String rightDelim;
+  final TextStyle baseStyle;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (leftDelim.isNotEmpty)
+          Text(
+            leftDelim,
+            style: baseStyle.copyWith(
+              fontSize: size * math.max(1.4, rows.length * 0.85),
+              fontWeight: FontWeight.w200,
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final row in rows)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var c = 0; c < row.length; c++) ...[
+                        if (c > 0) const SizedBox(width: 12),
+                        _LatexNodeView(row[c], size * 0.9),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (rightDelim.isNotEmpty)
+          Text(
+            rightDelim,
+            style: baseStyle.copyWith(
+              fontSize: size * math.max(1.4, rows.length * 0.85),
+              fontWeight: FontWeight.w200,
+            ),
+          ),
+      ],
+    );
+  }
 }

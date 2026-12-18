@@ -320,61 +320,6 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
       _ => step.codeOrOutput.trim().isNotEmpty,
     };
 
-    final icon = switch (step.kind) {
-      ChatStepKind.plannerResponse => isProgressUpdate
-          ? Icons.chat_bubble_outline_rounded
-          : Icons.psychology_outlined,
-      ChatStepKind.viewFile => Icons.description_outlined,
-      ChatStepKind.codeAction => Icons.edit_note_rounded,
-      ChatStepKind.runCommand => Icons.terminal_rounded,
-      ChatStepKind.search => Icons.search_rounded,
-      ChatStepKind.mcpTool => Icons.extension_outlined,
-      ChatStepKind.taskBoundary => Icons.checklist_rounded,
-      _ => Icons.handyman_outlined,
-    };
-
-    String primaryLabel;
-    String secondaryLabel = '';
-    if (step.kind == ChatStepKind.plannerResponse) {
-      if (isProgressUpdate) {
-        primaryLabel = '';
-        secondaryLabel = step.text.trim().replaceAll('\n', ' ');
-      } else {
-        final dur = step.effectiveThinkingDuration;
-        primaryLabel = dur != null
-            ? 'Thought for ${formatThoughtDuration(dur)}'
-            : 'Thought process';
-      }
-    } else if (step.kind == ChatStepKind.viewFile) {
-      primaryLabel = 'Analyzed';
-      secondaryLabel = step.subtitle.isNotEmpty
-          ? '${step.text} #${step.subtitle}'
-          : step.text;
-    } else if (step.kind == ChatStepKind.codeAction) {
-      primaryLabel = step.title.isNotEmpty ? step.title : 'Edited';
-      secondaryLabel = step.text;
-    } else if (step.kind == ChatStepKind.runCommand) {
-      final hasSummary = step.title.isNotEmpty && step.title != 'Run Command';
-      primaryLabel = 'Ran';
-      secondaryLabel = hasSummary
-          ? '${step.title[0].toLowerCase()}${step.title.substring(1)}'
-          : step.text;
-    } else if (step.kind == ChatStepKind.taskBoundary) {
-      primaryLabel = step.title;
-      secondaryLabel = step.subtitle;
-    } else {
-      primaryLabel = step.title;
-      secondaryLabel = step.text;
-    }
-
-    final fileBadge = (step.kind == ChatStepKind.viewFile ||
-            step.kind == ChatStepKind.codeAction)
-        ? fileTypeBadge(step.text, scheme)
-        : null;
-    final hasCommandSummary = step.kind == ChatStepKind.runCommand &&
-        step.title.isNotEmpty &&
-        step.title != 'Run Command';
-
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Column(
@@ -397,94 +342,11 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                     : null),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3.5),
-              child: Row(
-                children: [
-                  if (step.isRunning) ...[
-                    SizedBox(
-                      width: 12,
-                      height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.7,
-                        color: scheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ] else if (fileBadge == null &&
-                      step.kind != ChatStepKind.runCommand) ...[
-                    Icon(
-                      icon,
-                      size: 13.5,
-                      color: step.kind == ChatStepKind.taskBoundary
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant.withValues(alpha: 0.8),
-                    ),
-                    const SizedBox(width: 7),
-                  ],
-                  if (primaryLabel.isNotEmpty) ...[
-                    Text(
-                      primaryLabel,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                    if (fileBadge != null) ...[
-                      const SizedBox(width: 6),
-                      Icon(fileBadge.icon, size: 13.5, color: fileBadge.color),
-                    ],
-                    if (secondaryLabel.isNotEmpty) const SizedBox(width: 5),
-                  ],
-                  if (secondaryLabel.isNotEmpty)
-                    Flexible(
-                      child: Text(
-                        secondaryLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.bodySmall?.copyWith(
-                          fontFamily: (step.kind == ChatStepKind.runCommand &&
-                                      !hasCommandSummary) ||
-                                  step.kind == ChatStepKind.viewFile ||
-                                  step.kind == ChatStepKind.codeAction
-                              ? 'Consolas'
-                              : null,
-                          color: step.kind == ChatStepKind.runCommand &&
-                                  hasCommandSummary
-                              ? scheme.onSurfaceVariant
-                              : scheme.onSurface.withValues(alpha: 0.9),
-                        ),
-                      ),
-                    ),
-                  if (step.kind == ChatStepKind.codeAction &&
-                      step.subtitle.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    _diffStatsBadge(step.subtitle, scheme, textTheme),
-                  ],
-                  if (step.kind == ChatStepKind.runCommand &&
-                      step.exitCode != null &&
-                      step.exitCode != 0) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      '· Exited with code ${step.exitCode}',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.error.withValues(alpha: 0.88),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                  if (hasExpandableBody) ...[
-                    const SizedBox(width: 4),
-                    AnimatedRotation(
-                      turns: isOpen ? 0.25 : 0.0,
-                      duration: ExpressiveMotion.durationFast,
-                      curve: ExpressiveMotion.emphasizedDecelerate,
-                      child: Icon(
-                        Icons.keyboard_arrow_right_rounded,
-                        size: 14,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
-                      ),
-                    ),
-                  ],
-                ],
+              child: _CompactStepHeader(
+                step: step,
+                isOpen: isOpen,
+                isProgressUpdate: isProgressUpdate,
+                hasExpandableBody: hasExpandableBody,
               ),
             ),
           ),
@@ -501,32 +363,6 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _diffStatsBadge(String statStr, ColorScheme scheme, TextTheme textTheme) {
-    final parts = statStr.split(' ');
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final part in parts)
-          if (part.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 4),
-              child: Text(
-                part,
-                style: textTheme.labelSmall?.copyWith(
-                  fontFamily: 'Consolas',
-                  fontWeight: FontWeight.w600,
-                  color: part.startsWith('+')
-                      ? const Color(0xFF4CAF50)
-                      : (part.startsWith('-')
-                          ? scheme.error
-                          : scheme.onSurfaceVariant),
-                ),
-              ),
-            ),
-      ],
     );
   }
 
@@ -671,6 +507,226 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _CompactStepHeader extends StatelessWidget {
+  const _CompactStepHeader({
+    required this.step,
+    required this.isOpen,
+    required this.isProgressUpdate,
+    required this.hasExpandableBody,
+  });
+
+  final ChatStep step;
+  final bool isOpen;
+  final bool isProgressUpdate;
+  final bool hasExpandableBody;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final icon = switch (step.kind) {
+      ChatStepKind.plannerResponse =>
+        isProgressUpdate
+            ? Icons.chat_bubble_outline_rounded
+            : Icons.psychology_outlined,
+      ChatStepKind.viewFile => Icons.description_outlined,
+      ChatStepKind.codeAction => Icons.edit_note_rounded,
+      ChatStepKind.runCommand => Icons.terminal_rounded,
+      ChatStepKind.search => Icons.search_rounded,
+      ChatStepKind.mcpTool => Icons.extension_outlined,
+      ChatStepKind.taskBoundary => Icons.checklist_rounded,
+      _ => Icons.handyman_outlined,
+    };
+
+    final hasCommandSummary =
+        step.kind == ChatStepKind.runCommand &&
+        step.title.isNotEmpty &&
+        step.title != 'Run Command';
+
+    final (primaryLabel, secondaryLabel) = _labels(hasCommandSummary);
+
+    final fileBadge =
+        (step.kind == ChatStepKind.viewFile ||
+            step.kind == ChatStepKind.codeAction)
+        ? fileTypeBadge(step.text, scheme)
+        : null;
+    return Row(
+      children: [
+        if (step.isRunning) ...[
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.7,
+              color: scheme.primary,
+            ),
+          ),
+          const SizedBox(width: 8),
+        ] else if (fileBadge == null &&
+            step.kind != ChatStepKind.runCommand) ...[
+          Icon(
+            icon,
+            size: 13.5,
+            color: step.kind == ChatStepKind.taskBoundary
+                ? scheme.primary
+                : scheme.onSurfaceVariant.withValues(alpha: 0.8),
+          ),
+          const SizedBox(width: 7),
+        ],
+        if (primaryLabel.isNotEmpty) ...[
+          Flexible(
+            flex: 2,
+            child: Text(
+              primaryLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ),
+          if (fileBadge != null) ...[
+            const SizedBox(width: 6),
+            Icon(fileBadge.icon, size: 13.5, color: fileBadge.color),
+          ],
+          if (secondaryLabel.isNotEmpty) const SizedBox(width: 5),
+        ],
+        if (secondaryLabel.isNotEmpty)
+          Flexible(
+            flex: 3,
+            child: Text(
+              secondaryLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                fontFamily:
+                    (step.kind == ChatStepKind.runCommand &&
+                            !hasCommandSummary) ||
+                        step.kind == ChatStepKind.viewFile ||
+                        step.kind == ChatStepKind.codeAction
+                    ? 'Consolas'
+                    : null,
+                color: step.kind == ChatStepKind.runCommand && hasCommandSummary
+                    ? scheme.onSurfaceVariant
+                    : scheme.onSurface.withValues(alpha: 0.9),
+              ),
+            ),
+          ),
+        if (step.kind == ChatStepKind.codeAction &&
+            step.subtitle.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          Flexible(
+            flex: 2,
+            child: _diffStatsBadge(step.subtitle, scheme, textTheme),
+          ),
+        ],
+        if (step.kind == ChatStepKind.runCommand &&
+            step.exitCode != null &&
+            step.exitCode != 0) ...[
+          const SizedBox(width: 6),
+          Flexible(
+            flex: 2,
+            child: Text(
+              '· Exited with code ${step.exitCode}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.error.withValues(alpha: 0.88),
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ],
+        if (hasExpandableBody) ...[
+          const SizedBox(width: 4),
+          AnimatedRotation(
+            turns: isOpen ? 0.25 : 0.0,
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            child: Icon(
+              Icons.keyboard_arrow_right_rounded,
+              size: 14,
+              color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  (String, String) _labels(bool hasCommandSummary) {
+    String primaryLabel;
+    String secondaryLabel = '';
+    if (step.kind == ChatStepKind.plannerResponse) {
+      if (isProgressUpdate) {
+        primaryLabel = '';
+        secondaryLabel = step.text.trim().replaceAll('\n', ' ');
+      } else {
+        final dur = step.effectiveThinkingDuration;
+        primaryLabel = dur != null
+            ? 'Thought for ${formatThoughtDuration(dur)}'
+            : 'Thought process';
+      }
+    } else if (step.kind == ChatStepKind.viewFile) {
+      primaryLabel = 'Analyzed';
+      secondaryLabel = step.subtitle.isNotEmpty
+          ? '${step.text} #${step.subtitle}'
+          : step.text;
+    } else if (step.kind == ChatStepKind.codeAction) {
+      primaryLabel = step.title.isNotEmpty ? step.title : 'Edited';
+      secondaryLabel = step.text;
+    } else if (step.kind == ChatStepKind.runCommand) {
+      primaryLabel = 'Ran';
+      secondaryLabel = hasCommandSummary
+          ? '${step.title[0].toLowerCase()}${step.title.substring(1)}'
+          : step.text;
+    } else if (step.kind == ChatStepKind.taskBoundary) {
+      primaryLabel = step.title;
+      secondaryLabel = step.subtitle;
+    } else {
+      primaryLabel = step.title;
+      secondaryLabel = step.text;
+    }
+
+    return (primaryLabel, secondaryLabel);
+  }
+
+  Widget _diffStatsBadge(
+    String statStr,
+    ColorScheme scheme,
+    TextTheme textTheme,
+  ) {
+    final parts = statStr.split(' ');
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final part in parts)
+          if (part.isNotEmpty)
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Text(
+                  part,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelSmall?.copyWith(
+                    fontFamily: 'Consolas',
+                    fontWeight: FontWeight.w600,
+                    color: part.startsWith('+')
+                        ? const Color(0xFF4CAF50)
+                        : (part.startsWith('-')
+                              ? scheme.error
+                              : scheme.onSurfaceVariant),
+                  ),
+                ),
+              ),
+            ),
+      ],
     );
   }
 }

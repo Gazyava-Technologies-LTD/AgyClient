@@ -885,18 +885,8 @@ class _ChatStepCardState extends State<ChatStepCard> {
 
   Widget _buildToolPill(BuildContext context, ChatStep step) {
     final scheme = Theme.of(context).colorScheme;
-    final icon = switch (step.kind) {
-      ChatStepKind.runCommand => Icons.terminal_rounded,
-      ChatStepKind.viewFile => Icons.visibility_outlined,
-      ChatStepKind.codeAction => Icons.edit_note_rounded,
-      ChatStepKind.mcpTool => Icons.extension_rounded,
-      ChatStepKind.search => Icons.search_rounded,
-      _ => Icons.handyman_outlined,
-    };
-
     final hasBody = step.codeOrOutput.trim().isNotEmpty ||
         (step.kind == ChatStepKind.runCommand && step.text.isNotEmpty);
-    final stepDur = step.effectiveThinkingDuration;
 
     return Material(
       color: step.waitingForInteraction
@@ -913,103 +903,10 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 : (step.fileUri != null && widget.onOpenFile != null
                     ? () => widget.onOpenFile!(step.fileUri!)
                     : null),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
-                children: [
-                  if (step.isRunning)
-                    SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: scheme.primary,
-                      ),
-                    )
-                  else
-                    Icon(icon, size: 17, color: scheme.primary),
-                  const SizedBox(width: 10),
-                  Text(
-                    step.title,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  if (step.text.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        step.text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontFamily: 'Consolas',
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ),
-                  ] else
-                    const Spacer(),
-                  if (stepDur != null && !step.isRunning) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      formatThoughtDuration(stepDur),
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                    ),
-                  ],
-                  if (step.subtitle.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        step.subtitle,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                      ),
-                    ),
-                  ],
-                  if (step.exitCode != null) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: step.exitCode == 0
-                            ? scheme.tertiaryContainer
-                            : scheme.errorContainer,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        'exit ${step.exitCode}',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: step.exitCode == 0
-                                  ? scheme.onTertiaryContainer
-                                  : scheme.onErrorContainer,
-                              fontFeatures: const [FontFeature.tabularFigures()],
-                            ),
-                      ),
-                    ),
-                  ],
-                  if (hasBody) ...[
-                    const SizedBox(width: 4),
-                    Icon(
-                      _detailsExpanded
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 18,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ],
-                ],
-              ),
+            child: _ToolPillHeader(
+              step: step,
+              expanded: _detailsExpanded,
+              hasBody: hasBody,
             ),
           ),
           if (_detailsExpanded && hasBody)
@@ -1054,27 +951,46 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
-      child: Row(
+      child: OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        spacing: 6,
+        overflowSpacing: 6,
+        overflowAlignment: OverflowBarAlignment.end,
         children: [
-          Icon(Icons.verified_user_outlined, size: 16, color: scheme.primary),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Action requires approval',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.verified_user_outlined,
+                size: 16,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Action requires approval',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
                     color: scheme.primary,
                     fontWeight: FontWeight.w600,
                   ),
-            ),
+                ),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: widget.onRejectInteraction,
-            child: const Text('Deny'),
-          ),
-          const SizedBox(width: 6),
-          FilledButton(
-            onPressed: widget.onApproveInteraction,
-            child: const Text('Allow'),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            alignment: WrapAlignment.end,
+            children: [
+              TextButton(
+                onPressed: widget.onRejectInteraction,
+                child: const Text('Deny'),
+              ),
+              FilledButton(
+                onPressed: widget.onApproveInteraction,
+                child: const Text('Allow'),
+              ),
+            ],
           ),
         ],
       ),
@@ -1214,6 +1130,167 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ToolPillHeader extends StatelessWidget {
+  const _ToolPillHeader({
+    required this.step,
+    required this.expanded,
+    required this.hasBody,
+  });
+
+  final ChatStep step;
+  final bool expanded;
+  final bool hasBody;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final icon = switch (step.kind) {
+      ChatStepKind.runCommand => Icons.terminal_rounded,
+      ChatStepKind.viewFile => Icons.visibility_outlined,
+      ChatStepKind.codeAction => Icons.edit_note_rounded,
+      ChatStepKind.mcpTool => Icons.extension_rounded,
+      ChatStepKind.search => Icons.search_rounded,
+      _ => Icons.handyman_outlined,
+    };
+
+    final stepDur = step.effectiveThinkingDuration;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // The icon, gaps, and disclosure arrow take at most 79 logical pixels.
+          final labelWidth = (constraints.maxWidth - 80).clamp(
+            0.0,
+            double.infinity,
+          );
+          return Row(
+            children: [
+              if (step.isRunning)
+                SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.primary,
+                  ),
+                )
+              else
+                Icon(icon, size: 17, color: scheme.primary),
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: labelWidth * (step.subtitle.isEmpty ? 0.60 : 0.38),
+                ),
+                child: Text(
+                  step.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (step.text.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    step.text,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontFamily: 'Consolas',
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ] else
+                const Spacer(),
+              if (stepDur != null && !step.isRunning) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: labelWidth * 0.15),
+                  child: Text(
+                    formatThoughtDuration(stepDur),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+              if (step.subtitle.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: labelWidth * 0.25),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      step.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (step.exitCode != null) ...[
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: labelWidth * 0.20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: step.exitCode == 0
+                          ? scheme.tertiaryContainer
+                          : scheme.errorContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'exit ${step.exitCode}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: step.exitCode == 0
+                            ? scheme.onTertiaryContainer
+                            : scheme.onErrorContainer,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (hasBody) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  expanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
