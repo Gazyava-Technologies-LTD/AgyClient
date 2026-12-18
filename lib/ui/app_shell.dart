@@ -1,12 +1,12 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../core/agy_controller.dart';
+import '../core/diag_reporter.dart';
 import '../core/models.dart';
 import 'pages/chat_page.dart';
 import 'pages/extensions_page.dart';
@@ -15,6 +15,7 @@ import 'pages/settings_page.dart';
 import 'widgets/account_switcher_popover.dart';
 import 'widgets/command_palette_dialog.dart';
 import 'widgets/conversation_delete_dialog.dart';
+import 'widgets/create_project_dialog.dart';
 import 'widgets/dialog_lifecycle.dart';
 import 'widgets/split_chat_pane.dart';
 
@@ -71,17 +72,21 @@ class _AgyAppShellState extends State<AgyAppShell> {
   bool _initializedProjectExpansion = false;
 
   Future<void> _createNewProject(AgyController ctrl) async {
-    final uri = await FilePicker.pickDirectory(
-      dialogTitle: 'Create New Project from Folder',
+    final outcome = await showCreateProjectDialog(
+      context: context,
+      controller: ctrl,
+      initialRemote: ctrl.isCloudMode,
     );
-    if (uri != null) {
-      await ctrl.createProjectFromFolder(uri.toString());
-      if (mounted) {
-        setState(() {
-          _section = _ShellSection.chat;
-          _projectsSectionExpanded = true;
-        });
-      }
+    if (!mounted || outcome == null) return;
+    if (outcome.project != null) {
+      setState(() {
+        _section = _ShellSection.chat;
+        _projectsSectionExpanded = true;
+        _expandedProjects.add(outcome.project!.id);
+      });
+    } else if (outcome.skipped) {
+      setState(() => _section = _ShellSection.chat);
+      ctrl.startNewDraft(preserveDraft: true);
     }
   }
 
@@ -634,7 +639,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
     void startDrag() {
       try {
         WindowManager.instance.getCurrent()?.startDragging();
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('WINDOW_DRAG', e, null, 'DEBUG');
+      }
     }
 
     void toggleMaximize() {
@@ -646,13 +653,17 @@ class _AgyAppShellState extends State<AgyAppShell> {
         } else {
           w.maximize();
         }
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('WINDOW_MAXIMIZE', e, null, 'DEBUG');
+      }
     }
 
     void minimize() {
       try {
         WindowManager.instance.getCurrent()?.minimize();
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('WINDOW_MINIMIZE', e, null, 'DEBUG');
+      }
     }
 
     void closeWindow() {
@@ -662,7 +673,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
       }
       try {
         WindowManager.instance.getCurrent()?.close();
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('WINDOW_CLOSE', e, null, 'DEBUG');
+      }
     }
 
     return SizedBox(
@@ -679,7 +692,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 child: Row(
                   children: [
                     Text(
-                      'Antigravity',
+                      'Repultion',
                       style: textTheme.labelMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                         fontWeight: FontWeight.w600,
@@ -851,7 +864,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
       } else {
         await Process.start('xdg-open', [fsPath]);
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('REVEAL_FILE', e);
+    }
   }
 }
 
@@ -1227,6 +1242,7 @@ class _Sidebar extends StatelessWidget {
               AccountSwitcherPill(
                 controller: ctrl,
                 onOpenSettings: () => shell._openSettings(openAccount: true),
+                onOpenCluster: () => shell._openInspectorTab(InspectorTab.swarm),
               ),
             ],
           ),

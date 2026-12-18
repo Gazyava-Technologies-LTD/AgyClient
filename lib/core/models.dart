@@ -2,6 +2,8 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'diag_reporter.dart';
+
 final LinkedHashMap<String, Uint8List> _base64DecodeCache =
     LinkedHashMap<String, Uint8List>();
 const int _kBase64CacheMax = 64;
@@ -1581,7 +1583,9 @@ class ChatStep {
         if (decoded is Map<String, dynamic>) {
           toolCallArgs = decoded;
         }
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('STEP_ARGS', e, null, 'DEBUG');
+      }
     }
     final toolSummary = (meta?['toolSummary']?.toString() ?? '').trim().isNotEmpty
         ? meta!['toolSummary'].toString().trim()
@@ -1602,7 +1606,9 @@ class ChatStep {
       if (rawSteps is String && rawSteps.trim().isNotEmpty) {
         try {
           rawSteps = jsonDecode(rawSteps);
-        } catch (_) {}
+        } catch (e) {
+          reportCaughtError('STEP_CHECKLIST', e, null, 'DEBUG');
+        }
       }
       final items = <AgentChecklistItem>[];
       if (rawSteps is List) {

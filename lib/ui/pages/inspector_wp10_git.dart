@@ -316,7 +316,9 @@ class _InspectorGitTab extends StatelessWidget {
                       if (isCurrent() && msg != null && msg.isNotEmpty) {
                         state._commitCtrl.text = msg;
                       }
-                    } catch (_) {}
+                    } catch (e) {
+                      reportCaughtError('GEN_COMMIT_MSG', e);
+                    }
                   }
                 : null,
             child: const Icon(Icons.auto_awesome_rounded, size: 18),

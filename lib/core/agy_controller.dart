@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -9,7 +10,9 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
+import 'account_harness.dart';
 import 'agy_ffi.dart';
+import 'diag_reporter.dart';
 import 'git_discard.dart';
 import 'models.dart';
 import 'update_checker.dart';
@@ -130,7 +133,9 @@ class ChatDraftTarget {
 class AgyController extends ChangeNotifier {
   AgyController({AgyCoreBackend? backend, File? geminiConfigFile})
       : _backend = backend ?? AgyCoreFfi.loadOrMock(),
-        _geminiConfigOverride = geminiConfigFile;
+        _geminiConfigOverride = geminiConfigFile {
+    registerDiagLogSink(logDiag);
+  }
 
   final AgyCoreBackend _backend;
   final File? _geminiConfigOverride;
@@ -159,6 +164,14 @@ class AgyController extends ChangeNotifier {
   int _rpcSeq = 0;
   final Map<String, ({Completer<Map<String, dynamic>> completer, Timer timer})>
       _pendingRpcs = {};
+  final Map<String, ServerStatus> _poolWorkerStatuses = {};
+  final Map<
+      String,
+      ({
+        void Function(Map<String, dynamic> payload) onMessage,
+        void Function(String? error)? onClose,
+      })> _customStreamListeners = {};
+  late final AccountHarnessOrchestrator harness = AccountHarnessOrchestrator(this);
 
   // Server & settings
   ServerStatus _serverStatus = const ServerStatus();
@@ -626,6 +639,28 @@ class AgyController extends ChangeNotifier {
     _backend.logDiag(level, tag, message);
   }
 
+  void _reportCaught(
+    String scope,
+    Object error, [
+    StackTrace? stack,
+    String level = 'WARN',
+  ]) {
+    logDiag(level, scope, stack != null ? '$error\n$stack' : '$error');
+  }
+
+  void _reportUserError(
+    String scope,
+    String userMessage,
+    Object error, [
+    StackTrace? stack,
+  ]) {
+    logDiag('ERROR', scope, stack != null ? '$error\n$stack' : '$error');
+    if (!_disposed) {
+      _lastError = '$userMessage: $error';
+      _notify({_Slice.server}, shellVisible: true);
+    }
+  }
+
   void _recordBreadcrumb(String name) {
     _lastBreadcrumb = name;
     if (_backend.isNativeLoaded) {
@@ -675,7 +710,9 @@ class AgyController extends ChangeNotifier {
       _cloudSyncTimer?.cancel();
       try {
         PaintingBinding.instance.imageCache.clear();
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('IMAGE_CACHE', e, null, 'DEBUG');
+      }
       _notify({}, shellVisible: true);
     } else {
       if (activeIsCloud && _activeCascadeId != null) {
@@ -695,14 +732,18 @@ class AgyController extends ChangeNotifier {
     if (!Platform.isWindows) return;
     try {
       await _trayChannel.invokeMethod<void>('hideToTray');
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('TRAY', e, null, 'DEBUG');
+    }
   }
 
   Future<void> quitApp() async {
     if (!Platform.isWindows) return;
     try {
       await _trayChannel.invokeMethod<void>('quitApp');
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('TRAY', e, null, 'DEBUG');
+    }
   }
 
   String _draftKey(String? cascadeId, {bool split = false}) {
@@ -1222,7 +1263,9 @@ class AgyController extends ChangeNotifier {
       _adoptGeminiUserSettings(GeminiUserSettings.fromJson(
         config['userSettings'] as Map<String, dynamic>? ?? const {},
       ));
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('GEMINI_CONFIG', e);
+    }
   }
 
   void _adoptGeminiUserSettings(GeminiUserSettings settings) {
@@ -1318,7 +1361,9 @@ class AgyController extends ChangeNotifier {
           .toList();
       _wslDistros = distros;
       _notify({_Slice.settings});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('WSL', e, null, 'DEBUG');
+    }
   }
 
   Future<void> openWslTerminal(String distro) async {
@@ -1362,7 +1407,9 @@ class AgyController extends ChangeNotifier {
       } else {
         await Process.start('xdg-open', ['settings://notifications']);
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportUserError('NOTIFY_SETTINGS', 'Could not open notification settings', e);
+    }
   }
 
   Future<void> initialize({String? dataDir}) async {
@@ -1373,7 +1420,9 @@ class AgyController extends ChangeNotifier {
             setInTray(call.arguments == true);
           }
         });
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('TRAY', e, null, 'DEBUG');
+      }
     }
     try {
       _settings = _backend.init(dataDir: dataDir);
@@ -1795,14 +1844,133 @@ class AgyController extends ChangeNotifier {
     return completer.future;
   }
 
+  Map<String, ServerStatus> get poolWorkerStatuses =>
+      Map.unmodifiable(_poolWorkerStatuses);
+
+  ServerStatus poolWorkerStatusFor(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty || trimmed == activeAccount.id) {
+      return _serverStatus;
+    }
+    return _poolWorkerStatuses[trimmed] ?? const ServerStatus();
+  }
+
+  ServerStatus startPoolWorker(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty) {
+      return const ServerStatus(state: 'error', lastError: 'Empty profileId');
+    }
+    if (trimmed == activeAccount.id) {
+      if (!_serverStatus.isRunning && !_serverStatus.isStarting) {
+        startServer();
+      }
+      return _serverStatus;
+    }
+    final status = _backend.poolStartWorkerAsync(
+      profileId: trimmed,
+      binaryPath: _settings.languageServerPath,
+      appDataDir: 'antigravity',
+      isolated: trimmed != 'default',
+    );
+    _poolWorkerStatuses[trimmed] = status;
+    harness.onWorkerStatusChanged();
+    return status;
+  }
+
+  void stopPoolWorker(String profileId) {
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty || trimmed == activeAccount.id) return;
+    _backend.poolStopWorker(trimmed);
+    _poolWorkerStatuses.remove(trimmed);
+    harness.onWorkerStatusChanged();
+  }
+
+  void stopAllPoolWorkers() {
+    _backend.poolStopAll();
+    _poolWorkerStatuses.clear();
+    harness.onWorkerStatusChanged();
+  }
+
+  Future<Map<String, dynamic>> poolRpc(
+    String profileId,
+    String method, [
+    Map<String, dynamic> body = const {},
+    String service = kLanguageServerService,
+    Duration timeout = const Duration(seconds: 60),
+  ]) {
+    if (_disposed) {
+      return Future.error(StateError('Controller disposed'));
+    }
+    final trimmed = profileId.trim();
+    if (trimmed.isEmpty || trimmed == activeAccount.id) {
+      return rpc(method, body, service, timeout);
+    }
+    final rid = 'pool_req_${++_rpcSeq}';
+    final completer = Completer<Map<String, dynamic>>();
+    final timer = Timer(timeout, () {
+      final pending = _pendingRpcs.remove(rid);
+      if (pending != null && !pending.completer.isCompleted) {
+        pending.completer.completeError(
+          TimeoutException('Pool RPC $method ($trimmed) timed out'),
+        );
+      }
+    });
+    _pendingRpcs[rid] = (completer: completer, timer: timer);
+
+    try {
+      _backend.poolRpcAsync(rid, trimmed, service, method, body);
+    } catch (e) {
+      _pendingRpcs.remove(rid);
+      timer.cancel();
+      completer.completeError(e);
+    }
+    return completer.future;
+  }
+
+  void startPoolStream(
+    String streamId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+    void Function(Map<String, dynamic> payload) onMessage, {
+    void Function(String? error)? onClose,
+  }) {
+    if (_disposed) return;
+    _streamGenerations[streamId] = ++_nextStreamGeneration;
+    _customStreamListeners[streamId] = (
+      onMessage: onMessage,
+      onClose: onClose,
+    );
+    final trimmed = profileId.trim();
+    try {
+      if (trimmed.isEmpty || trimmed == activeAccount.id) {
+        _backend.startStream(streamId, service, method, body);
+      } else {
+        _backend.poolStartStream(streamId, trimmed, service, method, body);
+      }
+    } catch (e) {
+      _customStreamListeners.remove(streamId);
+      _reportCaught('POOL_STREAM', e);
+      onClose?.call(e.toString());
+    }
+  }
+
+  void stopPoolStream(String streamId) {
+    _customStreamListeners.remove(streamId);
+    _streamGenerations[streamId] = ++_nextStreamGeneration;
+    _backend.stopStream(streamId);
+  }
+
   void _scheduleNextPoll() {
     _pollTimer?.cancel();
     if (_disposed || _pollingEvents) return;
     final interval = computePollInterval(
       inTray: _inTray,
-      activeIsRunning: activeIsRunning,
+      activeIsRunning: activeIsRunning || harness.isRunning,
       hasPendingRpcs: _pendingRpcs.isNotEmpty,
-      isStarting: _serverStatus.isStarting,
+      isStarting: _serverStatus.isStarting ||
+          _poolWorkerStatuses.values.any((s) => s.isStarting),
       loadingConversation: _loadingConversation,
       hasTerminals: _terminals.isNotEmpty,
     );
@@ -1922,6 +2090,20 @@ class AgyController extends ChangeNotifier {
         case 'serverStatus':
           final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
           _applyServerStatus(ServerStatus.fromJson(rawStatus), slices);
+          harness.onWorkerStatusChanged();
+
+        case 'poolWorkerStatus':
+          final profileId = ev.raw['profileId']?.toString() ?? '';
+          final rawStatus = ev.raw['status'] as Map<String, dynamic>? ?? const {};
+          if (profileId.isNotEmpty) {
+            final next = ServerStatus.fromJson(rawStatus);
+            if (next.state == 'stopped') {
+              _poolWorkerStatuses.remove(profileId);
+            } else {
+              _poolWorkerStatuses[profileId] = next;
+            }
+            harness.onWorkerStatusChanged();
+          }
 
         case 'rpcResult':
           final rid = ev.raw['requestId']?.toString() ?? '';
@@ -1950,8 +2132,13 @@ class AgyController extends ChangeNotifier {
           }
           final payload = ev.raw['payload'];
           if (payload is Map<String, dynamic>) {
-            _retryDelays.remove(streamId);
-            _handleStreamMessage(streamId, payload, slices);
+            final custom = _customStreamListeners[streamId];
+            if (custom != null) {
+              custom.onMessage(payload);
+            } else {
+              _retryDelays.remove(streamId);
+              _handleStreamMessage(streamId, payload, slices);
+            }
           }
 
         case 'streamClosed':
@@ -1960,7 +2147,10 @@ class AgyController extends ChangeNotifier {
             break;
           }
           final err = ev.raw['error']?.toString();
-          if (streamId.startsWith('term_')) {
+          final custom = _customStreamListeners.remove(streamId);
+          if (custom != null) {
+            custom.onClose?.call(err);
+          } else if (streamId.startsWith('term_')) {
             final terminalId = streamId.substring(5);
             if (_terminalStreams.remove(terminalId)) {
               unawaited(_reconcileTerminals(restartStreams: false));
@@ -2004,7 +2194,9 @@ class AgyController extends ChangeNotifier {
     if (fallback == null) return;
     try {
       await Process.start(fallback.executable, fallback.arguments);
-    } catch (_) {}
+    } catch (e) {
+      _reportUserError('OPEN_URL', 'Could not open link', e);
+    }
   }
 
   Future<void> _bootstrapAfterConnect() async {
@@ -2113,7 +2305,9 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(QuotaSummaryGroup.fromJson)
           .toList();
-    } catch (_) {} finally {
+    } catch (e) {
+      _reportCaught('QUOTA', e);
+    } finally {
       if (context == _serverContext) {
         _refreshingQuota = false;
         _notify({_Slice.server});
@@ -2238,9 +2432,13 @@ class AgyController extends ChangeNotifier {
               .map(QuotaSummaryGroup.fromJson)
               .toList();
           _notify({_Slice.server});
-        }).catchError((Object _) {}),
+        }).catchError((Object e) {
+          _reportCaught('QUOTA', e);
+        }),
       );
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('AUTH_STATUS', e);
+    }
   }
 
   void _syncActiveAccountProfile({bool clearStalePlan = false}) {
@@ -2447,7 +2645,9 @@ class AgyController extends ChangeNotifier {
     if (_loginInProgress) {
       try {
         await rpc('CancelLogin');
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('LOGIN', e, null, 'DEBUG');
+      }
       if (!isCurrent()) return;
     }
     _loginInProgress = true;
@@ -2512,7 +2712,9 @@ class AgyController extends ChangeNotifier {
             _notify({_Slice.server});
             break;
           }
-        } catch (_) {}
+        } catch (e) {
+          _reportCaught('LOGIN', e, null, 'DEBUG');
+        }
       }
     } catch (e) {
       if (!isCurrent()) return;
@@ -2542,7 +2744,9 @@ class AgyController extends ChangeNotifier {
     if (_serverStatus.isRunning) {
       try {
         await rpc('CancelLogin');
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('LOGIN', e, null, 'DEBUG');
+      }
     }
     if (_disposed || context != _serverContext || attempt != _loginAttempt ||
         active.id != activeAccount.id) {
@@ -2635,7 +2839,9 @@ class AgyController extends ChangeNotifier {
         if (_disposed || context != _serverContext) return;
         loaded = _applyModelConfigData(fallback);
         if (loaded) _notify({_Slice.settings});
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('MODELS', e);
+      }
     }
 
     if (!loaded && !_disposed && context == _serverContext) {
@@ -2648,7 +2854,9 @@ class AgyController extends ChangeNotifier {
           loaded = _applyModelConfigData(embedded);
           if (loaded) _notify({_Slice.settings});
         }
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('MODELS', e);
+      }
     }
 
     if (_disposed || context != _serverContext) return;
@@ -2685,80 +2893,174 @@ class AgyController extends ChangeNotifier {
   }
 
   Future<void> createProjectFromFolder(String folderPathOrUri, {String? name}) async {
-    if (!_serverStatus.isRunning) return;
+    await createProject(folderPathsOrUris: [folderPathOrUri], name: name);
+  }
+
+  static String _generateUuidV4() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int start, int end) => bytes
+        .sublist(start, end)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+  }
+
+  Future<({bool ok, ProjectItem? project, String? error})> createProject({
+    List<String> folderPathsOrUris = const [],
+    String? name,
+    bool isRemote = false,
+  }) async {
+    if (!_serverStatus.isRunning) {
+      return (ok: false, project: null, error: 'Language server is not running.');
+    }
     final context = _serverContext;
     final request = ++_projectSelectionRequest;
     final selection = _activeSelectionRevision;
     var workspace = _workspaceGeneration;
-    bool current() => !_disposed && context == _serverContext &&
-        request == _projectSelectionRequest && selection == _activeSelectionRevision &&
+    bool current() =>
+        !_disposed &&
+        context == _serverContext &&
+        request == _projectSelectionRequest &&
+        selection == _activeSelectionRevision &&
         workspace == _workspaceGeneration;
-    final uri = folderPathOrUri.startsWith('file://')
-        ? folderPathOrUri
-        : pathToFileUri(folderPathOrUri);
-    final fsPath = fileUriToPath(uri).replaceAll('\\', '/');
-    final derivedName = fsPath
-        .split('/')
-        .where((s) => s.isNotEmpty)
-        .lastOrNull ??
-        'Project';
+
+    final uris = <String>[];
+    for (final raw in folderPathsOrUris) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final normalized =
+          trimmed.startsWith('file://') ? trimmed : pathToFileUri(trimmed);
+      if (!uris.any((u) => _sameWorkspace(u, normalized))) {
+        uris.add(normalized);
+      }
+    }
+
+    final derivedName = uris.isNotEmpty
+        ? (fileUriToPath(uris.first)
+                .replaceAll('\\', '/')
+                .split('/')
+                .where((s) => s.isNotEmpty)
+                .lastOrNull ??
+            'Project')
+        : 'Untitled Project';
     final projectName = (name != null && name.trim().isNotEmpty)
         ? name.trim()
         : derivedName;
 
-    String? createdId;
-    try {
-      final response = await rpc('CreateProject', {
-        'project': {
-          'name': projectName,
-          'projectResources': {
-            'resources': [
-              {'folderUri': uri},
-            ],
-          },
+    final generatedId = _generateUuidV4();
+    final projectPayload = <String, dynamic>{
+      'id': generatedId,
+      'name': projectName,
+      'permissionGrants': const {'v2Migrated': true},
+      'settings': const <String, dynamic>{},
+      'isWorkspaceOnly': false,
+      if (!isRemote && uris.isNotEmpty)
+        'projectResources': {
+          'resources': [
+            for (final u in uris) {'folderUri': u},
+          ],
         },
-      });
-      final project = response['project'];
-      createdId = (response['id'] ?? response['projectId'] ??
-          (project is Map<String, dynamic> ? project['id'] : null))?.toString();
-    } catch (_) {
-      // Fallback: at least register workspace so it is tracked.
-    }
-    if (!current()) return;
-    workspace++;
-    await openWorkspace(uri);
-    if (!current()) return;
-    await refreshConversations();
-    if (!current()) return;
-    final exact = visibleProjects.where((project) =>
-        !project.isCloud && project.workspaceUris.any((u) => _sameWorkspace(u, uri)));
-    ProjectItem? created;
-    if (createdId != null && createdId.isNotEmpty) {
-      created = exact.where((project) => project.id == createdId).firstOrNull;
-      if (created == null) {
-        try {
-          final response = await rpc('ReadProjects', {'ids': [createdId]});
-          if (!current()) return;
-          final raw = response['projects'] as List<dynamic>? ?? const [];
-          created = raw.whereType<Map<String, dynamic>>().map(ProjectItem.fromJson)
-              .where((project) => project.id == createdId && !project.archived &&
-                  !project.isCloud && !project.isInternalProject &&
-                  project.workspaceUris.any((u) => _sameWorkspace(u, uri)))
-              .firstOrNull;
-          if (created != null) {
-            _projects = [created, ..._projects.where((project) => project.id != createdId)];
-            _notify({_Slice.sidebar});
-          }
-        } catch (_) {}
+      if (isRemote) 'backendType': 'BACKEND_TYPE_REMOTE_AICODE',
+    };
+    final requestBody = <String, dynamic>{
+      'project': projectPayload,
+      if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
+    };
+
+    String createdId = generatedId;
+    try {
+      final response = await rpc('CreateProject', requestBody);
+      final respProject = response['project'];
+      final responseId = (response['id'] ??
+              response['projectId'] ??
+              (respProject is Map<String, dynamic> ? respProject['id'] : null))
+          ?.toString();
+      if (responseId != null && responseId.isNotEmpty) {
+        createdId = responseId;
       }
-    } else if (exact.length == 1) {
-      created = exact.single;
+    } catch (e) {
+      logDiag(
+        'ERROR',
+        'PROJECT',
+        'CreateProject failed name=$projectName remote=$isRemote folders=${uris.length} err=$e',
+      );
+      if (!_disposed && context == _serverContext) {
+        _lastError = 'Failed to create project: $e';
+        _notify({_Slice.server}, shellVisible: true);
+      }
+      return (ok: false, project: null, error: e.toString());
     }
-    if (!current()) return;
-    if (created != null) {
-      setExecutionMode('local');
-      startNewDraft(project: created, preserveDraft: true);
+
+    if (!current()) return (ok: true, project: null, error: null);
+    if (!isRemote && uris.isNotEmpty) {
+      workspace++;
+      await openWorkspace(uris.first);
+      if (!current()) return (ok: true, project: null, error: null);
     }
+    await refreshConversations();
+    if (!current()) return (ok: true, project: null, error: null);
+
+    ProjectItem? created = visibleProjects
+        .where((project) => project.id == createdId && project.isCloud == isRemote)
+        .firstOrNull;
+    if (created == null && !isRemote && uris.isNotEmpty) {
+      final exact = visibleProjects.where(
+        (project) =>
+            !project.isCloud &&
+            project.workspaceUris.any((u) => _sameWorkspace(u, uris.first)),
+      );
+      created = exact.where((project) => project.id == createdId).firstOrNull;
+    }
+    if (created == null) {
+      try {
+        final response = await rpc('ReadProjects', {
+          'ids': [createdId],
+          if (isRemote) 'backend': 'BACKEND_TYPE_REMOTE_AICODE',
+        });
+        if (!current()) return (ok: true, project: null, error: null);
+        final raw = response['projects'] as List<dynamic>? ?? const [];
+        created = raw
+            .whereType<Map<String, dynamic>>()
+            .map(ProjectItem.fromJson)
+            .where(
+              (project) =>
+                  project.id == createdId &&
+                  !project.archived &&
+                  !project.isInternalProject,
+            )
+            .firstOrNull;
+        if (created != null) {
+          _projects = [
+            created,
+            ..._projects.where((project) => project.id != createdId),
+          ];
+          _notify({_Slice.sidebar});
+        }
+      } catch (e) {
+        _reportCaught('PROJECT', e);
+      }
+    }
+    if (!current()) return (ok: true, project: null, error: null);
+    if (created == null) {
+      created = ProjectItem(
+        id: createdId,
+        name: projectName,
+        workspaceUris: isRemote ? const [] : uris,
+        isCloud: isRemote,
+        updatedAt: DateTime.now(),
+      );
+      _projects = [
+        created,
+        ..._projects.where((project) => project.id != createdId),
+      ];
+      _notify({_Slice.sidebar});
+    }
+    setExecutionMode(isRemote ? 'cloud' : 'local');
+    startNewDraft(project: created, preserveDraft: true);
+    return (ok: true, project: created, error: null);
   }
 
   bool _sameWorkspace(String first, String second) =>
@@ -2934,7 +3236,9 @@ class AgyController extends ChangeNotifier {
             );
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('CLOUD_SUMMARIES', e, null, 'DEBUG');
+      }
 
       // Also load projects from Antigravity 2.0 Hub (both local and Cloud)
       // and link conversations by project ID or exact workspace.
@@ -2952,7 +3256,9 @@ class AgyController extends ChangeNotifier {
             if (s.isNotEmpty) localIds.add(s);
           }
           localListed = true;
-        } catch (_) {}
+        } catch (e) {
+          _reportCaught('PROJECTS', e);
+        }
         try {
           final cloudListResp = await rpc(
             'ListProjects',
@@ -2966,7 +3272,9 @@ class AgyController extends ChangeNotifier {
             if (s.isNotEmpty) cloudIds.add(s);
           }
           cloudListed = true;
-        } catch (_) {}
+        } catch (e) {
+          _reportCaught('CLOUD_PROJECTS', e, null, 'DEBUG');
+        }
 
         final ids = {...localIds, ...cloudIds}.toList();
         if (!current()) return;
@@ -3079,7 +3387,9 @@ class AgyController extends ChangeNotifier {
           });
           _projects = parsedProjects;
         }
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('PROJECTS', e);
+      }
       if (!current()) return;
 
       // Keep cloud conversations created in this session visible with the cloud badge
@@ -3248,7 +3558,9 @@ class AgyController extends ChangeNotifier {
         unawaited(_loadGeneratorMetadata(cascadeId));
         _notify({_Slice.conversation});
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('SYNC_TRAJECTORY', e);
+    }
   }
 
   Future<void> _syncSplitTrajectory(String cascadeId) async {
@@ -3329,7 +3641,9 @@ class AgyController extends ChangeNotifier {
         );
       }
       if (changed) _notify({_Slice.conversation});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('SYNC_SPLIT', e);
+    }
   }
 
   Future<void> openSplitConversation(
@@ -3383,7 +3697,9 @@ class AgyController extends ChangeNotifier {
         );
       }
       _notify({_Slice.conversation});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('OPEN_SPLIT', e);
+    }
   }
 
   void closeSplitConversation({bool notify = true}) {
@@ -3591,7 +3907,9 @@ class AgyController extends ChangeNotifier {
         if (!isCurrent()) return const [];
         response = await rpc('GetCascadeTrajectorySteps', params);
         steps = response['steps'] as List<dynamic>? ?? const [];
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('LOAD_TRAJECTORY', e);
+      }
     }
     return steps;
   }
@@ -3651,7 +3969,8 @@ class AgyController extends ChangeNotifier {
         rawSteps,
         cascadeId: cascadeId,
       );
-    } catch (_) {
+    } catch (e) {
+      _reportCaught('SELECT_CONVERSATION', e);
     } finally {
       if (isCurrent()) _loadingConversation = false;
     }
@@ -3699,7 +4018,9 @@ class AgyController extends ChangeNotifier {
       final list = resp['generatorMetadata'] as List<dynamic>? ?? const [];
       _ingestGeneratorMetadatas(list);
       _notify({_Slice.conversation});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('GEN_METADATA', e, null, 'DEBUG');
+    }
   }
 
   void _ingestGeneratorMetadatas(List<dynamic> list) {
@@ -4097,7 +4418,10 @@ class AgyController extends ChangeNotifier {
             isCloud: true,
           );
           unawaited(
-            rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((_) => const <String, dynamic>{}),
+            rpc('WarmUpEnvironment', {'cascadeId': id}).catchError((Object e) {
+              _reportCaught('WARMUP_ENV', e, null, 'DEBUG');
+              return const <String, dynamic>{};
+            }),
           );
         }
         await refreshConversations();
@@ -4403,7 +4727,9 @@ class AgyController extends ChangeNotifier {
         'messageId': messageId,
         'feedback': positive ? 'CHAT_FEEDBACK_TYPE_ACCEPT' : 'CHAT_FEEDBACK_TYPE_REJECT',
       });
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('CHAT_FEEDBACK', e);
+    }
   }
 
   Future<void> updateConversationAnnotations(
@@ -4602,7 +4928,9 @@ class AgyController extends ChangeNotifier {
           .where((d) => !d.isNoop)
           .toList();
       _notify({_Slice.workspace});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('DIFFS', e);
+    }
   }
 
   bool beginQueuedMessageEdit(QueuedChatMessage message) {
@@ -4847,10 +5175,14 @@ class AgyController extends ChangeNotifier {
             .map(SlashCommandItem.fromJson)
             .where((c) => c.name.length > 1)
             .toList();
-      } catch (_) {}
+      } catch (e) {
+        _reportCaught('SLASH_COMMANDS', e, null, 'DEBUG');
+      }
       if (_disposed || context != _serverContext) return;
       _notify({_Slice.workspace, _Slice.conversation});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('WORKSPACES', e);
+    }
   }
 
   void _resetWorkspaceWatch() {
@@ -4892,7 +5224,10 @@ class AgyController extends ChangeNotifier {
         generation == _workspaceGeneration &&
         _serverStatus.isRunning) {
       unawaited(
-        rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((_) => <String, dynamic>{}),
+        rpc('AddTrackedWorkspace', {'workspace': uri}).catchError((Object e) {
+          _reportCaught('TRACK_WORKSPACE', e, null, 'DEBUG');
+          return <String, dynamic>{};
+        }),
       );
       await loadDirectory(uri);
       if (_disposed ||
@@ -4992,7 +5327,9 @@ class AgyController extends ChangeNotifier {
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('FILE_PREVIEW', e, null, 'DEBUG');
+    }
 
     if (_disposed || request != _openRequest) return;
     if (workingTreeRevision != _workingTreeRevision) {
@@ -5234,7 +5571,9 @@ class AgyController extends ChangeNotifier {
           .map((e) => e is Map ? (e['uri'] ?? e['path'] ?? '').toString() : e.toString())
           .where((s) => s.isNotEmpty)
           .toList();
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('FILE_SEARCH', e, null, 'DEBUG');
+    }
     if (_disposed ||
         context != _serverContext ||
         requestId != _fileSearchRequestId ||
@@ -5385,7 +5724,9 @@ class AgyController extends ChangeNotifier {
           p.equals(_resolveWorkspacePath(workspace) ?? '', resolvedWorkspace)) {
         return _gitRoots[resolvedWorkspace] = resolved;
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('GIT_ROOT', e, null, 'DEBUG');
+    }
     return null;
   }
 
@@ -5655,7 +5996,9 @@ class AgyController extends ChangeNotifier {
       if (res.exitCode == 0 && res.stdout is List<int>) {
         return Uint8List.fromList(res.stdout as List<int>);
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('GIT_SHOW_HEAD', e, null, 'DEBUG');
+    }
     return null;
   }
 
@@ -5791,7 +6134,9 @@ class AgyController extends ChangeNotifier {
       }
       _activeTerminalId ??= _terminals.keys.firstOrNull;
       _notify({_Slice.terminal});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('TERMINALS', e);
+    }
   }
 
   void _ensureTerminalStream(TerminalSession session) {
@@ -5935,7 +6280,9 @@ class AgyController extends ChangeNotifier {
           .map(McpServerItem.fromJson)
           .toList();
       _notify({_Slice.extensions});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('MCP', e);
+    }
   }
 
   Future<void> reloadMcpServers() async {
@@ -6004,7 +6351,9 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map((e) => CustomizationItem.fromWorkflowSpec('skill', e))
           .toList();
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     try {
       final rResp = await rpc('GetAllRules');
@@ -6013,7 +6362,9 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map(CustomizationItem.fromRule)
           .toList();
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     try {
       final wResp = await rpc('GetAllWorkflows');
@@ -6022,13 +6373,17 @@ class AgyController extends ChangeNotifier {
           .whereType<Map<String, dynamic>>()
           .map((e) => CustomizationItem.fromWorkflowSpec('workflow', e))
           .toList();
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     try {
       final tResp = await rpc('GetTokenBase', const <String, dynamic>{});
       if (_disposed || context != _serverContext) return;
       _customizationTokenBase = CustomizationTokenBase.fromJson(tResp);
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     _notify({_Slice.extensions});
   }
@@ -6044,7 +6399,9 @@ class AgyController extends ChangeNotifier {
           .map(PluginItem.fromJson)
           .toList();
       _notify({_Slice.extensions});
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('PLUGINS', e);
+    }
   }
 
   Future<void> refreshTriggersAndSidecars() async {
@@ -6056,7 +6413,9 @@ class AgyController extends ChangeNotifier {
       _triggers = (tResp['triggers'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('TRIGGERS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     try {
       final sResp = await rpc('GetSidecars');
@@ -6064,7 +6423,9 @@ class AgyController extends ChangeNotifier {
       _sidecars = (sResp['sidecars'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .toList();
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('SIDECARS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     _notify({_Slice.extensions});
   }
@@ -6115,7 +6476,9 @@ class AgyController extends ChangeNotifier {
       if (gp.isNotEmpty && gp != 'AGENT_PERMISSION_PRESET_UNSPECIFIED') {
         _globalPermissionPreset = gp;
       }
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('PERMISSIONS', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     try {
       final rc = await rpc(
@@ -6126,7 +6489,9 @@ class AgyController extends ChangeNotifier {
       );
       if (_disposed || context != _serverContext) return;
       _remoteControlInfo = RemoteControlInfo.fromJson(rc);
-    } catch (_) {}
+    } catch (e) {
+      _reportCaught('REMOTE_CONTROL', e, null, 'DEBUG');
+    }
     if (_disposed || context != _serverContext) return;
     unawaited(refreshCloudEnvironments());
     _notify({_Slice.settings});
@@ -6602,6 +6967,9 @@ class AgyController extends ChangeNotifier {
       notifier.dispose();
     }
     _clearPendingRpcs('Controller disposed');
+    _customStreamListeners.clear();
+    harness.dispose();
+    unregisterDiagLogSink(logDiag);
     _backend.shutdown();
     super.dispose();
   }

@@ -9,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../widgets/account_harness_panel.dart';
 import '../widgets/ansi_terminal_view.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/code_syntax.dart';
@@ -128,6 +130,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   String? _secondaryTerminalId;
   int _terminalViewRevision = 0;
   bool _showReviewSidebar = true;
+  int _swarmSubTab = 0; // 0 = Account Cluster, 1 = Swarm Board
   bool _expandAllDiffHunks = false;
   int? _selectedTurnStepIndex; // null = All Changes
   final Set<String> _collapsedDiffUris = {};
@@ -412,7 +415,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
       if (cmd == null) return;
       try {
         await Process.start(cmd.executable, cmd.arguments);
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('REVEAL_FILE', e);
+      }
     }
   }
 
@@ -460,7 +465,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 key: ValueKey(widget.activeTab),
                 child: switch (widget.activeTab) {
                   InspectorTab.overview => _InspectorOverviewTab(ctrl, this),
-                  InspectorTab.swarm => SwarmPanel(controller: ctrl),
+                  InspectorTab.swarm => _buildSwarmOrClusterTab(context, ctrl),
                   InspectorTab.files => _InspectorFilesTab(ctrl, this),
                   InspectorTab.diffs => _InspectorReviewTab(ctrl, this),
                   InspectorTab.git => _InspectorGitTab(ctrl, this),
@@ -481,11 +486,94 @@ class _InspectorPanelState extends State<InspectorPanel> {
     );
   }
 
+  Widget _buildSwarmOrClusterTab(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    Widget subPill(int index, IconData icon, String label) {
+      final active = _swarmSubTab == index;
+      return Expanded(
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => setState(() => _swarmSubTab = index),
+            child: AnimatedContainer(
+              duration: ExpressiveMotion.durationFast,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: active
+                    ? scheme.secondaryContainer
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    icon,
+                    size: 14,
+                    color: active
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: active
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          child: Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLowest.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              children: [
+                subPill(0, Icons.memory_rounded, 'Account Cluster'),
+                subPill(1, Icons.hub_outlined, 'Swarm Board'),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: _swarmSubTab == 0
+              ? AccountHarnessPanel(controller: ctrl)
+              : SwarmPanel(controller: ctrl),
+        ),
+      ],
+    );
+  }
+
   Widget _buildHeader(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final (tabIcon, tabLabel) = switch (widget.activeTab) {
       InspectorTab.overview => (Icons.dashboard_outlined, 'Overview'),
-      InspectorTab.swarm => (Icons.hub_outlined, 'Swarm'),
+      InspectorTab.swarm => (Icons.hub_outlined, 'Cluster & Swarm'),
       InspectorTab.files => (Icons.folder_outlined, 'Files'),
       InspectorTab.diffs => (Icons.difference_outlined, 'Review'),
       InspectorTab.git => (Icons.commit_rounded, 'Git'),
@@ -889,7 +977,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (cmd == null) return;
     try {
       await Process.start(cmd.executable, cmd.arguments);
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('REVEAL_FILE', e);
+    }
   }
 
   Future<void> _openExternally(String fsPath) async {
@@ -897,7 +987,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
     if (cmd == null) return;
     try {
       await Process.start(cmd.executable, cmd.arguments);
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('OPEN_EXTERNAL', e);
+    }
   }
 
   String _formatBytes(int? bytes) {
@@ -1301,16 +1393,24 @@ class _InspectorPanelState extends State<InspectorPanel> {
                       onPressed: generating || committing
                           ? null
                           : () async {
-                              setDialogState(() => generating = true);
+                              setDialogState(() {
+                                generating = true;
+                                commitError = null;
+                              });
                               String? generated;
+                              String? genError;
                               try {
                                 generated = await ctrl.generateCommitMessage();
-                              } catch (_) {
+                              } catch (e) {
+                                reportCaughtError('GEN_COMMIT_MSG', e);
+                                genError = 'Could not generate commit message: $e';
                               } finally {
                                 if (dialogCtx.mounted) {
                                   setDialogState(() {
                                     generating = false;
-                                    if (generated != null &&
+                                    if (genError != null) {
+                                      commitError = genError;
+                                    } else if (generated != null &&
                                         generated.isNotEmpty) {
                                       msgCtrl.text = generated;
                                     }
@@ -1382,7 +1482,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         Navigator.of(dialogCtx).pop();
                         try {
                           await ctrl.refreshActiveDiffs();
-                        } catch (_) {}
+                        } catch (e) {
+                          reportCaughtError('DIFFS', e);
+                        }
                       },
                 child: committing
                     ? const SizedBox(
@@ -1439,7 +1541,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
       if (mounted) {
         setState(() => _worktrees = parsed);
       }
-    } catch (_) {
+    } catch (e) {
+      reportCaughtError('GIT_WORKTREES', e, null, 'DEBUG');
     } finally {
       if (request == _worktreesRequest) _loadingWorktrees = false;
     }

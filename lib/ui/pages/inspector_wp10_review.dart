@@ -77,7 +77,9 @@ class _InspectorReviewTab extends StatelessWidget {
         try {
           final f = File(fsPath);
           if (f.existsSync()) diskBytes = f.readAsBytesSync();
-        } catch (_) {}
+        } catch (e) {
+          reportCaughtError('REVIEW_IMAGE', e, null, 'DEBUG');
+        }
         return ReviewDiffFile(
           uri: d.uri,
           filePath: fsPath,

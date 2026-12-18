@@ -396,6 +396,120 @@ pub extern "C" fn agy_core_log_path() -> *mut c_char {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn agy_core_pool_start_worker_async(
+    options_json: *const c_char,
+) -> *mut c_char {
+    ffi_boundary("agy_core_pool_start_worker_async", err_json, || {
+        let raw = read_c_str(options_json);
+        let opts: StartServerOptions = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid pool worker options: {e}")),
+        };
+        match get_service().and_then(|s| s.pool_start_worker_async(opts).map_err(|e| e.to_string()))
+        {
+            Ok(status) => ok_json(status),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_pool_stop_worker(profile_id: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_pool_stop_worker", err_json, || {
+        let pid = read_c_str(profile_id);
+        match get_service() {
+            Ok(s) => ok_json(s.pool_stop_worker(&pid)),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_pool_stop_all() -> *mut c_char {
+    ffi_boundary("agy_core_pool_stop_all", err_json, || match get_service() {
+        Ok(s) => {
+            drop(s.pool_stop_all());
+            ok_json(true)
+        }
+        Err(e) => err_json(e),
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn agy_core_pool_statuses() -> *mut c_char {
+    ffi_boundary("agy_core_pool_statuses", err_json, || match get_service() {
+        Ok(s) => ok_json(s.pool_statuses()),
+        Err(e) => err_json(e),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_pool_rpc_async(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_pool_rpc_async", err_json, || {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PoolRpcPayload {
+            request_id: String,
+            profile_id: String,
+            service: String,
+            method: String,
+            #[serde(default)]
+            body: serde_json::Value,
+        }
+        let raw = read_c_str(payload_json);
+        let req: PoolRpcPayload = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid pool rpc payload: {e}")),
+        };
+        let body_str = if req.body.is_null() {
+            "{}".to_string()
+        } else {
+            req.body.to_string()
+        };
+        match get_service().and_then(|s| {
+            s.pool_rpc_async(req.request_id, req.profile_id, req.service, req.method, body_str)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(()) => ok_json(true),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn agy_core_pool_stream_start(payload_json: *const c_char) -> *mut c_char {
+    ffi_boundary("agy_core_pool_stream_start", err_json, || {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PoolStreamPayload {
+            stream_id: String,
+            profile_id: String,
+            service: String,
+            method: String,
+            #[serde(default)]
+            body: serde_json::Value,
+        }
+        let raw = read_c_str(payload_json);
+        let req: PoolStreamPayload = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return err_json(format!("invalid pool stream payload: {e}")),
+        };
+        let body_str = if req.body.is_null() {
+            "{}".to_string()
+        } else {
+            req.body.to_string()
+        };
+        match get_service().and_then(|s| {
+            s.pool_start_stream(req.stream_id, req.profile_id, req.service, req.method, body_str)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(()) => ok_json(true),
+            Err(e) => err_json(e),
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn agy_core_shutdown() -> *mut c_char {
     ffi_boundary("agy_core_shutdown", err_json, || {
         if let Some(s) = SERVICE.get() {

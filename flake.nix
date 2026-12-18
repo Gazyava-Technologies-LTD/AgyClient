@@ -1,5 +1,5 @@
 {
-  description = "AgyClient desktop app and development shell";
+  description = "Repultion desktop app and development shell";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 
 /// Native (zero-WebView) Sidecar Panel for Antigravity 2.0 plugins:
@@ -88,7 +89,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           if (name.isNotEmpty) avds.add(name);
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('SIDECAR_AVD', e, null, 'DEBUG');
+    }
 
     if (!mounted) return;
     setState(() {
@@ -124,7 +127,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       final size = parsePngFrameSize(bytes);
       if (size == null) return;
       setState(() => _screen = (png: bytes, size: size));
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('SIDECAR_ADB_SCREEN', e, null, 'DEBUG');
+    }
   }
 
   Future<void> _sendAdbKeyEvent(int keycode) async {
@@ -134,7 +139,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       await Process.run('adb', ['-s', serial, 'shell', 'input', 'keyevent', '$keycode']);
       await Future<void>.delayed(const Duration(milliseconds: 350));
       if (mounted && serial == _selectedSerial) await _captureAdbScreen();
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('SIDECAR_ADB_KEY', e);
+    }
   }
 
   Future<void> _sendAdbTap(String serial, int x, int y) async {
@@ -143,7 +150,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       await Process.run('adb', ['-s', serial, 'shell', 'input', 'tap', '$x', '$y']);
       await Future<void>.delayed(const Duration(milliseconds: 350));
       if (mounted && serial == _selectedSerial) await _captureAdbScreen();
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('SIDECAR_ADB_TAP', e);
+    }
   }
 
   Future<void> _launchAvd(String avdName) async {
@@ -188,11 +197,15 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               for (final m in previewRe.allMatches(text)) {
                 found.add((filePath: entity.path, fnName: m.group(1)!));
               }
-            } catch (_) {}
+            } catch (e) {
+              reportCaughtError('COMPOSE_PREVIEW_SCAN', e, null, 'DEBUG');
+            }
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('COMPOSE_PREVIEW_SCAN', e, null, 'DEBUG');
+    }
     if (!mounted) return;
     setState(() {
       _composePreviews = found;
@@ -229,7 +242,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
         }
         try {
           await outFile.delete();
-        } catch (_) {}
+        } catch (e) {
+          reportCaughtError('COMPOSE_PREVIEW_CLEANUP', e, null, 'DEBUG');
+        }
       } else if (mounted) {
         setState(() {
           _previewStatus = res.stderr.toString().trim().isNotEmpty

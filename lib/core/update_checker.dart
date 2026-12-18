@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import 'diag_reporter.dart';
 import 'models.dart';
 
 /// Official machine-readable Antigravity releases feed documented in
@@ -180,7 +181,9 @@ String? parseVersionFromAsar(File asarFile) {
   } finally {
     try {
       raf?.closeSync();
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_ASAR', e, null, 'DEBUG');
+    }
   }
 }
 
@@ -197,7 +200,9 @@ String detectInstalledAntigravityVersion(String? languageServerBinaryPath) {
     try {
       final v = versionTxt.readAsStringSync().trim();
       if (v.isNotEmpty) return v;
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_VERSION', e, null, 'DEBUG');
+    }
   }
 
   final resourcesDir = p.dirname(binDir);
@@ -217,7 +222,9 @@ String detectInstalledAntigravityVersion(String? languageServerBinaryPath) {
         final v = decoded['version']?.toString().trim() ?? '';
         if (v.isNotEmpty) return v;
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_VERSION', e, null, 'DEBUG');
+    }
   }
 
   // 3. macOS app bundle: Antigravity.app/Contents/Info.plist
@@ -231,7 +238,9 @@ String detectInstalledAntigravityVersion(String? languageServerBinaryPath) {
       ).firstMatch(text);
       final v = match?.group(1)?.trim() ?? '';
       if (v.isNotEmpty) return v;
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_VERSION', e, null, 'DEBUG');
+    }
   }
 
   return '';
@@ -278,7 +287,9 @@ List<InstalledBackendVersion> scanInstalledBackends({
           addCandidate(p.join(entity.path, binName), 'managed');
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('SCAN_BACKENDS', e, null, 'DEBUG');
+    }
   }
 
   addCandidate(discoveredBinaryPath, 'system');
@@ -673,11 +684,17 @@ Future<BackendUpdateStatus> checkAntigravityBackendUpdates({
         }
         return map;
       })
-      .catchError((_) => <String, String>{});
+      .catchError((Object e) {
+        reportCaughtError('UPDATE_SHA256', e, null, 'DEBUG');
+        return <String, String>{};
+      });
 
   final changelogFuture = _httpGetText(kAntigravityChangelogMdUrl, timeout: timeout)
       .then(parseAppChangelogMarkdown)
-      .catchError((_) => <String, ParsedReleaseNotes>{});
+      .catchError((Object e) {
+        reportCaughtError('UPDATE_CHANGELOG', e, null, 'DEBUG');
+        return <String, ParsedReleaseNotes>{};
+      });
 
   final releasesBody = await releasesJsonFuture;
   final decoded = jsonDecode(releasesBody);
@@ -803,7 +820,9 @@ String? findSevenZipWindows({
   for (final cand in candidates) {
     try {
       if (probe(cand)) return cand;
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_TOOL_PROBE', e, null, 'DEBUG');
+    }
   }
   return null;
 }
@@ -1018,10 +1037,14 @@ Future<String> installLanguageServerVersion(
       if (tmpDir.existsSync()) {
         tmpDir.deleteSync(recursive: true);
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
+    }
     try {
       staging?.deleteSync(recursive: true);
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
+    }
   }
 }
 
@@ -1091,13 +1114,17 @@ void _moveFileSafe(File source, String destinationPath) {
       tempCopy.renameSync(destinationPath);
       try {
         source.deleteSync();
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
+      }
     } finally {
       try {
         if (tempDir.existsSync()) {
           tempDir.deleteSync(recursive: true);
         }
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
+      }
     }
   }
 }
@@ -1183,7 +1210,9 @@ void commitPreparedBackend({
             FileSystemEntityType.file) {
           File(destPath).deleteSync();
         }
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('UPDATE_ROLLBACK', e);
+      }
     }
     final restoreErrors = <Object>[];
     for (final name in backedUp.reversed) {
@@ -1212,7 +1241,9 @@ void commitPreparedBackend({
         if (backupRoot.existsSync()) {
           backupRoot.deleteSync(recursive: true);
         }
-      } catch (_) {}
+      } catch (e) {
+        reportCaughtError('UPDATE_CLEANUP', e, null, 'DEBUG');
+      }
     }
   }
 }
@@ -1550,7 +1581,9 @@ Future<void> _extractMacOsLanguageServer(
         '-force',
         '-quiet',
       ]);
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('UPDATE_DMG', e, null, 'DEBUG');
+    }
   }
 }
 

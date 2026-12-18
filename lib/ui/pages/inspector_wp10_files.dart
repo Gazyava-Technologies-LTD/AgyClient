@@ -926,7 +926,9 @@ class _NotebookCell extends StatelessWidget {
               .replaceAll(RegExp(r'\s+'), '');
           try {
             outImages.add(base64Decode(b64));
-          } catch (_) {}
+          } catch (e) {
+            reportCaughtError('NOTEBOOK_IMAGE', e, null, 'DEBUG');
+          }
         }
       }
     }

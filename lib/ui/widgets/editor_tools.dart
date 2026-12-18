@@ -6,6 +6,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../core/diag_reporter.dart';
 import 'code_syntax.dart';
 
 // =============================================================================
@@ -442,7 +443,9 @@ Future<List<WorkspaceGrepHit>> grepWorkspaceFiles(
             ));
             if (hits.length >= maxHits) break;
           }
-        } catch (_) {}
+        } catch (e) {
+          reportCaughtError('WORKSPACE_GREP', e, null, 'DEBUG');
+        }
       }
     }
   }

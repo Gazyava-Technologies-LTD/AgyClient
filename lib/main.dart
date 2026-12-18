@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/agy_controller.dart';
+import 'core/diag_reporter.dart';
 import 'ui/app_shell.dart';
 import 'ui/theme.dart';
 
@@ -40,7 +41,7 @@ Future<void> main(List<String> args) async {
       try {
         final window = WindowManager.instance.getCurrent();
         if (window != null) {
-          window.title = 'AgyClient';
+          window.title = 'Repultion';
           if (Platform.isWindows) {
             window.titleBarStyle = TitleBarStyle.hidden;
           }
@@ -50,7 +51,9 @@ Future<void> main(List<String> args) async {
           window.show();
           window.focus();
         }
-      } catch (_) {}
+      } catch (e, st) {
+        reportCaughtError('WINDOW_INIT', e, st);
+      }
     }
 
     final controller = AgyController();
@@ -59,7 +62,7 @@ Future<void> main(List<String> args) async {
       controller.logDiag(
         'INFO',
         'APP',
-        'AgyClient started os=${Platform.operatingSystem} pid=$pid log=${controller.logFilePath ?? ""}',
+        'Repultion started os=${Platform.operatingSystem} pid=$pid log=${controller.logFilePath ?? ""}',
       );
       if (initialWorkspace != null && initialWorkspace.isNotEmpty) {
         unawaited(controller.openWorkspace(initialWorkspace));
@@ -157,7 +160,7 @@ class _AgyClientAppState extends State<AgyClientApp> {
     return DynamicColorBuilder(
       builder: (lightDynamic, darkDynamic) {
         return MaterialApp(
-          title: 'AgyClient',
+          title: 'Repultion',
           debugShowCheckedModeBanner: false,
           themeMode: mode,
           theme: _getCachedTheme(Brightness.light, lightDynamic),

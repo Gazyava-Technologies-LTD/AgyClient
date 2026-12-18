@@ -14,10 +14,12 @@ class AccountSwitcherPill extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    this.onOpenCluster,
   });
 
   final AgyController controller;
   final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenCluster;
 
   @override
   State<AccountSwitcherPill> createState() => _AccountSwitcherPillState();
@@ -286,6 +288,16 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                           ctrl.addAccount();
                         },
                       ),
+                      if (widget.onOpenCluster != null)
+                        _actionRow(
+                          context,
+                          icon: Icons.memory_rounded,
+                          label: 'Account Cluster (${ctrl.accounts.length} nodes)',
+                          onTap: () {
+                            _close();
+                            widget.onOpenCluster!();
+                          },
+                        ),
                       _actionRow(
                         context,
                         icon: Icons.manage_accounts_outlined,

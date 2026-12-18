@@ -42,6 +42,29 @@ abstract class AgyCoreBackend {
   void logDiag(String level, String tag, String message);
   void uiHeartbeat(String breadcrumb, {bool paused = false});
   String? getLogFilePath();
+  ServerStatus poolStartWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  });
+  ServerStatus poolStopWorker(String profileId);
+  void poolStopAll();
+  Map<String, ServerStatus> poolStatuses();
+  void poolRpcAsync(
+    String requestId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  );
+  void poolStartStream(
+    String streamId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  );
   void shutdown();
 }
 
@@ -95,6 +118,24 @@ class AgyCoreFfi implements AgyCoreBackend {
     _logLine = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_log_line');
     _uiHeartbeat = _lib.lookupFunction<_Str1Native, _Str1Dart>('agy_core_ui_heartbeat');
     _logPath = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_log_path');
+    _poolStartWorkerAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+      'agy_core_pool_start_worker_async',
+    );
+    _poolStopWorker = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+      'agy_core_pool_stop_worker',
+    );
+    _poolStopAll = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+      'agy_core_pool_stop_all',
+    );
+    _poolStatuses = _lib.lookupFunction<_NoArgNative, _NoArgDart>(
+      'agy_core_pool_statuses',
+    );
+    _poolRpcAsync = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+      'agy_core_pool_rpc_async',
+    );
+    _poolStreamStart = _lib.lookupFunction<_Str1Native, _Str1Dart>(
+      'agy_core_pool_stream_start',
+    );
     _shutdown = _lib.lookupFunction<_NoArgNative, _NoArgDart>('agy_core_shutdown');
   }
 
@@ -119,6 +160,12 @@ class AgyCoreFfi implements AgyCoreBackend {
   late final _Str1Dart _logLine;
   late final _Str1Dart _uiHeartbeat;
   late final _NoArgDart _logPath;
+  late final _Str1Dart _poolStartWorkerAsync;
+  late final _Str1Dart _poolStopWorker;
+  late final _NoArgDart _poolStopAll;
+  late final _NoArgDart _poolStatuses;
+  late final _Str1Dart _poolRpcAsync;
+  late final _Str1Dart _poolStreamStart;
   late final _NoArgDart _shutdown;
 
   @override
@@ -377,7 +424,9 @@ class AgyCoreFfi implements AgyCoreBackend {
         _logLine,
         jsonEncode({'level': level, 'tag': tag, 'message': message}),
       );
-    } catch (_) {}
+    } catch (_) {
+      // ignore-silent-catch: avoid recursive diagnostic logging inside logDiag
+    }
   }
 
   @override
@@ -387,7 +436,9 @@ class AgyCoreFfi implements AgyCoreBackend {
         _uiHeartbeat,
         jsonEncode({'breadcrumb': breadcrumb, 'paused': paused}),
       );
-    } catch (_) {}
+    } catch (_) {
+      // ignore-silent-catch: avoid recursive diagnostic logging inside uiHeartbeat
+    }
   }
 
   @override
@@ -399,6 +450,90 @@ class AgyCoreFfi implements AgyCoreBackend {
     } catch (_) {
       return null;
     }
+  }
+
+  @override
+  ServerStatus poolStartWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) {
+    final data = _call1(
+      _poolStartWorkerAsync,
+      jsonEncode({
+        'profileId': profileId,
+        'binaryPath': ?binaryPath,
+        'appDataDir': ?appDataDir,
+        'isolated': isolated,
+      }),
+    );
+    return ServerStatus.fromJson(data as Map<String, dynamic>);
+  }
+
+  @override
+  ServerStatus poolStopWorker(String profileId) {
+    final data = _call1(_poolStopWorker, profileId);
+    return ServerStatus.fromJson(data as Map<String, dynamic>);
+  }
+
+  @override
+  void poolStopAll() {
+    _consume(_poolStopAll());
+  }
+
+  @override
+  Map<String, ServerStatus> poolStatuses() {
+    final data = _consume(_poolStatuses());
+    if (data is! Map) return const {};
+    final out = <String, ServerStatus>{};
+    for (final entry in data.entries) {
+      if (entry.value is Map<String, dynamic>) {
+        out[entry.key.toString()] =
+            ServerStatus.fromJson(entry.value as Map<String, dynamic>);
+      }
+    }
+    return out;
+  }
+
+  @override
+  void poolRpcAsync(
+    String requestId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    _call1(
+      _poolRpcAsync,
+      jsonEncode({
+        'requestId': requestId,
+        'profileId': profileId,
+        'service': service,
+        'method': method,
+        'body': body,
+      }),
+    );
+  }
+
+  @override
+  void poolStartStream(
+    String streamId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    _call1(
+      _poolStreamStart,
+      jsonEncode({
+        'streamId': streamId,
+        'profileId': profileId,
+        'service': service,
+        'method': method,
+        'body': body,
+      }),
+    );
   }
 
   @override
@@ -533,6 +668,56 @@ class MockAgyCoreBackend implements AgyCoreBackend {
 
   @override
   String? getLogFilePath() => null;
+
+  @override
+  ServerStatus poolStartWorkerAsync({
+    required String profileId,
+    String? binaryPath,
+    String? appDataDir,
+    bool isolated = true,
+  }) =>
+      ServerStatus(
+        state: 'error',
+        lastError: loadError ?? 'Native agy_core library is not loaded',
+      );
+
+  @override
+  ServerStatus poolStopWorker(String profileId) =>
+      const ServerStatus(state: 'stopped');
+
+  @override
+  void poolStopAll() {}
+
+  @override
+  Map<String, ServerStatus> poolStatuses() => const {};
+
+  @override
+  void poolRpcAsync(
+    String requestId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {
+    _queue.add(CoreEvent(
+      type: 'rpcResult',
+      raw: {
+        'type': 'rpcResult',
+        'requestId': requestId,
+        'ok': false,
+        'error': loadError ?? 'Native agy_core library not loaded',
+      },
+    ));
+  }
+
+  @override
+  void poolStartStream(
+    String streamId,
+    String profileId,
+    String service,
+    String method,
+    Map<String, dynamic> body,
+  ) {}
 
   @override
   void shutdown() {}

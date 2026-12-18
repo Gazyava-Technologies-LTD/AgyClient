@@ -23,7 +23,7 @@ use crate::server::{
 
 const MAX_EVENT_QUEUE: usize = 1024;
 const MAX_BATCH_STREAM_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PENDING_RPCS: usize = 32;
+const MAX_PENDING_RPCS: usize = 96;
 const MAX_STREAM_EVENTS_PER_ID: usize = MAX_EVENT_QUEUE / 2;
 // Let each subscription queue at least one full frame while reserving space for others.
 const MAX_STREAM_BYTES_PER_ID: usize = MAX_CONNECT_FRAME_BYTES;
@@ -37,6 +37,10 @@ const MAX_STREAM_BYTES: usize = MAX_STREAM_BYTES_PER_ID * 2;
 )]
 pub enum CoreEvent {
     ServerStatus {
+        status: ServerStatus,
+    },
+    PoolWorkerStatus {
+        profile_id: String,
         status: ServerStatus,
     },
     StreamMessage {
@@ -338,7 +342,9 @@ pub struct AgyService {
     rt: Runtime,
     data_dir: Mutex<Option<PathBuf>>,
     settings: Mutex<ClientSettings>,
+    active_profile_id: Mutex<String>,
     server: Arc<Mutex<ServerState>>,
+    pool: Arc<Mutex<HashMap<String, Arc<Mutex<ServerState>>>>>,
     logs: Arc<Mutex<VecDeque<String>>>,
     events: Arc<Mutex<EventQueue>>,
     rpc_slots: Arc<Semaphore>,
@@ -354,11 +360,18 @@ impl AgyService {
             .map_err(|e| CoreError::Transport(format!("tokio runtime: {e}")))?;
 
         let settings = load_settings(None).unwrap_or_default();
+        let active_profile_id = if settings.active_account_id.trim().is_empty() {
+            "default".to_string()
+        } else {
+            settings.active_account_id.clone()
+        };
         Ok(Self {
             rt,
             data_dir: Mutex::new(None),
             settings: Mutex::new(settings),
+            active_profile_id: Mutex::new(active_profile_id),
             server: Arc::new(Mutex::new(ServerState::default())),
+            pool: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             events: Arc::new(Mutex::new(EventQueue::default())),
             rpc_slots: Arc::new(Semaphore::new(MAX_PENDING_RPCS)),
@@ -617,6 +630,16 @@ impl AgyService {
 
     fn queue_server_start(&self, opts: StartServerOptions) -> JoinHandle<CoreResult<ServerStatus>> {
         let settings = self.get_settings();
+        let normalized_profile = opts
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
+        // Avoid running two language_server instances for the same profile simultaneously.
+        self.pool_stop_worker(&normalized_profile);
+        *lock_or_recover(&self.active_profile_id) = normalized_profile;
         let binary = if let Some(path) = opts
             .binary_path
             .as_deref()
@@ -877,12 +900,499 @@ impl AgyService {
 
     pub fn stop_stream(&self, stream_id: &str) {
         lock_or_recover(&self.server).stop_stream(stream_id, &self.events);
+        let workers: Vec<Arc<Mutex<ServerState>>> =
+            lock_or_recover(&self.pool).values().cloned().collect();
+        for worker in workers {
+            lock_or_recover(&worker).stop_stream(stream_id, &self.events);
+        }
     }
 
     pub fn stop_all_streams(&self) {
         let mut current = lock_or_recover(&self.server);
         current.abort_streams();
+        let workers: Vec<Arc<Mutex<ServerState>>> =
+            lock_or_recover(&self.pool).values().cloned().collect();
+        for worker in workers {
+            lock_or_recover(&worker).abort_streams();
+        }
         lock_or_recover(&self.events).discard_stream_events(None);
+    }
+
+    fn set_pool_worker_status(
+        profile_id: &str,
+        worker: &mut ServerState,
+        events: &Mutex<EventQueue>,
+        next: ServerStatus,
+    ) {
+        crate::diag_log::log_line(
+            if next.state == "error" { "ERROR" } else { "INFO" },
+            "POOL",
+            &format!(
+                "profile={} state={} port={} pid={:?} err={:?}",
+                profile_id, next.state, next.port, next.pid, next.last_error
+            ),
+        );
+        worker.status = next.clone();
+        Self::push_event_into(
+            events,
+            CoreEvent::PoolWorkerStatus {
+                profile_id: profile_id.to_string(),
+                status: next,
+            },
+        );
+    }
+
+    fn resolve_server_for_profile(&self, profile_id: &str) -> Option<Arc<Mutex<ServerState>>> {
+        let trimmed = profile_id.trim();
+        if trimmed.is_empty() {
+            return Some(Arc::clone(&self.server));
+        }
+        if let Some(worker) = lock_or_recover(&self.pool).get(trimmed).cloned() {
+            return Some(worker);
+        }
+        let active = lock_or_recover(&self.active_profile_id).clone();
+        if active == trimmed {
+            return Some(Arc::clone(&self.server));
+        }
+        None
+    }
+
+    pub fn pool_statuses(&self) -> HashMap<String, ServerStatus> {
+        let mut out = HashMap::new();
+        let active_id = lock_or_recover(&self.active_profile_id).clone();
+        let primary_status = lock_or_recover(&self.server).status.clone();
+        if !active_id.is_empty() {
+            out.insert(active_id, primary_status);
+        }
+        let workers: Vec<(String, Arc<Mutex<ServerState>>)> = lock_or_recover(&self.pool)
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+        for (pid, state) in workers {
+            out.insert(pid, lock_or_recover(&state).status.clone());
+        }
+        out
+    }
+
+    pub fn pool_start_worker_async(&self, opts: StartServerOptions) -> CoreResult<ServerStatus> {
+        let profile_id = opts
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| CoreError::InvalidInput("profileId is required".to_string()))?
+            .to_string();
+
+        // Reuse the primary server if it is already running/starting for this exact profile.
+        {
+            let active_id = lock_or_recover(&self.active_profile_id).clone();
+            if active_id == profile_id {
+                let primary = lock_or_recover(&self.server);
+                if primary.status.state == "running" || primary.status.state == "starting" {
+                    let status = primary.status.clone();
+                    Self::push_event_into(
+                        &self.events,
+                        CoreEvent::PoolWorkerStatus {
+                            profile_id,
+                            status: status.clone(),
+                        },
+                    );
+                    return Ok(status);
+                }
+            }
+        }
+
+        let worker_state = {
+            let mut pool = lock_or_recover(&self.pool);
+            Arc::clone(
+                pool.entry(profile_id.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(ServerState::default()))),
+            )
+        };
+
+        // If already running or starting, emit current status and return without respawning.
+        {
+            let guard = lock_or_recover(&worker_state);
+            if guard.status.state == "running" || guard.status.state == "starting" {
+                let status = guard.status.clone();
+                Self::push_event_into(
+                    &self.events,
+                    CoreEvent::PoolWorkerStatus {
+                        profile_id,
+                        status: status.clone(),
+                    },
+                );
+                return Ok(status);
+            }
+        }
+
+        let settings = self.get_settings();
+        let binary = if let Some(path) = opts
+            .binary_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            let binary = PathBuf::from(path);
+            binary
+                .is_file()
+                .then_some(binary)
+                .ok_or_else(|| CoreError::BinaryNotFound(path.to_string()))
+        } else {
+            discover_language_server_binary_in(
+                settings.language_server_path.as_deref(),
+                settings.managed_backends_dir.as_deref(),
+            )
+            .ok_or_else(|| {
+                CoreError::BinaryNotFound(settings.language_server_path.unwrap_or_else(|| {
+                    "Antigravity language_server binary not found in default locations".to_string()
+                }))
+            })
+        };
+
+        let initial_status = match &binary {
+            Ok(path) => ServerStatus {
+                state: "starting".to_string(),
+                binary_path: Some(path.to_string_lossy().to_string()),
+                ..ServerStatus::default()
+            },
+            Err(err) => ServerStatus {
+                state: "error".to_string(),
+                last_error: Some(err.to_string()),
+                ..ServerStatus::default()
+            },
+        };
+
+        let (cancel, mut cancelled) = watch::channel(false);
+        let (start_done, done) = watch::channel(false);
+        let (generation, terminating) = {
+            let mut worker = lock_or_recover(&worker_state);
+            worker.generation += 1;
+            worker.abort_streams();
+            Self::set_pool_worker_status(
+                &profile_id,
+                &mut worker,
+                &self.events,
+                initial_status.clone(),
+            );
+            let terminating = worker.terminate_previous(self.rt.handle());
+            if binary.is_ok() {
+                worker.starting = Some(PendingStart { cancel, done });
+            }
+            (worker.generation, terminating)
+        };
+
+        if binary.is_err() {
+            return Ok(initial_status);
+        }
+
+        let isolated = opts.isolated || profile_id != "default";
+        let (gemini_dir, force_file_storage) =
+            self.resolve_profile_isolation(Some(&profile_id), isolated);
+        let data_dir = lock_or_recover(&self.data_dir).clone();
+        let events = Arc::clone(&self.events);
+        let worker_for_task = Arc::clone(&worker_state);
+        let pid_for_task = profile_id.clone();
+
+        self.rt.spawn(async move {
+            let _start_done = start_done;
+            if let Some(mut done) = terminating {
+                let _ = done.wait_for(|done| *done).await;
+            }
+            let Ok(binary_path) = binary else {
+                return;
+            };
+            {
+                let current = lock_or_recover(&worker_for_task);
+                if current.generation != generation {
+                    return;
+                }
+            }
+            let callback_events = Arc::clone(&events);
+            let callback_worker = Arc::clone(&worker_for_task);
+            let callback_pid = pid_for_task.clone();
+            let on_event = Arc::new(move |event| {
+                let current = lock_or_recover(&callback_worker);
+                if current.generation != generation {
+                    return;
+                }
+                if let ServerEvent::StatusChanged(status) = event {
+                    Self::push_event_into(
+                        &callback_events,
+                        CoreEvent::PoolWorkerStatus {
+                            profile_id: callback_pid.clone(),
+                            status,
+                        },
+                    );
+                }
+            });
+            let spawned = spawn_language_server_cancellable(
+                binary_path.clone(),
+                opts.app_data_dir,
+                gemini_dir,
+                force_file_storage,
+                settings.kill_on_exit_job,
+                settings.alpha_channel_override,
+                data_dir,
+                on_event,
+                async {
+                    let _ = cancelled.wait_for(|cancelled| *cancelled).await;
+                },
+            )
+            .await;
+
+            let mut running = match spawned {
+                Ok(running) => running,
+                Err(err) => {
+                    let mut current = lock_or_recover(&worker_for_task);
+                    if current.generation == generation {
+                        current.starting = None;
+                        Self::set_pool_worker_status(
+                            &pid_for_task,
+                            &mut current,
+                            &events,
+                            ServerStatus {
+                                state: "error".to_string(),
+                                binary_path: Some(binary_path.to_string_lossy().to_string()),
+                                last_error: Some(err.to_string()),
+                                ..ServerStatus::default()
+                            },
+                        );
+                    }
+                    return;
+                }
+            };
+            {
+                let mut current = lock_or_recover(&worker_for_task);
+                if current.generation == generation {
+                    let status = ServerStatus {
+                        state: "running".to_string(),
+                        port: running.port,
+                        pid: running.pid,
+                        binary_path: Some(running.binary_path.to_string_lossy().to_string()),
+                        base_url: Some(running.client.base_url().to_string()),
+                        last_error: None,
+                    };
+                    current.starting = None;
+                    current.running = Some(running);
+                    Self::set_pool_worker_status(&pid_for_task, &mut current, &events, status);
+                    tokio::spawn(Self::monitor_pool_worker(
+                        pid_for_task,
+                        Arc::clone(&worker_for_task),
+                        Arc::clone(&events),
+                        generation,
+                    ));
+                    return;
+                }
+            }
+            running.terminate().await;
+        });
+
+        Ok(initial_status)
+    }
+
+    async fn monitor_pool_worker(
+        profile_id: String,
+        worker: Arc<Mutex<ServerState>>,
+        events: Arc<Mutex<EventQueue>>,
+        generation: u64,
+    ) {
+        loop {
+            {
+                let mut current = lock_or_recover(&worker);
+                if current.generation != generation {
+                    return;
+                }
+                let Some(running) = current.running.as_mut() else {
+                    return;
+                };
+                let error = match running.child.try_wait() {
+                    Ok(None) => None,
+                    Ok(Some(exit)) => Some(CoreError::ProcessExited(exit.to_string())),
+                    Err(err) => Some(CoreError::Io(err)),
+                };
+                if let Some(error) = error {
+                    let status = ServerStatus {
+                        state: "error".to_string(),
+                        binary_path: current.status.binary_path.clone(),
+                        last_error: Some(error.to_string()),
+                        ..ServerStatus::default()
+                    };
+                    current.abort_streams();
+                    current.terminate_previous(&Handle::current());
+                    Self::set_pool_worker_status(&profile_id, &mut current, &events, status);
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    pub fn pool_stop_worker(&self, profile_id: &str) -> ServerStatus {
+        let trimmed = profile_id.trim();
+        let removed = lock_or_recover(&self.pool).remove(trimmed);
+        let status = ServerStatus::default();
+        if let Some(worker) = removed {
+            let mut guard = lock_or_recover(&worker);
+            guard.generation += 1;
+            guard.abort_streams();
+            Self::set_pool_worker_status(trimmed, &mut guard, &self.events, status.clone());
+            let _ = guard.terminate_previous(self.rt.handle());
+        }
+        status
+    }
+
+    pub fn pool_stop_all(&self) -> Vec<watch::Receiver<bool>> {
+        let drained: Vec<(String, Arc<Mutex<ServerState>>)> =
+            lock_or_recover(&self.pool).drain().collect();
+        let mut waiters = Vec::new();
+        for (pid, worker) in drained {
+            let mut guard = lock_or_recover(&worker);
+            guard.generation += 1;
+            guard.abort_streams();
+            Self::set_pool_worker_status(&pid, &mut guard, &self.events, ServerStatus::default());
+            if let Some(rx) = guard.terminate_previous(self.rt.handle()) {
+                waiters.push(rx);
+            }
+        }
+        waiters
+    }
+
+    pub fn pool_rpc_async(
+        &self,
+        request_id: String,
+        profile_id: String,
+        service: String,
+        method: String,
+        body_json: String,
+    ) -> CoreResult<()> {
+        let slot = self.reserve_rpc(&body_json)?;
+        let client = match self.resolve_server_for_profile(&profile_id) {
+            Some(target) => lock_or_recover(&target)
+                .running
+                .as_ref()
+                .map(|r| r.client.clone())
+                .ok_or(CoreError::NotRunning),
+            None => Err(CoreError::NotRunning),
+        };
+        let events = Arc::clone(&self.events);
+        let complete = move |result: CoreResult<Value>| {
+            let (data, error) = match result {
+                Ok(value) => (Some(value), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            lock_or_recover(&events).push_rpc_result(
+                CoreEvent::RpcResult {
+                    request_id,
+                    ok: data.is_some(),
+                    data,
+                    error,
+                },
+                slot,
+            );
+        };
+
+        let client = match client {
+            Ok(client) => client,
+            Err(error) => {
+                complete(Err(error));
+                return Ok(());
+            }
+        };
+        self.rt.spawn(async move {
+            let result = async {
+                let body = if body_json.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&body_json).map_err(|error| {
+                        CoreError::InvalidInput(format!("invalid json body: {error}"))
+                    })?
+                };
+                drop(body_json);
+                client.call_unary(&service, &method, &body).await
+            }
+            .await;
+            complete(result);
+        });
+        Ok(())
+    }
+
+    pub fn pool_start_stream(
+        &self,
+        stream_id: String,
+        profile_id: String,
+        service: String,
+        method: String,
+        body_json: String,
+    ) -> CoreResult<()> {
+        crate::connect::check_rpc_body_size(body_json.len(), "stream")?;
+        let target = self
+            .resolve_server_for_profile(&profile_id)
+            .ok_or(CoreError::NotRunning)?;
+        let mut current = lock_or_recover(&target);
+        let client = current
+            .running
+            .as_ref()
+            .map(|running| running.client.clone())
+            .ok_or(CoreError::NotRunning)?;
+        let body: Value = if body_json.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str(&body_json)?
+        };
+
+        current.stop_stream(&stream_id, &self.events);
+        current.next_subscription += 1;
+        let generation = current.next_subscription;
+
+        let events = Arc::clone(&self.events);
+        let server = Arc::clone(&target);
+        let id_clone = stream_id.clone();
+
+        let handle = self.rt.spawn(async move {
+            let events_for_msg = Arc::clone(&events);
+            let server_for_msg = Arc::clone(&server);
+            let id_for_msg = id_clone.clone();
+            let res = client
+                .call_server_stream_with_backpressure(
+                    &service,
+                    &method,
+                    &body,
+                    move |payload, stream_bytes| {
+                        let events = Arc::clone(&events_for_msg);
+                        let server = Arc::clone(&server_for_msg);
+                        let stream_id = id_for_msg.clone();
+                        async move {
+                            Self::push_stream_event_into(
+                                &server,
+                                generation,
+                                &events,
+                                &stream_id,
+                                payload,
+                                stream_bytes,
+                            )
+                            .await
+                        }
+                    },
+                )
+                .await;
+
+            lock_or_recover(&server).finish_stream(
+                id_clone,
+                generation,
+                res.err().map(|e| e.to_string()),
+                &events,
+            );
+        });
+
+        current.subscriptions.insert(
+            stream_id,
+            Subscription {
+                generation,
+                task: handle.abort_handle(),
+            },
+        );
+        Ok(())
     }
 
     pub fn poll_events(&self) -> Vec<CoreEvent> {
@@ -907,6 +1417,12 @@ impl AgyService {
                 ));
             }
             Err(_) => out.push_str("server: MUTEX_LOCKED\n"),
+        }
+        match self.pool.try_lock() {
+            Ok(pool) => {
+                out.push_str(&format!("pool_workers: {}\n", pool.len()));
+            }
+            Err(_) => out.push_str("pool_workers: MUTEX_LOCKED\n"),
         }
         match self.events.try_lock() {
             Ok(q) => {
@@ -943,7 +1459,17 @@ impl AgyService {
         crate::diag_log::log_line("INFO", "CORE", "shutdown requested");
         crate::diag_log::stop_watchdog();
         apply_prevent_sleep(false);
+        let pool_waiters = self.pool_stop_all();
         let _ = self.stop_server();
+        for mut rx in pool_waiters {
+            self.rt.block_on(async {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    rx.wait_for(|done| *done),
+                )
+                .await;
+            });
+        }
     }
 }
 
@@ -1772,5 +2298,67 @@ mod tests {
             ));
             assert!(service.poll_events().is_empty());
         });
+    }
+
+    #[test]
+    fn pool_rpc_async_reports_not_running_for_offline_worker() {
+        let service = AgyService::new().unwrap();
+        service
+            .pool_rpc_async(
+                "req-pool-1".to_string(),
+                "profile_offline".to_string(),
+                "exa.language_server_pb.LanguageServerService".to_string(),
+                "GetAuthStatus".to_string(),
+                "{}".to_string(),
+            )
+            .unwrap();
+
+        let events = service.poll_events();
+        assert!(matches!(
+            events.as_slice(),
+            [CoreEvent::RpcResult { request_id, ok: false, error: Some(err), .. }]
+                if request_id == "req-pool-1" && err.contains("not running")
+        ));
+    }
+
+    #[test]
+    fn pool_start_worker_missing_binary_emits_error_status_and_updates_statuses() {
+        let service = AgyService::new().unwrap();
+        let status = service
+            .pool_start_worker_async(StartServerOptions {
+                binary_path: Some("Z:\\nonexistent_repultion_ls.exe".to_string()),
+                app_data_dir: Some("antigravity".to_string()),
+                profile_id: Some("profile_alpha".to_string()),
+                isolated: true,
+            })
+            .unwrap();
+        assert_eq!(status.state, "error");
+        let statuses = service.pool_statuses();
+        assert_eq!(
+            statuses.get("profile_alpha").map(|s| s.state.as_str()),
+            Some("error")
+        );
+        let events = service.poll_events();
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            CoreEvent::PoolWorkerStatus { profile_id, status }
+                if profile_id == "profile_alpha" && status.state == "error"
+        )));
+
+        let stopped = service.pool_stop_worker("profile_alpha");
+        assert_eq!(stopped.state, "stopped");
+        assert!(!service.pool_statuses().contains_key("profile_alpha"));
+    }
+
+    #[test]
+    fn pool_start_worker_requires_non_empty_profile_id() {
+        let service = AgyService::new().unwrap();
+        let err = service
+            .pool_start_worker_async(StartServerOptions {
+                profile_id: Some("   ".to_string()),
+                ..StartServerOptions::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("profileId"));
     }
 }

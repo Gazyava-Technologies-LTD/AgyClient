@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 
 class SwarmWorkerInfo {
   const SwarmWorkerInfo({
@@ -255,7 +256,9 @@ class SwarmSnapshot {
             mentions: mentions,
             screenshots: msgShots,
           ));
-        } catch (_) {}
+        } catch (e) {
+          reportCaughtError('SWARM_BOARD_LINE', e, null, 'DEBUG');
+        }
       }
     }
 
@@ -342,20 +345,26 @@ class _SwarmPanelState extends State<SwarmPanel> {
           try {
             final dec = jsonDecode(await swarmFile.readAsString());
             if (dec is Map<String, dynamic>) swarmJson = dec;
-          } catch (_) {}
+          } catch (e) {
+            reportCaughtError('SWARM_JSON', e, null, 'DEBUG');
+          }
         }
         final planFile = File(p.join(dir.path, 'plan.json'));
         if (await planFile.exists()) {
           try {
             final dec = jsonDecode(await planFile.readAsString());
             if (dec is Map<String, dynamic>) planJson = dec;
-          } catch (_) {}
+          } catch (e) {
+            reportCaughtError('SWARM_PLAN', e, null, 'DEBUG');
+          }
         }
         final boardFile = File(p.join(dir.path, 'board.jsonl'));
         if (await boardFile.exists()) {
           try {
             boardJsonl = await boardFile.readAsString();
-          } catch (_) {}
+          } catch (e) {
+            reportCaughtError('SWARM_BOARD', e, null, 'DEBUG');
+          }
         }
       }
 

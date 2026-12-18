@@ -7,6 +7,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/update_checker.dart';
 import '../theme.dart';
@@ -85,7 +86,9 @@ class _SettingsPageState extends State<SettingsPage> {
     if (cmd == null) return;
     try {
       await Process.start(cmd.executable, cmd.arguments);
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('OPEN_EXTERNAL', e);
+    }
   }
 
   @override
@@ -224,7 +227,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return _pageShell(
       context,
       title: 'Shortcuts',
-      subtitle: 'Keyboard shortcuts across Antigravity.',
+      subtitle: 'Keyboard shortcuts across Repultion.',
       children: [
         ExpressiveGroup(
           children: [
@@ -275,7 +278,7 @@ class _SettingsPageState extends State<SettingsPage> {
     return _pageShell(
       context,
       title: 'Notifications',
-      subtitle: 'Choose when Antigravity alerts you.',
+      subtitle: 'Choose when Repultion alerts you.',
       children: [
         ExpressiveGroup(
           children: [
@@ -2073,7 +2076,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     final actionVerb = ctrl.serverStatus.isRunning ? 'restart' : 'start';
     return switch (ctrl.alphaGateState) {
       'read_only' =>
-        'Unavailable in this build. AgyClient leaves the server executable unchanged.',
+        'Unavailable in this build. Repultion leaves the server executable unchanged.',
       'patched' when !ctrl.alphaGateCanRestore =>
         'Active on disk (1) — patched externally without backup; switch to a clean version to revert to 0.',
       'patched' when settings.alphaChannelOverride =>
@@ -4014,7 +4017,7 @@ String redactSupportLogLine(String input) {
 String formatSupportDiagnostics(AgyController ctrl, {DateTime? now}) {
   final timestamp = (now ?? DateTime.now()).toUtc().toIso8601String();
   final buf = StringBuffer()
-    ..writeln('=== AgyClient Support Diagnostics (Redacted) ===')
+    ..writeln('=== Repultion Support Diagnostics (Redacted) ===')
     ..writeln('Timestamp: $timestamp')
     ..writeln('OS: ${Platform.operatingSystem} ${Platform.operatingSystemVersion}')
     ..writeln('Server state: ${ctrl.serverStatus.state}')

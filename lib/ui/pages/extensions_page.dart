@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../widgets/dialog_lifecycle.dart';
 
@@ -487,7 +488,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           ));
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('GLOBAL_CUSTOMIZATIONS', e, null, 'DEBUG');
+    }
     return items;
   }
 

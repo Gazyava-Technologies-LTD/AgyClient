@@ -9,12 +9,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
+import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
 import '../widgets/conversation_delete_dialog.dart';
+import '../widgets/create_project_dialog.dart';
 import '../widgets/model_picker_popover.dart';
 import '../widgets/permission_picker_popover.dart';
 import '../widgets/work_steps_group.dart';
@@ -2025,11 +2027,15 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _createProjectFromPicker() async {
-    final uri = await FilePicker.pickDirectory(
-      dialogTitle: 'Create New Project from Folder',
+    final ctrl = widget.controller;
+    final outcome = await showCreateProjectDialog(
+      context: context,
+      controller: ctrl,
+      initialRemote: ctrl.isCloudMode,
     );
-    if (uri != null) {
-      await widget.controller.createProjectFromFolder(uri.toString());
+    if (!mounted || outcome == null) return;
+    if (outcome.skipped) {
+      ctrl.setDraftProject(null);
     }
   }
 
@@ -2215,7 +2221,9 @@ Future<List<PendingAttachment>> readPendingAttachmentsFromPaths(
         base64Data: base64Encode(bytes),
         filePath: path,
       ));
-    } catch (_) {}
+    } catch (e) {
+      reportCaughtError('ATTACH_FILE', e);
+    }
   }
   return added;
 }

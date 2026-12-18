@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/images/agyclient.svg" width="88" alt="AgyClient">
+<img src="docs/images/agyclient.svg" width="88" alt="Repultion">
 
-# AgyClient
+# Repultion
 
-**A native desktop client for Antigravity 2.0.**
+**A native desktop client for Antigravity 2.0 with multi-account compute clustering.**
 
 Chat with your agent, inspect its changes, and run tests in the same window.
 
@@ -14,11 +14,11 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
-[Releases](https://github.com/Gazyava-Technologies-LTD/AgyClient/releases/latest) · [Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
+[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
-  <img src="docs/images/review-light.png" width="100%" alt="AgyClient showing a conversation about stale search results alongside the proposed Dart changes and regression test">
+  <img src="docs/images/review-light.png" width="100%" alt="Repultion showing a conversation about stale search results alongside the proposed Dart changes and regression test">
 </picture>
 
 <sub>Review a change one hunk at a time, with the conversation beside it.</sub>
@@ -27,16 +27,16 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 
 ## Quick start
 
-AgyClient runs the official Antigravity `language_server` on your computer. You can use an existing Antigravity installation or install a compatible server from AgyClient on first launch.
+Repultion runs the official Antigravity `language_server` on your computer. You can use an existing Antigravity installation or install a compatible server from Repultion on first launch.
 
 ### Download a release
 
-Download the [latest release](https://github.com/Gazyava-Technologies-LTD/AgyClient/releases/latest) and extract the entire archive. Keep the executable, libraries and data directory together. The server is installed separately.
+Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) and extract the entire archive. Keep the executable, libraries and data directory together. The server is installed separately.
 
 | Platform | Archive | Start |
 | --- | --- | --- |
-| Windows x64 | `AgyClient-windows-x64.zip` | `agy_client.exe` |
-| Linux x64 (Ubuntu 24.04 or compatible) | `AgyClient-linux-x64.tar.gz` | `./agy_client` |
+| Windows x64 | `Repultion-windows-x64.zip` | `agy_client.exe` |
+| Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./agy_client` |
 
 On Ubuntu 24.04, install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
 
@@ -47,7 +47,7 @@ Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileH
 From a checkout on x86_64 Linux with flakes enabled, run:
 
 ```sh
-nix run .           # Build and launch AgyClient
+nix run .           # Build and launch Repultion
 nix build .         # Create ./result/bin/agy_client
 nix develop         # Enter the Flutter and Rust development shell
 ```
@@ -61,8 +61,8 @@ Install [Git](https://git-scm.com/downloads), [Flutter](https://docs.flutter.dev
 Run these commands in PowerShell with access to this repository.
 
 ```powershell
-git clone https://github.com/Gazyava-Technologies-LTD/AgyClient.git
-cd AgyClient
+git clone https://github.com/Gazyava-Technologies-LTD/Repultion.git
+cd Repultion
 rustup toolchain install stable-x86_64-pc-windows-msvc
 cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml
 flutter pub get
@@ -111,6 +111,8 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to re
 | Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
 | Plan a change | Toggle `Planning` / `Fast` (persisted across restarts) or start with `/plan`. Follow the checklist, inspect tool calls and expand grouped work steps. |
 | Switch accounts | Add isolated Google profiles in the bottom-left account switcher with separate OAuth token storage, shared workspaces/chats, and automatic `Ultra` / `Pro` tier detection. |
+| Orchestrate multiple accounts (**Repultion Cluster**) | Open **Cluster & Swarm** (or **Account Cluster** from the account switcher) to link multiple signed-in profiles into one parallel compute block (`Auto-Split`, `Custom`, `Broadcast`), with `Read-Only` / isolated `Git Worktrees`, pre-flight auth/quota checks, inline `Allow`/`Deny` approvals, auto-failover, auto-sleep, and run history. |
+| Create projects | Open **Create Project** (`This Computer` / `Remote`) to attach one or more local folders or create a cloud project. |
 | Ask a side question | Type `/btw` to open a second conversation with its own composer and model picker. |
 | Manage a long session | Search the conversation, use `/compact` to summarize earlier work, or export the chat as Markdown. |
 | Review edits | Compare text or images, comment on individual lines and accept or revert a file or a single hunk. |
@@ -197,5 +199,5 @@ The following guides are in Russian.
 | [Contributing](CONTRIBUTING.md) | Project conventions and the pull request checklist |
 
 <div align="center">
-<sub>AgyClient and its bundled <a href="packages/kequi">kequi</a> package are licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
+<sub>Repultion and its bundled <a href="packages/kequi">kequi</a> package are licensed under <a href="LICENSE">AGPL-3.0</a>. Built with <a href="https://flutter.dev/">Flutter</a> and <a href="https://www.rust-lang.org/">Rust</a>.</sub>
 </div>

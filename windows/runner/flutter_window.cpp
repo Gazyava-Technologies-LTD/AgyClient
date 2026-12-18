@@ -117,7 +117,7 @@ void FlutterWindow::CreateTrayIcon() {
   tray_icon_.uCallbackMessage = kTrayIconMessage;
   tray_icon_.hIcon =
       LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
-  wcsncpy_s(tray_icon_.szTip, L"AgyClient", _TRUNCATE);
+  wcsncpy_s(tray_icon_.szTip, L"Repultion", _TRUNCATE);
   tray_icon_added_ = Shell_NotifyIconW(NIM_ADD, &tray_icon_) == TRUE;
 }
 
@@ -163,9 +163,9 @@ void FlutterWindow::ShowFromTray() {
 void FlutterWindow::ShowTrayContextMenu() {
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
-  AppendMenuW(menu, MF_STRING, kTrayMenuOpenId, L"Open AgyClient");
+  AppendMenuW(menu, MF_STRING, kTrayMenuOpenId, L"Open Repultion");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kTrayMenuQuitId, L"Quit AgyClient");
+  AppendMenuW(menu, MF_STRING, kTrayMenuQuitId, L"Quit Repultion");
 
   POINT pt;
   GetCursorPos(&pt);
