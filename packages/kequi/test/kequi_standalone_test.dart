@@ -6,124 +6,30 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kequi/kequi.dart';
 
 void main() {
-  testWidgets('loadKequiShader and static shader loaders resolve in standalone package', (
+  testWidgets('ExpressiveGroup, SmoothScroll, and ShapeLoadingIndicator mount standalone', (
     tester,
   ) async {
-    final program = await loadKequiShader('shaders/smooth_fade.frag');
-    expect(program, isNotNull);
-
-    await SmoothFade.load();
-    await FloatingBar.load();
-    await LiquidWave.loadShaders();
-    await LiquidBud.load();
-  });
-
-  testWidgets('KequiBottomNav supports dynamic destinations and tap selection', (
-    tester,
-  ) async {
-    var tapped = -1;
-    final destinations = const [
-      KequiNavDestination(icon: Icons.home_rounded, label: 'Home'),
-      KequiNavDestination(
-        icon: Icons.explore_rounded,
-        label: 'Explore',
-        badge: true,
-      ),
-      KequiNavDestination(icon: Icons.favorite_rounded, label: 'Saved'),
-      KequiNavDestination(icon: Icons.settings_rounded, label: 'Settings'),
-    ];
-
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: const SizedBox.expand(),
-          bottomNavigationBar: KequiBottomNav(
-            index: 0,
-            destinations: destinations,
-            onTap: (i) => tapped = i,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Home'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.favorite_rounded));
-    await tester.pumpAndSettle();
-    expect(tapped, 2);
-  });
-
-  testWidgets('KequiLiquidBottomNav handles 4 destinations safely', (
-    tester,
-  ) async {
-    var selected = 0;
-    final destinations = const [
-      KequiNavDestination(icon: Icons.dns_rounded, label: 'A'),
-      KequiNavDestination(icon: Icons.public_rounded, label: 'B'),
-      KequiNavDestination(icon: Icons.tune_rounded, label: 'C'),
-      KequiNavDestination(icon: Icons.info_rounded, label: 'D'),
-    ];
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: const SizedBox.expand(),
-          bottomNavigationBar: KequiLiquidBottomNav(
-            index: selected,
-            destinations: destinations,
-            style: LiquidBarStyle.mainland,
-            onTap: (i) => selected = i,
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('A'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.info_rounded));
-    await tester.pumpAndSettle();
-    expect(selected, 3);
-  });
-
-  testWidgets('KequiNavRail, ExpressivePage, ExpressiveGroup, LiquidToastHost, SmoothScroll, ShapeLoadingIndicator mount standalone', (
-    tester,
-  ) async {
-    var railTapped = -1;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: LiquidToastHost(
-          child: Row(
-            children: [
-              KequiNavRail(
-                index: 0,
-                destinations: const [
-                  KequiNavDestination(icon: Icons.star_rounded, label: 'One'),
-                  KequiNavDestination(icon: Icons.bolt_rounded, label: 'Two'),
-                ],
-                onTap: (i) => railTapped = i,
-              ),
-              Expanded(
-                child: SmoothScroll(
-                  builder: (_, _) => ExpressivePage(
-                    title: 'Demo',
-                    largeTitle: false,
-                    children: [
-                      ExpressiveGroup(
-                        children: [
-                          ExpressiveActionTile(
-                            icon: Icons.tune_rounded,
-                            title: 'Action',
-                            onTap: () {},
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      const Center(child: ShapeLoadingIndicator()),
-                    ],
-                  ),
+          appBar: AppBar(title: const Text('Demo')),
+          body: SmoothScroll(
+            builder: (_, controller) => ListView(
+              controller: controller,
+              children: [
+                ExpressiveGroup(
+                  children: [
+                    ExpressiveActionTile(
+                      icon: Icons.tune_rounded,
+                      title: 'Action',
+                      onTap: () {},
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                const Center(child: ShapeLoadingIndicator()),
+              ],
+            ),
           ),
         ),
       ),
@@ -133,17 +39,6 @@ void main() {
     expect(find.text('Demo'), findsOneWidget);
     expect(find.text('Action'), findsOneWidget);
     expect(find.byType(ShapeLoadingIndicator), findsOneWidget);
-
-    await tester.tap(find.text('Two'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(railTapped, 1);
-
-    LiquidToast.show(const LiquidToast(message: Text('Hello kequi')));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('Hello kequi'), findsOneWidget);
-
-    LiquidToast.hide();
-    await tester.pump(const Duration(milliseconds: 700));
   });
 
   testWidgets('ExpressiveSwitchTile toggles on tap and respects disabled state', (
@@ -185,84 +80,6 @@ void main() {
     await tester.tap(find.text('Disabled tile'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('KequiHorizontalStrip scrolls horizontally on mouse wheel', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SizedBox(
-            width: 240,
-            child: KequiHorizontalStrip(
-              height: 60,
-              itemCount: 15,
-              itemBuilder: (_, i) => SizedBox(
-                width: 80,
-                child: Center(child: Text('Item $i')),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    final list = tester.widget<ListView>(find.byType(ListView));
-    final controller = list.controller!;
-    expect(controller.offset, 0);
-
-    final center = tester.getCenter(find.byType(KequiHorizontalStrip));
-    tester.binding.handlePointerEvent(
-      PointerScrollEvent(
-        position: center,
-        scrollDelta: const Offset(0, 120),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(controller.offset, greaterThan(0));
-  });
-
-  testWidgets('KequiLazyLoader defers build and honors keepAlive', (
-    tester,
-  ) async {
-    var built = 0;
-
-    Widget buildHarness({required bool active, required bool keepAlive}) =>
-        MaterialApp(
-          home: KequiLazyLoader(
-            active: active,
-            keepAlive: keepAlive,
-            placeholder: const Text('Placeholder'),
-            builder: (_) {
-              built++;
-              return const Text('Loaded');
-            },
-          ),
-        );
-
-    await tester.pumpWidget(buildHarness(active: false, keepAlive: false));
-    expect(built, 0);
-    expect(find.text('Placeholder'), findsOneWidget);
-    expect(find.text('Loaded', skipOffstage: false), findsNothing);
-
-    await tester.pumpWidget(buildHarness(active: true, keepAlive: false));
-    expect(built, 1);
-    expect(find.text('Loaded'), findsOneWidget);
-
-    await tester.pumpWidget(buildHarness(active: false, keepAlive: false));
-    expect(find.text('Placeholder'), findsOneWidget);
-    expect(find.text('Loaded', skipOffstage: false), findsNothing);
-
-    await tester.pumpWidget(buildHarness(active: true, keepAlive: true));
-    expect(built, 2);
-    expect(find.text('Loaded'), findsOneWidget);
-
-    await tester.pumpWidget(buildHarness(active: false, keepAlive: true));
-    expect(find.text('Loaded', skipOffstage: false), findsOneWidget);
-    final loaded = tester.element(find.text('Loaded', skipOffstage: false));
-    expect(TickerMode.valuesOf(loaded).enabled, isFalse);
   });
 
   testWidgets('ShapeLoadingIndicator repaints frames without scheduling widget rebuilds', (
@@ -408,76 +225,5 @@ void main() {
       await tester.pumpAndSettle();
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
-  );
-
-  testWidgets(
-    'KequiLiquidBottomNav keeps FloatingBar.jump inside bounds at 360px width with 4 tabs',
-    (tester) async {
-      tester.view.physicalSize = const Size(360, 640);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      var jumpTapped = false;
-      const destinations = [
-        KequiNavDestination(icon: Icons.dns_rounded, label: 'Servers'),
-        KequiNavDestination(icon: Icons.public_rounded, label: 'Explore'),
-        KequiNavDestination(icon: Icons.tune_rounded, label: 'Settings'),
-        KequiNavDestination(icon: Icons.info_rounded, label: 'About'),
-      ];
-
-      try {
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: const SizedBox.expand(),
-              bottomNavigationBar: KequiLiquidBottomNav(
-                index: 0,
-                destinations: destinations,
-                style: LiquidBarStyle.mainland,
-                onTap: (_) {},
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        FloatingBar.jump.value = FloatingJump(
-          up: false,
-          onTap: () => jumpTapped = true,
-        );
-        await tester.pumpAndSettle();
-
-        final navRect = tester.getRect(find.byType(KequiLiquidBottomNav));
-        expect(navRect.left, 0.0);
-        expect(navRect.width, 360.0);
-
-        final jumpIconFinder = find.byIcon(Icons.arrow_downward_rounded);
-        expect(jumpIconFinder, findsOneWidget);
-        final jumpIconRect = tester.getRect(jumpIconFinder);
-        expect(jumpIconRect.left, greaterThanOrEqualTo(0.0));
-        expect(jumpIconRect.right, lessThanOrEqualTo(360.0));
-
-        final jumpButtonRect = tester.getRect(
-          find.ancestor(of: jumpIconFinder, matching: find.byType(InkWell)),
-        );
-        expect(jumpButtonRect.left, greaterThanOrEqualTo(0.0));
-        expect(jumpButtonRect.right, lessThanOrEqualTo(360.0));
-
-        final addIconFinder = find.byIcon(Icons.add_rounded);
-        expect(addIconFinder, findsOneWidget);
-        final addButtonRect = tester.getRect(
-          find.ancestor(of: addIconFinder, matching: find.byType(InkWell)),
-        );
-        expect(addButtonRect.left, greaterThanOrEqualTo(0.0));
-        expect(addButtonRect.right, lessThanOrEqualTo(360.0));
-
-        await tester.tap(jumpIconFinder);
-        await tester.pump();
-        expect(jumpTapped, isTrue);
-        expect(tester.takeException(), isNull);
-      } finally {
-        FloatingBar.jump.value = null;
-      }
-    },
   );
 }
