@@ -1,3 +1,4 @@
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -49,73 +50,49 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   Widget _buildTerminal(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final terminals = ctrl.terminals;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final active = ctrl.activeTerminal;
+    final codeStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontFamily: 'Consolas',
+      fontFamilyFallback: const ['Liberation Mono', 'monospace'],
+      fontSize: ctrl.settings.codeFontSize,
+      height: 1.4,
+      color: scheme.onSurface,
+    );
 
     return Column(
       children: [
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: scheme.surface,
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-          ),
-          child: Row(
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: ctrl.serverStatus.isRunning ? () => ctrl.createTerminal() : null,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('New terminal'),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: terminals.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (context, i) {
-                    final t = terminals[i];
-                    final selected = t.terminalId == active?.terminalId;
-                    return InputChip(
-                      selected: selected,
-                      label: Text(t.title),
-                      onSelected: (_) => ctrl.selectTerminal(t.terminalId),
-                      onDeleted: () => ctrl.closeTerminal(t.terminalId),
-                    );
-                  },
-                ),
-              ),
-              if (active != null)
-                TextButton.icon(
-                  onPressed: () => ctrl.sendTerminalInput(active.terminalId, '\x03'),
-                  icon: const Icon(Icons.cancel_outlined, size: 16),
-                  label: const Text('Ctrl+C'),
-                ),
-            ],
-          ),
-        ),
+        _buildToolbar(context, ctrl),
         Expanded(
           child: active == null
               ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.terminal_rounded, size: 36, color: scheme.onSurfaceVariant),
-                      const SizedBox(height: 10),
-                      Text(
-                        'No active terminal sessions',
-                        style: Theme.of(context).textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Create a PTY session managed by language_server.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const ExpressiveIconBadge(
+                          icon: Icons.terminal_rounded,
+                          size: 56,
+                          iconSize: 28,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'No active terminal sessions',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Create a PTY session managed by language_server.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 )
               : Container(
@@ -126,29 +103,24 @@ class _TerminalPageState extends State<TerminalPage> {
                     controller: _scrollCtrl,
                     child: SelectableText(
                       active.output.replaceAll(_ansiEscapeRe, ''),
-                      style: TextStyle(
-                        fontFamily: 'Consolas',
-                        fontSize: ctrl.settings.codeFontSize,
-                        height: 1.4,
-                        color: scheme.onSurface,
-                      ),
+                      style: codeStyle,
                     ),
                   ),
                 ),
         ),
         if (active != null)
           Container(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+            margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            padding: const EdgeInsetsDirectional.fromSTEB(12, 4, 4, 4),
             decoration: BoxDecoration(
-              color: scheme.surface,
-              border: Border(top: BorderSide(color: scheme.outlineVariant)),
+              color: scheme.surfaceContainerLow,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
             ),
             child: Row(
               children: [
                 Text(
                   '>',
-                  style: TextStyle(
-                    fontFamily: 'Consolas',
+                  style: codeStyle?.copyWith(
                     fontWeight: FontWeight.w700,
                     color: scheme.primary,
                   ),
@@ -158,10 +130,7 @@ class _TerminalPageState extends State<TerminalPage> {
                   child: TextField(
                     controller: _cmdCtrl,
                     onSubmitted: (_) => _sendLine(),
-                    style: TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: ctrl.settings.codeFontSize,
-                    ),
+                    style: codeStyle,
                     decoration: const InputDecoration(
                       hintText: 'Type command and press Enter…',
                       border: InputBorder.none,
@@ -169,6 +138,7 @@ class _TerminalPageState extends State<TerminalPage> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 8),
                 FilledButton.tonal(
                   onPressed: _sendLine,
                   child: const Text('Run'),
@@ -177,6 +147,93 @@ class _TerminalPageState extends State<TerminalPage> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildToolbar(BuildContext context, AgyController ctrl) {
+    final scheme = Theme.of(context).colorScheme;
+    final active = ctrl.activeTerminal;
+    return ColoredBox(
+      color: scheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final create = FilledButton.tonalIcon(
+              onPressed: ctrl.serverStatus.isRunning
+                  ? () => ctrl.createTerminal()
+                  : null,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('New terminal'),
+            );
+            final interrupt = active == null
+                ? null
+                : TextButton.icon(
+                    onPressed: () => ctrl.sendTerminalInput(
+                      active.terminalId,
+                      '\x03',
+                    ),
+                    icon: const Icon(Icons.cancel_outlined, size: 16),
+                    label: const Text('Ctrl+C'),
+                  );
+            if (ctrl.terminals.isEmpty) {
+              return Align(alignment: AlignmentDirectional.centerStart, child: create);
+            }
+
+            final sessions = SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final terminal in ctrl.terminals)
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 6),
+                      child: InputChip(
+                        selected: terminal.terminalId == active?.terminalId,
+                        tooltip: terminal.title,
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 200),
+                          child: Text(
+                            terminal.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        onSelected: (_) => ctrl.selectTerminal(terminal.terminalId),
+                        onDeleted: () => ctrl.closeTerminal(terminal.terminalId),
+                      ),
+                    ),
+                ],
+              ),
+            );
+
+            final compact = constraints.maxWidth <
+                184 + MediaQuery.textScalerOf(context).scale(220);
+            if (compact) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  OverflowBar(
+                    spacing: 8,
+                    overflowSpacing: 4,
+                    alignment: MainAxisAlignment.spaceBetween,
+                    children: [create, ?interrupt],
+                  ),
+                  const SizedBox(height: 4),
+                  sessions,
+                ],
+              );
+            }
+            return Row(
+              children: [
+                create,
+                const SizedBox(width: 12),
+                Expanded(child: sessions),
+                ?interrupt,
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }
