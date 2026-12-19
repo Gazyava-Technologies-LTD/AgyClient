@@ -21,6 +21,11 @@ Future<void> confirmConversationDeletion(
           ),
     builder: (context) => AlertDialog(
       scrollable: true,
+      insetPadding: const EdgeInsets.all(16),
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
+      titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+      contentPadding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       title: const Text('Delete conversation?'),
       content: Text(title),
       actions: [

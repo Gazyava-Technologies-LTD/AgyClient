@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../theme.dart' show agyFieldDecoration;
 
 class CreateProjectDialogOutcome {
   const CreateProjectDialogOutcome._({this.project, this.skipped = false});
@@ -56,8 +57,10 @@ Future<CreateProjectDialogOutcome?> showCreateProjectDialog({
           child,
         ),
         reverseBuilder: (context, animation, child) => transition(
-          ReverseAnimation(animation).drive(
-            CurveTween(curve: ExpressiveMotion.emphasizedAccelerate),
+          ReverseAnimation(
+            animation.drive(
+              CurveTween(curve: ExpressiveMotion.emphasizedAccelerate),
+            ),
           ),
           child,
         ),
@@ -206,10 +209,10 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       surfaceTintColor: Colors.transparent,
       elevation: 6,
       shadowColor: scheme.shadow,
-      shape: ExpressiveShape.border(ExpressiveShape.extraLarge),
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(18),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -219,7 +222,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                 Expanded(
                   child: Text(
                     'Create Project',
-                    style: textTheme.headlineSmall?.copyWith(
+                    style: textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w600,
                       color: scheme.onSurface,
                     ),
@@ -239,9 +242,9 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             _buildTargetToggle(context, scheme, textTheme),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
             AnimatedSize(
               duration: MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
@@ -261,7 +264,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                 ),
                 decoration: BoxDecoration(
                   color: scheme.errorContainer.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -284,7 +287,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                 ),
               ),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
             OverflowBar(
               alignment: MainAxisAlignment.end,
               overflowAlignment: OverflowBarAlignment.end,
@@ -301,13 +304,6 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                 if (canCreate || _isRemote)
                   FilledButton(
                     onPressed: (!_submitting && canCreate) ? _submit : null,
-                    style: FilledButton.styleFrom(
-                      shape: const StadiumBorder(),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 10,
-                      ),
-                    ),
                     child: _submitting
                         ? SizedBox(
                             width: 14,
@@ -332,6 +328,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
+    final segmentRadius = BorderRadius.circular(6);
     Widget segment({
       required bool selected,
       required IconData icon,
@@ -341,25 +338,23 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
       return Expanded(
         child: Material(
           color: Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: segmentRadius,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: _submitting ? null : onTap,
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: segmentRadius,
             child: AnimatedContainer(
               duration: MediaQuery.disableAnimationsOf(context)
                   ? Duration.zero
                   : ExpressiveMotion.durationFast,
               curve: ExpressiveMotion.emphasizedDecelerate,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              constraints: const BoxConstraints(minHeight: 32),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
                 color: selected
                     ? scheme.secondaryContainer
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: selected ? scheme.outlineVariant : Colors.transparent,
-                ),
+                borderRadius: segmentRadius,
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -377,7 +372,7 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                     child: Text(
                       label,
                       textAlign: TextAlign.center,
-                      style: textTheme.labelLarge?.copyWith(
+                      style: textTheme.labelMedium?.copyWith(
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w500,
@@ -396,10 +391,10 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
     }
 
     return Container(
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLowest.withValues(alpha: 0.4),
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(
           color: scheme.outlineVariant.withValues(alpha: 0.45),
         ),
@@ -460,12 +455,12 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
                 final folderPath = _folders[index];
                 final label = _folderLabel(folderPath);
                 return Container(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                  padding: const EdgeInsets.fromLTRB(8, 3, 4, 3),
                   decoration: BoxDecoration(
                     color: scheme.surfaceContainerHighest.withValues(
                       alpha: 0.55,
                     ),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Row(
                     children: [
@@ -520,12 +515,13 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
         ],
         Material(
           color: scheme.surfaceContainerHighest.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: (_picking || _submitting) ? null : _addFolder,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 34),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Center(
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -573,29 +569,12 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           TextField(
             controller: _nameCtrl,
             enabled: !_submitting,
+            textAlignVertical: TextAlignVertical.center,
             onChanged: (_) => setState(() => _nameEdited = true),
             onSubmitted: (_) => _submit(),
-            decoration: InputDecoration(
+            decoration: agyFieldDecoration(
+              context,
               hintText: _folderLabel(_folders.first),
-              filled: true,
-              fillColor: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 11,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.45),
-                ),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
-                borderSide: BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.45),
-                ),
-              ),
             ),
           ),
         ],
@@ -629,32 +608,15 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
           controller: _nameCtrl,
           enabled: !_submitting,
           autofocus: true,
+          textAlignVertical: TextAlignVertical.center,
           onChanged: (_) => setState(() {
             _nameEdited = true;
             _error = null;
           }),
           onSubmitted: (_) => _submit(),
-          decoration: InputDecoration(
+          decoration: agyFieldDecoration(
+            context,
             hintText: 'Enter remote project name…',
-            filled: true,
-            fillColor: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-            isDense: true,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 12,
-            ),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: scheme.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
           ),
         ),
         const SizedBox(height: 10),
