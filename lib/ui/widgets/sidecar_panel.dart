@@ -272,48 +272,50 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(
-                value: 0,
-                icon: Icon(Icons.phone_android_rounded, size: 15),
-                label: Text('Device Hub'),
+          LayoutBuilder(
+            builder: (context, constraints) => SegmentedButton<int>(
+              direction: constraints.maxWidth <
+                      72 + MediaQuery.textScalerOf(context).scale(184)
+                  ? Axis.vertical
+                  : Axis.horizontal,
+              segments: const [
+                ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.phone_android_rounded, size: 16),
+                  label: Text('Device Hub'),
+                ),
+                ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.preview_rounded, size: 16),
+                  label: Text('Compose Preview'),
+                ),
+              ],
+              selected: {_mode},
+              showSelectedIcon: false,
+              style: SegmentedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                textStyle: textTheme.labelMedium,
               ),
-              ButtonSegment(
-                value: 1,
-                icon: Icon(Icons.preview_rounded, size: 15),
-                label: Text('Compose Preview'),
-              ),
-            ],
-            selected: {_mode},
-            showSelectedIcon: false,
-            style: SegmentedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              textStyle: textTheme.labelSmall,
+              onSelectionChanged: (s) => setState(() => _mode = s.first),
             ),
-            onSelectionChanged: (s) => setState(() => _mode = s.first),
           ),
           const SizedBox(height: 10),
           Expanded(
             child: _mode == 0
-                ? _buildDeviceHub(context, scheme, textTheme)
-                : _buildComposePreview(context, scheme, textTheme),
+                ? _buildDeviceHub(scheme, textTheme)
+                : _buildComposePreview(scheme, textTheme),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDeviceHub(
-    BuildContext context,
-    ColorScheme scheme,
-    TextTheme textTheme,
-  ) {
+  Widget _buildDeviceHub(ColorScheme scheme, TextTheme textTheme) {
     final screen = _screen;
     final serial = _selectedSerial;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+    return _buildPreviewScrollView(
+      storageKey: 'device-hub',
+      controls: [
         Row(
           children: [
             Expanded(
@@ -376,76 +378,75 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           ),
         ],
         const SizedBox(height: 10),
-        Expanded(
-          child: Material(
-            color: scheme.surface,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-            clipBehavior: Clip.antiAlias,
-            child: screen == null || serial == null
-                ? Center(
-                    child: Text(
-                      _adbDevices.isEmpty
-                          ? 'No connected Android devices.'
-                          : 'Tap Refresh to capture device screen.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                : Column(
-                    children: [
-                      Expanded(
-                        child: AndroidScreenPreview(
-                          png: screen.png,
-                          frameSize: screen.size,
-                          onTap: (x, y) => _sendAdbTap(serial, x, y),
-                        ),
-                      ),
-                      Container(
-                        color: scheme.surfaceContainer,
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            IconButton(
-                              tooltip: 'Back',
-                              onPressed: () => _sendAdbKeyEvent(4),
-                              icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                            ),
-                            IconButton(
-                              tooltip: 'Home',
-                              onPressed: () => _sendAdbKeyEvent(3),
-                              icon: const Icon(Icons.circle_outlined, size: 17),
-                            ),
-                            IconButton(
-                              tooltip: 'Recents',
-                              onPressed: () => _sendAdbKeyEvent(187),
-                              icon: const Icon(Icons.crop_square_rounded, size: 17),
-                            ),
-                            IconButton(
-                              tooltip: 'Capture screen',
-                              onPressed: _captureAdbScreen,
-                              icon: const Icon(Icons.camera_alt_outlined, size: 17),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-        ),
       ],
+      preview: Material(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        clipBehavior: Clip.antiAlias,
+        child: screen == null || serial == null
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    _adbDevices.isEmpty
+                        ? 'No connected Android devices.'
+                        : 'Tap Refresh to capture device screen.',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              )
+            : Column(
+                children: [
+                  Expanded(
+                    child: AndroidScreenPreview(
+                      png: screen.png,
+                      frameSize: screen.size,
+                      onTap: (x, y) => _sendAdbTap(serial, x, y),
+                    ),
+                  ),
+                  Container(
+                    color: scheme.surfaceContainer,
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 4,
+                      children: [
+                        IconButton(
+                          tooltip: 'Back',
+                          onPressed: () => _sendAdbKeyEvent(4),
+                          icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                        ),
+                        IconButton(
+                          tooltip: 'Home',
+                          onPressed: () => _sendAdbKeyEvent(3),
+                          icon: const Icon(Icons.circle_outlined, size: 17),
+                        ),
+                        IconButton(
+                          tooltip: 'Recents',
+                          onPressed: () => _sendAdbKeyEvent(187),
+                          icon: const Icon(Icons.crop_square_rounded, size: 17),
+                        ),
+                        IconButton(
+                          tooltip: 'Capture screen',
+                          onPressed: _captureAdbScreen,
+                          icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+      ),
     );
   }
 
-  Widget _buildComposePreview(
-    BuildContext context,
-    ColorScheme scheme,
-    TextTheme textTheme,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+  Widget _buildComposePreview(ColorScheme scheme, TextTheme textTheme) {
+    return _buildPreviewScrollView(
+      storageKey: 'compose-preview',
+      controls: [
         Row(
           children: [
             Expanded(
@@ -475,13 +476,14 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
           SizedBox(
             height: 120,
             child: ListView.builder(
+              primary: false,
               itemCount: _composePreviews.length,
               itemBuilder: (_, i) {
                 final item = _composePreviews[i];
                 return ListTile(
                   dense: true,
                   leading: Icon(Icons.widgets_outlined, size: 15, color: scheme.primary),
-                  title: Text(item.fnName, style: textTheme.bodySmall),
+                  title: Text(item.fnName, style: textTheme.bodyMedium),
                   subtitle: Text(
                     p.basename(item.filePath),
                     style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
@@ -492,34 +494,53 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
             ),
           ),
         const SizedBox(height: 8),
-        Expanded(
-          child: Material(
-            color: scheme.surface,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-            clipBehavior: Clip.antiAlias,
-            child: _previewPng != null
-                ? InteractiveViewer(
-                    minScale: 0.5,
-                    maxScale: 5.0,
-                    child: Center(child: Image.memory(_previewPng!, fit: BoxFit.contain)),
-                  )
-                : Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Text(
-                        _previewStatus ?? 'Select a @Preview function to render.',
-                        textAlign: TextAlign.center,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
+      ],
+      preview: Material(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        clipBehavior: Clip.antiAlias,
+        child: _previewPng != null
+            ? InteractiveViewer(
+                minScale: 0.5,
+                maxScale: 5.0,
+                child: Center(child: Image.memory(_previewPng!, fit: BoxFit.contain)),
+              )
+            : Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    _previewStatus ?? 'Select a @Preview function to render.',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
-          ),
-        ),
-      ],
+                ),
+              ),
+      ),
     );
   }
+
+  Widget _buildPreviewScrollView({
+    required String storageKey,
+    required List<Widget> controls,
+    required Widget preview,
+  }) => CustomScrollView(
+    key: PageStorageKey(storageKey),
+    primary: false,
+    slivers: [
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: controls,
+        ),
+      ),
+      SliverFillRemaining(
+        hasScrollBody: false,
+        child: SizedBox(height: 220, child: preview),
+      ),
+    ],
+  );
 }
 
 const List<int> _kPngSignature = <int>[137, 80, 78, 71, 13, 10, 26, 10];
