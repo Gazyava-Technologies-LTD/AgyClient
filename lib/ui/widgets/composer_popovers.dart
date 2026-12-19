@@ -1,7 +1,7 @@
-import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import 'agy_search_field.dart';
 import 'popover_motion.dart';
 
 /// Antigravity 2.0 `+` Add Context popover (`Files`, `Folder`, `Mentions`,
@@ -63,16 +63,18 @@ class _AddContextButtonState extends State<AddContextButton> {
         color: _portalCtrl.isShowing
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        shape: const CircleBorder(),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: widget.enabled ? _toggle : null,
-          child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: Icon(
-              Icons.add_rounded,
-              size: 18,
-              color: scheme.onSurfaceVariant,
+          child: SizedBox.square(
+            dimension: 32,
+            child: Center(
+              child: Icon(
+                Icons.add_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ),
         ),
@@ -103,7 +105,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),
@@ -201,28 +203,35 @@ class _AddContextButtonState extends State<AddContextButton> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: Colors.transparent,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          child: Row(
-            children: [
-              Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  label,
-                  style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(color: scheme.onSurface),
-                ),
-              ),
-              if (trailing != null) ...[
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Icon(icon, size: 16, color: scheme.onSurfaceVariant),
                 const SizedBox(width: 8),
-                Flexible(child: trailing),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurface),
+                  ),
+                ),
+                if (trailing != null) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth / 3,
+                    ),
+                    child: trailing,
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -283,12 +292,12 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
         color: _portalCtrl.isShowing || isCloud
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -346,7 +355,7 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(6),
@@ -398,12 +407,12 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: selected ? scheme.secondaryContainer : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
               Icon(
@@ -478,11 +487,13 @@ class ProjectPickerButton extends StatefulWidget {
 class _ProjectPickerButtonState extends State<ProjectPickerButton> {
   final OverlayPortalController _portalCtrl = OverlayPortalController();
   final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
   String _query = '';
 
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -520,12 +531,12 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
         color: sel != null || _portalCtrl.isShowing
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -600,40 +611,18 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final search = Padding(
                       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-                      child: Material(
-                        color: scheme.surfaceContainer,
-                        borderRadius: BorderRadius.circular(12),
-                        child: TextField(
-                          controller: _searchCtrl,
-                          autofocus: true,
-                          onChanged: (v) => setState(() => _query = v.trim()),
-                          style: Theme.of(context).textTheme.bodyMedium,
-                          decoration: InputDecoration(
-                            hintText: 'Search Projects',
-                            hintStyle: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                            prefixIconConstraints: const BoxConstraints(
-                              minWidth: 36,
-                            ),
-                            prefixIcon: Icon(
-                              Icons.search_rounded,
-                              size: 16,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            border: InputBorder.none,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                          ),
-                        ),
+                      child: AgySearchField(
+                        controller: _searchCtrl,
+                        hintText: 'Search Projects',
+                        focusNode: _searchFocus,
+                        autofocus: true,
+                        onChanged: (v) => setState(() => _query = v.trim()),
                       ),
                     );
                     final results = Padding(
@@ -700,9 +689,17 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                         ],
                       ),
                     );
+                    final textScaler = MediaQuery.textScalerOf(context);
+                    if (constraints.maxHeight < 40 + textScaler.scale(20)) {
+                      return SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [search, results, actions],
+                        ),
+                      );
+                    }
                     final scrollTogether =
-                        constraints.maxHeight <
-                        114 + MediaQuery.textScalerOf(context).scale(52);
+                        constraints.maxHeight < 114 + textScaler.scale(52);
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -742,12 +739,12 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: selected ? scheme.secondaryContainer : Colors.transparent,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
               Icon(
