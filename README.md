@@ -4,9 +4,9 @@
 
 # Repultion
 
-**A native desktop client for Antigravity 2.0 with multi-account compute clustering.**
+**A desktop client for Antigravity 2.0 on Windows and Linux.**
 
-Chat with your agent, inspect its changes, and run tests in the same window.
+Chat with your agent, review changes and run tests in one window. Use Repultion Cluster to split a task across multiple accounts.
 
 [![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter&logoColor=white)](pubspec.lock)
 [![Dart](https://img.shields.io/badge/Dart-3.14-0175C2?logo=dart&logoColor=white)](pubspec.lock)
@@ -35,7 +35,8 @@ Download the [latest release](https://github.com/Gazyava-Technologies-LTD/Repult
 | Windows x64 | `Repultion-windows-x64.zip` | `repultion.exe` |
 | Linux x64 (Ubuntu 24.04 or compatible) | `Repultion-linux-x64.tar.gz` | `./repultion` |
 
-On Ubuntu 24.04, install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
+- **Windows** — Install [Git for Windows](https://git-scm.com/downloads/win) for Git operations. If the app reports a missing MSVC runtime, install the [Visual C++ Redistributable for x64](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- **Ubuntu 24.04** — Install the runtime libraries and Git with `sudo apt install libgtk-3-0t64 libgles2 libxi6 git`.
 
 Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileHash` in PowerShell or `sha256sum --check --ignore-missing SHA256SUMS` on Linux.
 
@@ -89,7 +90,7 @@ On NixOS, the separately installed Antigravity `language_server` may need [nix-l
 
 ### Build on Windows
 
-Install [Git](https://git-scm.com/downloads), [Flutter](https://docs.flutter.dev/platform-integration/windows/setup), [Rust](https://rustup.rs/) and Visual Studio with the **Desktop development with C++** workload. The checked-in lockfile targets Flutter 3.50 and Dart 3.14.
+Install [Git](https://git-scm.com/downloads), [Flutter](https://docs.flutter.dev/platform-integration/windows/setup), [Rust](https://rustup.rs/) and Visual Studio with the **Desktop development with C++** workload. The [release workflow](.github/workflows/release.yml) uses Flutter 3.50.3.
 
 Run these commands in PowerShell with access to this repository.
 
@@ -98,8 +99,8 @@ git clone https://github.com/Gazyava-Technologies-LTD/Repultion.git
 cd Repultion
 rustup toolchain install stable-x86_64-pc-windows-msvc
 cargo +stable-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml
-flutter pub get
-flutter build windows --release
+flutter pub get --enforce-lockfile
+flutter build windows --release --no-pub
 .\build\windows\x64\runner\Release\repultion.exe
 ```
 
@@ -116,7 +117,7 @@ From the repository root, run the following commands. On macOS, replace `linux` 
 
 ```sh
 cargo build --release --locked --manifest-path rust/Cargo.toml
-flutter pub get
+flutter pub get --enforce-lockfile
 flutter run -d linux
 ```
 
@@ -126,16 +127,20 @@ The [FFI loader](lib/core/agy_ffi.dart) looks for `libagy_core.so` or `libagy_co
 
 ## First session
 
-1. Open **Settings → Application → Language Server**. If the status shows **Running**, you're ready to sign in.
-2. If the server was not detected, use **Binary path → Select binary** to choose your existing executable. To install one, choose **Check updates**, pick an available version and select **Install**. Press **Start** if the server is stopped.
+1. Open **Settings → Application → Language Server**. If the server is running, skip to step 3.
+2. Select **Start** if the server is already configured. Otherwise, choose a server first, then select **Start**.
+   - **Use an existing server.** Go to **Binary path → Select binary** and choose the executable.
+   - **Install a server.** On Windows, install 7-Zip first with `winget install 7zip.7zip`. Select **Check updates**, choose a version and click **Install v…**. If you see **Load packages**, select it first. To use a version you already installed, click **Switch to v…**.
 3. Open the account card in Settings and select **Sign in**. Under **General → Permissions**, choose which actions require your approval.
 4. Choose **Create New Project** beside **Projects**, select a folder and start a conversation.
+
+**Check updates** manages the Antigravity server. To update Repultion itself, download the [latest desktop release](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) or [update your Nix installation](#nix-and-nixos).
 
 Try a first request that you can check against the code.
 
 > Find where the app handles search results. Explain what happens if two requests finish out of order, then write a regression test.
 
-Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to rerun the test in the integrated terminal.
+Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to open the terminal, select **New** if there is no session, then run the test command.
 
 ## Features
 
