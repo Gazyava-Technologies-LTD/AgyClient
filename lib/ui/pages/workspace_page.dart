@@ -8,6 +8,7 @@ import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/agy_search_field.dart';
 import '../widgets/file_icon.dart';
+import 'git_action_feedback.dart';
 
 class WorkspacePage extends StatefulWidget {
   const WorkspacePage({super.key, required this.controller});
@@ -45,31 +46,34 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
   Future<void> _commit(AgyController ctrl) async {
     final message = _commitMsgCtrl.text;
-    if (_gitActionPending || message.trim().isEmpty) return;
+    if (!_canRunGitAction(ctrl) || message.trim().isEmpty) return;
+    final workspace = ctrl.settings.activeWorkspaceUri;
+    final generation = ctrl.workspaceGeneration;
     setState(() => _gitActionPending = true);
-    try {
-      final committed = await ctrl.gitCommit(message);
-      if (mounted &&
-          identical(widget.controller, ctrl) &&
-          committed &&
-          _commitMsgCtrl.text == message) {
-        _commitMsgCtrl.clear();
-      }
-    } finally {
-      if (mounted) setState(() => _gitActionPending = false);
+    final failure = await runGitActionForFeedback(
+      ctrl,
+      'Commit',
+      () => ctrl.gitCommit(message.trim()),
+    );
+    if (!mounted) return;
+    setState(() => _gitActionPending = false);
+    if (!_isCurrentWorkspace(ctrl, workspace, generation)) return;
+    if (failure != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(failure)));
+    } else if (_commitMsgCtrl.text == message) {
+      _commitMsgCtrl.clear();
     }
   }
 
   Future<void> _generateCommitMessage(AgyController ctrl) async {
-    if (_gitActionPending) return;
+    if (!_canRunGitAction(ctrl)) return;
     final workspace = ctrl.settings.activeWorkspaceUri;
+    final generation = ctrl.workspaceGeneration;
     final original = _commitMsgCtrl.text;
     setState(() => _gitActionPending = true);
     try {
       final message = await ctrl.generateCommitMessage();
-      if (mounted &&
-          identical(widget.controller, ctrl) &&
-          ctrl.settings.activeWorkspaceUri == workspace &&
+      if (_isCurrentWorkspace(ctrl, workspace, generation) &&
           _commitMsgCtrl.text == original &&
           message != null &&
           message.isNotEmpty) {
@@ -79,6 +83,21 @@ class _WorkspacePageState extends State<WorkspacePage> {
       if (mounted) setState(() => _gitActionPending = false);
     }
   }
+
+  bool _canRunGitAction(AgyController ctrl) =>
+      identical(widget.controller, ctrl) &&
+      ctrl.serverStatus.isRunning &&
+      !_gitActionPending;
+
+  bool _isCurrentWorkspace(
+    AgyController ctrl,
+    String? workspace,
+    int generation,
+  ) =>
+      mounted &&
+      identical(widget.controller, ctrl) &&
+      ctrl.workspaceGeneration == generation &&
+      ctrl.settings.activeWorkspaceUri == workspace;
 
   void _syncEditorIfNeeded(AgyController ctrl) {
     if (_lastSyncedFileUri != ctrl.openedFileUri) {
@@ -372,7 +391,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
   Widget _buildVcsSidebar(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final vcs = ctrl.vcsState;
-    final canCommit = ctrl.serverStatus.isRunning && !_gitActionPending;
+    final canRunGitAction = _canRunGitAction(ctrl);
     return SliverPadding(
       padding: const EdgeInsets.all(8),
       sliver: SliverList.list(
@@ -421,14 +440,14 @@ class _WorkspacePageState extends State<WorkspacePage> {
             children: [
               Expanded(
                 child: FilledButton(
-                  onPressed: canCommit ? () => _commit(ctrl) : null,
+                  onPressed: canRunGitAction ? () => _commit(ctrl) : null,
                   child: const Text('Commit'),
                 ),
               ),
               const SizedBox(width: 6),
               IconButton(
                 tooltip: 'Generate commit message',
-                onPressed: canCommit
+                onPressed: canRunGitAction
                     ? () => _generateCommitMessage(ctrl)
                     : null,
                 icon: const Icon(Icons.auto_awesome_rounded, size: 18),
@@ -455,7 +474,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
               trailing: IconButton(
                 iconSize: 16,
                 tooltip: 'Unstage',
-                onPressed: () => ctrl.gitUnstage(c.path),
+                onPressed: canRunGitAction ? () => ctrl.gitUnstage(c.path) : null,
                 icon: const Icon(Icons.remove_rounded),
               ),
             ),
@@ -479,7 +498,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
               trailing: IconButton(
                 iconSize: 16,
                 tooltip: 'Stage',
-                onPressed: () => ctrl.gitStage(c.path),
+                onPressed: canRunGitAction ? () => ctrl.gitStage(c.path) : null,
                 icon: const Icon(Icons.add_rounded),
               ),
             ),
