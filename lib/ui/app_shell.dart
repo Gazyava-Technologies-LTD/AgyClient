@@ -327,7 +327,8 @@ class _AgyAppShellState extends State<AgyAppShell> {
   }
 
   Widget _buildShell(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
 
     return CallbackShortcuts(
       bindings: {
@@ -372,7 +373,8 @@ class _AgyAppShellState extends State<AgyAppShell> {
             backgroundColor: scheme.surfaceContainerLow,
             body: Column(
               children: [
-                if (Platform.isWindows) _buildDesktopTitleBar(context, ctrl),
+                if (theme.platform == TargetPlatform.windows)
+                  _buildDesktopTitleBar(context, ctrl),
                 _ShellBanner(ctrl),
                 Expanded(
                   child: Padding(
@@ -769,7 +771,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                         Tooltip(
                           message: 'Search (Ctrl+K)',
                           child: Material(
-                            color: scheme.surfaceContainerLow,
+                            color: scheme.surfaceContainer,
                             borderRadius: shape,
                             child: InkWell(
                               borderRadius: shape,
@@ -2036,7 +2038,7 @@ Widget _navRow(
   };
   final background = switch ((primary, selected)) {
     (true, true) => scheme.primaryContainer,
-    (true, false) => scheme.surfaceContainerLow,
+    (true, false) => scheme.surfaceContainer,
     (false, true) => scheme.secondaryContainer,
     (false, false) => Colors.transparent,
   };
@@ -2209,7 +2211,7 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
         behavior: HitTestBehavior.opaque,
         onSecondaryTapDown: (d) => _openContextMenu(d.globalPosition),
         child: Material(
-          color: _hovered ? scheme.surfaceContainerLow : Colors.transparent,
+          color: _hovered ? scheme.surfaceContainer : Colors.transparent,
           borderRadius: const BorderRadius.all(Radius.circular(6)),
           animationDuration: _motionDuration(context),
           clipBehavior: Clip.antiAlias,
@@ -2467,7 +2469,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
           child: Material(
             color: widget.selected
                 ? scheme.secondaryContainer
-                : (_hovered ? scheme.surfaceContainerLow : Colors.transparent),
+                : (_hovered ? scheme.surfaceContainer : Colors.transparent),
             borderRadius: const BorderRadius.all(Radius.circular(6)),
             animationDuration: _motionDuration(context),
             clipBehavior: Clip.antiAlias,

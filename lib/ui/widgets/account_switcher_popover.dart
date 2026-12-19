@@ -48,6 +48,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
+    final background = scheme.surfaceContainer;
     final status = ctrl.serverStatus;
     final auth = ctrl.authStatus;
     final activeAcct = ctrl.activeAccount;
@@ -77,7 +78,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
         child: _buildOverlay(context, layoutInfo),
       ),
       child: Material(
-        color: scheme.surfaceContainerLow,
+        color: background,
         borderRadius: BorderRadius.circular(10),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -109,7 +110,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                           color: statusDot,
                           shape: BoxShape.circle,
                           border: Border.all(
-                            color: scheme.surfaceContainerLow,
+                            color: background,
                             width: 1.5,
                           ),
                         ),
