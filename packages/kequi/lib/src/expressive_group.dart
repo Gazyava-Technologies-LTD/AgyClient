@@ -1,8 +1,9 @@
 ﻿library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
-import 'app_theme.dart';
 import 'expressive.dart';
 import 'expressive_elements.dart';
 import 'tv_focus.dart';
@@ -21,7 +22,7 @@ class ExpressiveGroup extends StatelessWidget {
     required this.children,
     this.outerCorner = ExpressiveShape.extraLarge,
     this.innerCorner = ExpressiveShape.extraSmall,
-    this.spacing = 2,
+    this.spacing = ExpressiveSpacing.hairline,
   });
 
   static BorderRadius segmentRadius({
@@ -123,36 +124,37 @@ class ExpressiveSectionHeader extends StatelessWidget {
     final label = Text(
       title,
       style: theme.textTheme
-          .emphasized(theme.textTheme.labelLarge)
+          .emphasized(theme.textTheme.titleSmall)
           ?.copyWith(color: scheme.primary),
     );
 
-    final heading = icon == null
-        ? label
-        : Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+    final heading = Semantics(
+      header: true,
+      child: icon == null
+          ? label
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ExpressiveIconBadge(
+                  icon: icon!,
+                  size: 28,
+                  iconSize: ExpressiveIconSize.inline,
                 ),
-                child: Icon(icon, size: 16, color: scheme.onPrimaryContainer),
-              ),
-              const SizedBox(width: 10),
-              Flexible(child: label),
-            ],
-          );
+                const SizedBox(width: ExpressiveSpacing.small),
+                Flexible(child: label),
+              ],
+            ),
+    );
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+      padding: const EdgeInsetsDirectional.fromSTEB(8, 20, 8, 8),
       child: trailing == null
           ? heading
-          : Row(
-              children: [
-                Expanded(child: heading),
-                trailing!,
-              ],
+          : OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: ExpressiveSpacing.medium,
+              overflowSpacing: ExpressiveSpacing.small,
+              children: [heading, trailing!],
             ),
     );
   }
@@ -217,73 +219,101 @@ class ExpressiveActionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final textTheme = theme.textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final selectedColor = danger
+        ? scheme.errorContainer
+        : scheme.secondaryContainer;
+    final onSelected = danger
+        ? scheme.onErrorContainer
+        : scheme.onSecondaryContainer;
 
     final Color iconBg;
     final Color iconFg;
     final Color titleColor;
-    if (danger) {
+    if (selected) {
+      iconBg = onSelected.withValues(alpha: 0.12);
+      iconFg = onSelected;
+      titleColor = onSelected;
+    } else if (danger) {
       iconBg = scheme.errorContainer;
       iconFg = scheme.onErrorContainer;
       titleColor = scheme.error;
-    } else if (selected) {
-      iconBg = scheme.onSecondaryContainer.withValues(alpha: 0.12);
-      iconFg = scheme.onSecondaryContainer;
-      titleColor = scheme.onSecondaryContainer;
     } else {
       iconBg = accent.container(scheme);
       iconFg = accent.onContainer(scheme);
       titleColor = scheme.onSurface;
     }
 
-    return ExpressiveGroupTile(
-      onTap: onTap,
-      color: selected ? scheme.secondaryContainer : null,
-      child: Row(
-        children: [
-          ExpressiveIconBadge(
-            icon: icon,
-            background: iconBg,
-            foreground: iconFg,
-          ),
-          const SizedBox(width: ExpressiveSpacing.large),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  style:
-                      (selected
-                              ? textTheme.emphasized(textTheme.titleMedium)
-                              : textTheme.titleMedium)
-                          ?.copyWith(color: titleColor),
-                ),
-                if (subtitle != null)
-                  Text(
-                    subtitle!,
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: selected
-                          ? scheme.onSecondaryContainer.withValues(alpha: 0.8)
-                          : scheme.onSurfaceVariant,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
+    return Semantics(
+      selected: selected ? true : null,
+      child: ExpressiveGroupTile(
+        onTap: onTap,
+        color: selected ? selectedColor : null,
+        child: Row(
+          children: [
+            ExpressiveIconBadge(
+              icon: icon,
+              background: iconBg,
+              foreground: iconFg,
             ),
-          ),
-          if (selected)
-            Icon(
-              Icons.check_rounded,
-              size: 20,
-              color: scheme.onSecondaryContainer,
+            const SizedBox(width: ExpressiveSpacing.medium),
+            Expanded(
+              child: _ExpressiveTileText(
+                title: title,
+                subtitle: subtitle,
+                titleColor: titleColor,
+                subtitleColor: selected ? onSelected : scheme.onSurfaceVariant,
+              ),
             ),
-        ],
+            const SizedBox(width: ExpressiveSpacing.medium),
+            AnimatedSwitcher(
+              duration: ExpressiveMotion.durationFast,
+              switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+              switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+              child: selected
+                  ? Icon(
+                      Icons.check_rounded,
+                      size: ExpressiveIconSize.medium,
+                      color: onSelected,
+                    )
+                  : const SizedBox.square(dimension: ExpressiveIconSize.medium),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _ExpressiveTileText extends StatelessWidget {
+  const _ExpressiveTileText({
+    required this.title,
+    required this.subtitle,
+    required this.titleColor,
+    required this.subtitleColor,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Color titleColor;
+  final Color subtitleColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: textTheme.titleMedium?.copyWith(color: titleColor)),
+        if (subtitle case final subtitle?) ...[
+          const SizedBox(height: ExpressiveSpacing.hairline),
+          Text(
+            subtitle,
+            style: textTheme.bodyMedium?.copyWith(color: subtitleColor),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -333,20 +363,45 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
   late final AnimationController _press = AnimationController.unbounded(
     vsync: this,
   );
+  Timer? _release;
+
+  bool get _enabled => widget.onTap != null || widget.onLongPress != null;
+
+  @override
+  void didUpdateWidget(covariant ExpressiveGroupTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_enabled &&
+        (oldWidget.onTap != null || oldWidget.onLongPress != null)) {
+      _release?.cancel();
+      _springTo(0);
+    }
+  }
 
   @override
   void dispose() {
+    _release?.cancel();
     _press.dispose();
     super.dispose();
   }
 
   void _springTo(double target) {
-    if (!mounted) return;
     ExpressiveMotion.springTo(
       _press,
       target,
       spring: ExpressiveMotion.spatialFast,
+      snapToEnd: true,
     );
+  }
+
+  void _highlightChanged(bool pressed) {
+    _release?.cancel();
+    if (pressed) {
+      _springTo(1);
+    } else if (_press.isAnimating && _press.value < 0.25) {
+      _release = Timer(const Duration(milliseconds: 48), () => _springTo(0));
+    } else {
+      _springTo(0);
+    }
   }
 
   @override
@@ -357,7 +412,7 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
         _ExpressiveGroupScope.maybeOf(context) ??
         ExpressiveShape.radius(ExpressiveShape.extraLarge);
     final pressed = ExpressiveShape.pressedRadius(base);
-    final enabled = widget.onTap != null || widget.onLongPress != null;
+    final content = Padding(padding: widget.padding, child: widget.child);
 
     return AnimatedBuilder(
       animation: _press,
@@ -375,11 +430,24 @@ class _ExpressiveGroupTileState extends State<ExpressiveGroupTile>
             scheme.surfaceContainerHigh,
         child: InkWell(
           onTap: widget.onTap,
-          onLongPress: widget.onLongPress,
-          onTapDown: enabled ? (_) => _springTo(1) : null,
-          onTapUp: enabled ? (_) => _springTo(0) : null,
-          onTapCancel: enabled ? () => _springTo(0) : null,
-          child: Padding(padding: widget.padding, child: widget.child),
+          onLongPress: widget.onLongPress == null
+              ? null
+              : () {
+                  _highlightChanged(false);
+                  widget.onLongPress?.call();
+                },
+          onHighlightChanged: _enabled ? _highlightChanged : null,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: _enabled ? ExpressiveSpacing.extraExtraLarge : 0,
+            ),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: 1,
+              heightFactor: 1,
+              child: content,
+            ),
+          ),
         ),
       ),
     );
@@ -498,11 +566,13 @@ class _ExpressiveListSegmentState extends State<ExpressiveListSegment>
       _shape,
       target,
       spring: ExpressiveMotion.spatialDefault,
+      snapToEnd: true,
     );
     ExpressiveMotion.springTo(
       _tint,
       target,
       spring: ExpressiveMotion.effectsDefault,
+      snapToEnd: true,
     );
   }
 
@@ -568,53 +638,72 @@ class ExpressiveSwitchTile extends StatelessWidget {
     this.subtitle,
     required this.value,
     required this.onChanged,
-    this.padding = const EdgeInsets.all(16),
+    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
   });
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final enabled = onChanged != null;
-    final accent = AppTheme.accent(context);
+    final disabled = scheme.onSurface.withValues(alpha: 0.38);
+    final label = Row(
+      children: [
+        ExpressiveIconBadge(
+          icon: icon,
+          foreground: enabled ? null : disabled,
+          background: enabled ? null : scheme.onSurface.withValues(alpha: 0.12),
+          accent: value
+              ? ExpressiveAccent.tertiary
+              : ExpressiveAccent.secondary,
+        ),
+        const SizedBox(width: ExpressiveSpacing.medium),
+        Expanded(
+          child: _ExpressiveTileText(
+            title: title,
+            subtitle: subtitle,
+            titleColor: enabled ? scheme.onSurface : disabled,
+            subtitleColor: enabled ? scheme.onSurfaceVariant : disabled,
+          ),
+        ),
+      ],
+    );
+    final toggle = ExcludeFocus(
+      child: Switch(value: value, onChanged: onChanged),
+    );
 
-    return ExpressiveGroupTile(
-      padding: padding,
-      onTap: enabled ? () => onChanged!(!value) : null,
-      child: Row(
-        children: [
-          ExpressiveIconBadge(
-            icon: icon,
-            accent: value && enabled
-                ? ExpressiveAccent.tertiary
-                : ExpressiveAccent.secondary,
-          ),
-          const SizedBox(width: ExpressiveSpacing.large),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return MergeSemantics(
+      child: ExpressiveGroupTile(
+        padding: padding,
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const inlineControlsWidth = 136;
+            final titleSize = theme.textTheme.titleMedium?.fontSize ?? 16;
+            final minInlineWidth =
+                inlineControlsWidth +
+                6 * MediaQuery.textScalerOf(context).scale(titleSize);
+            if (constraints.maxWidth < minInlineWidth) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  label,
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: toggle,
+                  ),
+                ],
+              );
+            }
+            return Row(
               children: [
-                Text(
-                  title,
-                  style: textTheme.titleMedium?.copyWith(
-                    color: enabled
-                        ? AppTheme.text(context)
-                        : AppTheme.textLight(context),
-                  ),
-                ),
-                if (subtitle case final subtitle?)
-                  Text(
-                    subtitle,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: AppTheme.textLight(context),
-                      height: 1.3,
-                    ),
-                  ),
+                Expanded(child: label),
+                const SizedBox(width: ExpressiveSpacing.medium),
+                toggle,
               ],
-            ),
-          ),
-          const SizedBox(width: ExpressiveSpacing.small),
-          Switch(value: value, activeThumbColor: accent, onChanged: onChanged),
-        ],
+            );
+          },
+        ),
       ),
     );
   }

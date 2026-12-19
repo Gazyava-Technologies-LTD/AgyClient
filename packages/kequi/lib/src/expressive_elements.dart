@@ -104,27 +104,21 @@ class ExpressiveNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final textWidget = Text(
-      text,
-      style: theme.textTheme.bodySmall?.copyWith(
-        height: 1.35,
-        color: textColor ?? theme.colorScheme.onSurface,
-      ),
+    final style = theme.textTheme.bodyMedium?.copyWith(
+      color: textColor ?? theme.colorScheme.onSurface,
     );
-    Widget rowLayout() => Row(
-      crossAxisAlignment: action == null
-          ? CrossAxisAlignment.start
-          : CrossAxisAlignment.center,
+    final message = Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (icon != null) ...[
-          Icon(icon, size: ExpressiveIconSize.inline, color: color),
+          Padding(
+            padding: const EdgeInsets.only(top: ExpressiveSpacing.hairline),
+            child: Icon(icon, size: ExpressiveIconSize.inline, color: color),
+          ),
           const SizedBox(width: ExpressiveSpacing.small),
         ],
-        Expanded(child: textWidget),
-        if (action != null) ...[
-          const SizedBox(width: ExpressiveSpacing.small),
-          action!,
-        ],
+        Flexible(child: Text(text, style: style)),
       ],
     );
 
@@ -138,36 +132,12 @@ class ExpressiveNotice extends StatelessWidget {
             : null,
       ),
       child: action == null
-          ? rowLayout()
-          : LayoutBuilder(
-              builder: (context, box) {
-                if (box.maxWidth >= 300) return rowLayout();
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (icon != null) ...[
-                          Icon(
-                            icon,
-                            size: ExpressiveIconSize.inline,
-                            color: color,
-                          ),
-                          const SizedBox(width: ExpressiveSpacing.small),
-                        ],
-                        Expanded(child: textWidget),
-                      ],
-                    ),
-                    const SizedBox(height: ExpressiveSpacing.extraSmall),
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: FittedBox(fit: BoxFit.scaleDown, child: action!),
-                    ),
-                  ],
-                );
-              },
+          ? message
+          : OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: ExpressiveSpacing.medium,
+              overflowSpacing: ExpressiveSpacing.extraSmall,
+              children: [message, action!],
             ),
     );
   }
