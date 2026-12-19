@@ -1310,39 +1310,43 @@ class _GeneralSettings extends StatelessWidget {
           kPresetTurbo => 'Turbo',
           _ => 'Auto',
         };
-    return PopupMenuButton<String>(
-      enabled: enabled,
-      onSelected: onChanged,
-      itemBuilder: (_) => const [
-        PopupMenuItem(
-          value: kPresetRequestReview,
-          child: Text('Request Review'),
-        ),
-        PopupMenuItem(value: kPresetAuto, child: Text('Auto')),
-        PopupMenuItem(value: kPresetTurbo, child: Text('Turbo')),
-      ],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              labelFor(value),
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+    final foreground = enabled
+        ? scheme.onSurface
+        : scheme.onSurface.withValues(alpha: 0.38);
+    return Material(
+      color: enabled ? scheme.surfaceContainerHigh : scheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: PopupMenuButton<String>(
+        enabled: enabled,
+        initialValue: value,
+        onSelected: onChanged,
+        itemBuilder: (_) => const [
+          PopupMenuItem(
+            value: kPresetRequestReview,
+            child: Text('Request Review'),
+          ),
+          PopupMenuItem(value: kPresetAuto, child: Text('Auto')),
+          PopupMenuItem(value: kPresetTurbo, child: Text('Turbo')),
+        ],
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 32),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  labelFor(value),
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: foreground,
                   ),
-            ),
-            const SizedBox(width: 6),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 16,
-              color: scheme.onSurfaceVariant,
-            ),
-          ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: foreground),
+            ],
+          ),
         ),
       ),
     );
@@ -3669,16 +3673,12 @@ Widget _choiceGroup(
       ? Duration.zero
       : ExpressiveMotion.durationFast;
 
-  Widget choice(int index, {bool paired = false}) {
+  Widget choice(int index, {required bool first, required bool last}) {
     final (value, label) = options[index];
     final active = selected == value;
-    const outer = Radius.circular(24);
-    const inner = Radius.circular(6);
     final shape = BorderRadiusDirectional.horizontal(
-      start: active || index == 0 || (paired && index.isEven) ? outer : inner,
-      end: active || index == options.length - 1 || (paired && index.isOdd)
-          ? outer
-          : inner,
+      start: Radius.circular(first ? 8 : 3),
+      end: Radius.circular(last ? 8 : 3),
     );
     return Semantics(
       selected: active,
@@ -3687,14 +3687,12 @@ Widget _choiceGroup(
         onPressed: () => onSelected(value),
         style: ButtonStyle(
           animationDuration: duration,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          visualDensity: VisualDensity.standard,
-          minimumSize: const WidgetStatePropertyAll(Size(48, 36)),
-          padding: WidgetStatePropertyAll(
-            EdgeInsets.symmetric(horizontal: active ? 8 : 18, vertical: 8),
+          minimumSize: const WidgetStatePropertyAll(Size(32, 32)),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           ),
           backgroundColor: WidgetStatePropertyAll(
-            active ? scheme.primary : scheme.surfaceContainerHighest,
+            active ? scheme.primary : scheme.surfaceContainerHigh,
           ),
           foregroundColor: WidgetStatePropertyAll(
             active ? scheme.onPrimary : scheme.onSurface,
@@ -3703,7 +3701,7 @@ Widget _choiceGroup(
           shape: WidgetStateProperty.resolveWith((states) {
             final pressed = states.contains(WidgetState.pressed);
             return RoundedRectangleBorder(
-              borderRadius: pressed ? BorderRadius.circular(10) : shape,
+              borderRadius: pressed ? BorderRadius.circular(5) : shape,
             );
           }),
         ),
@@ -3722,40 +3720,42 @@ Widget _choiceGroup(
     );
   }
 
-  final group = Wrap(
-    spacing: 2,
-    runSpacing: 4,
-    children: [for (var index = 0; index < options.length; index++) choice(index)],
-  );
-  if (options.length != 4) return group;
-
-  // Avoid leaving a single width option on a new line in a narrow dialog.
   return LayoutBuilder(
     builder: (context, constraints) {
       final scaler = MediaQuery.textScalerOf(context);
       final direction = Directionality.of(context);
-      final labelsWidth = options.fold<double>(
-        0,
-        (sum, option) => sum + TextPainter.computeWidth(
-          text: TextSpan(text: option.$2, style: theme.textTheme.labelLarge),
-          textScaler: scaler,
-          textDirection: direction,
-        ),
-      );
-      // The check occupies the same width as the inactive button's padding.
-      final rowWidth = labelsWidth + 36 * options.length + 2 * (options.length - 1);
-      if (rowWidth <= constraints.maxWidth) return group;
+      // Reserve the check and padding in every segment so a selection never
+      // changes the wrapping or moves the next button out from under the pointer.
+      final widths = [
+        for (final option in options)
+          TextPainter.computeWidth(
+            text: TextSpan(text: option.$2, style: theme.textTheme.labelLarge),
+            textScaler: scaler,
+            textDirection: direction,
+          ).ceilToDouble() + 36,
+      ];
+      final rowWidth = widths.reduce((a, b) => a + b + 2);
+      final fits = rowWidth <= constraints.maxWidth;
+      final pairs = options.length == 4 &&
+          widths.every((w) => w * 2 + 2 <= constraints.maxWidth);
+      final columns = fits ? options.length : (pairs ? 2 : 1);
       return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         spacing: 4,
         children: [
-          for (final first in [0, 2])
+          for (var start = 0; start < options.length; start += columns)
             IntrinsicHeight(
               child: Row(
+                mainAxisSize: MainAxisSize.min,
                 spacing: 2,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(child: choice(first, paired: true)),
-                  Expanded(child: choice(first + 1, paired: true)),
+                  for (var i = 0; i < columns; i++)
+                    SizedBox(
+                      width: fits ? widths[start + i] : (constraints.maxWidth + 2) / columns - 2,
+                      child: choice(start + i, first: i == 0, last: i == columns - 1),
+                    ),
                 ],
               ),
             ),
