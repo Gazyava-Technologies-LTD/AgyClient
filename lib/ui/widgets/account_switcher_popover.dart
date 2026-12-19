@@ -236,6 +236,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final summary = formatAccountTierSummary(ctrl.accounts);
+    final email = ctrl.activeAccount.email;
     final heading = Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
       child: Wrap(
@@ -258,20 +259,19 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
           ctrl.authChecked &&
           !ctrl.authStatus.hasValidAuth &&
           !ctrl.loginInProgress)
-        _actionRow(
-          context,
-          icon: Icons.login_rounded,
-          label: ctrl.activeAccount.email.isNotEmpty
-              ? 'Sign in (${ctrl.activeAccount.email})'
-              : 'Sign in with Google',
-          onTap: () {
-            _close();
-            ctrl.startLogin(
-              loginHintEmail: ctrl.activeAccount.email.isNotEmpty
-                  ? ctrl.activeAccount.email
-                  : null,
-            );
-          },
+        Tooltip(
+          message: email,
+          excludeFromSemantics: true,
+          child: _actionRow(
+            context,
+            icon: Icons.login_rounded,
+            label: email.isNotEmpty ? 'Sign in ($email)' : 'Sign in with Google',
+            maxLines: email.isNotEmpty ? 2 : null,
+            onTap: () {
+              _close();
+              ctrl.startLogin(loginHintEmail: email.isNotEmpty ? email : null);
+            },
+          ),
         ),
       _actionRow(
         context,
@@ -292,50 +292,48 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
             widget.onOpenCluster!();
           },
         ),
-      _actionRow(
-        context,
-        icon: Icons.manage_accounts_outlined,
-        label: 'Account settings',
-        onTap: () {
-          _close();
-          widget.onOpenSettings();
-        },
-      ),
     ];
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final scrollTogether =
-            constraints.maxHeight <
-            124 + MediaQuery.textScalerOf(context).scale(110);
-        final choices = _AccountChoices(
-          controller: ctrl,
-          scrollable: !scrollTogether,
-          onSwitchAccount: (id) {
-            _close();
-            ctrl.switchAccount(id);
-          },
-        );
-        final content = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            heading,
-            if (scrollTogether) choices else Flexible(child: choices),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Divider(height: 1),
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  heading,
+                  _AccountChoices(
+                    controller: ctrl,
+                    onSwitchAccount: (id) {
+                      _close();
+                      ctrl.switchAccount(id);
+                    },
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: Divider(height: 1),
+                  ),
+                  ...actions,
+                ],
+              ),
             ),
-            ...actions,
-          ],
-        );
-        return scrollTogether
-            ? SingleChildScrollView(
-                padding: const EdgeInsets.all(8),
-                child: content,
-              )
-            : Padding(padding: const EdgeInsets.all(8), child: content);
-      },
+          ),
+          _actionRow(
+            context,
+            icon: Icons.manage_accounts_outlined,
+            label: 'Account settings',
+            onTap: () {
+              _close();
+              widget.onOpenSettings();
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -344,6 +342,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     required IconData icon,
     required String label,
     required VoidCallback onTap,
+    int? maxLines,
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
@@ -361,6 +360,8 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
               Expanded(
                 child: Text(
                   label,
+                  maxLines: maxLines,
+                  overflow: maxLines == null ? null : TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: scheme.onSurface,
                     fontWeight: FontWeight.w500,
@@ -379,12 +380,10 @@ class _AccountChoices extends StatelessWidget {
   const _AccountChoices({
     required this.controller,
     required this.onSwitchAccount,
-    required this.scrollable,
   });
 
   final AgyController controller;
   final ValueChanged<String> onSwitchAccount;
-  final bool scrollable;
 
   @override
   Widget build(BuildContext context) {
@@ -395,7 +394,7 @@ class _AccountChoices extends StatelessWidget {
     final otherPro = ctrl.proAccounts
         .where((a) => a.id != activeId)
         .firstOrNull;
-    final content = Column(
+    return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -482,7 +481,6 @@ class _AccountChoices extends StatelessWidget {
           ),
       ],
     );
-    return scrollable ? SingleChildScrollView(child: content) : content;
   }
 
   Widget _accountRow(
