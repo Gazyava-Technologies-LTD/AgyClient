@@ -124,25 +124,26 @@ class _InspectorReviewTab extends StatelessWidget {
       reviewTotalRemoved += rf.diff.removedCount;
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _toolbar(
-          context,
-          turns,
-          selectedTurn?.label,
-          allDiffs.length,
-          reviewTotalAdded,
-          reviewTotalRemoved,
-          diffs,
-          allCollapsed,
-        ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final showSidebar =
-                  state._showReviewSidebar && constraints.maxWidth >= 520;
-              return Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final canShowSidebar = constraints.maxWidth >= 520;
+        final showSidebar = state._showReviewSidebar && canShowSidebar;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _toolbar(
+              context,
+              turns,
+              selectedTurn?.label,
+              allDiffs.length,
+              reviewTotalAdded,
+              reviewTotalRemoved,
+              diffs,
+              allCollapsed,
+              canShowSidebar,
+            ),
+            Expanded(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
@@ -156,11 +157,11 @@ class _InspectorReviewTab extends StatelessWidget {
                   ),
                   if (showSidebar) _agentEdits(context, diffs, activeUri),
                 ],
-              );
-            },
-          ),
-        ),
-      ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -173,42 +174,23 @@ class _InspectorReviewTab extends StatelessWidget {
     int reviewTotalRemoved,
     List<FileDiffItem> diffs,
     bool allCollapsed,
+    bool canShowSidebar,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 10, 8),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
       child: Wrap(
-        spacing: 4,
+        spacing: 6,
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           _turnSelector(context, turns, turnLabel, fileCount),
-          if (reviewTotalAdded > 0 || reviewTotalRemoved > 0) ...[
-            const SizedBox(width: 8),
-            Text(
-              '+$reviewTotalAdded',
-              style: textTheme.labelSmall?.copyWith(
-                fontFamily: 'Consolas',
-                fontWeight: FontWeight.w600,
-                color: const Color(0xFF4CAF50),
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+          if (reviewTotalAdded > 0 || reviewTotalRemoved > 0)
+            _InspectorDiffTotals(
+              added: reviewTotalAdded,
+              removed: reviewTotalRemoved,
             ),
-            const SizedBox(width: 4),
-            Text(
-              '-$reviewTotalRemoved',
-              style: textTheme.labelSmall?.copyWith(
-                fontFamily: 'Consolas',
-                fontWeight: FontWeight.w600,
-                color: scheme.error,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-          const SizedBox(width: 8),
           _commitButton(context),
-          const SizedBox(width: 4),
           IconButton(
             tooltip: state._expandAllDiffHunks
                 ? 'Collapse unchanged lines'
@@ -245,22 +227,23 @@ class _InspectorReviewTab extends StatelessWidget {
               color: scheme.onSurfaceVariant,
             ),
           ),
-          IconButton(
-            tooltip: state._showReviewSidebar
-                ? 'Hide Agent Edits sidebar'
-                : 'Show Agent Edits sidebar',
-            visualDensity: VisualDensity.compact,
-            iconSize: 16,
-            onPressed: () => state._update(
-              () => state._showReviewSidebar = !state._showReviewSidebar,
+          if (canShowSidebar)
+            IconButton(
+              tooltip: state._showReviewSidebar
+                  ? 'Hide Agent Edits sidebar'
+                  : 'Show Agent Edits sidebar',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              onPressed: () => state._update(
+                () => state._showReviewSidebar = !state._showReviewSidebar,
+              ),
+              icon: Icon(
+                Icons.view_sidebar_outlined,
+                color: state._showReviewSidebar
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant,
+              ),
             ),
-            icon: Icon(
-              Icons.view_sidebar_outlined,
-              color: state._showReviewSidebar
-                  ? scheme.primary
-                  : scheme.onSurfaceVariant,
-            ),
-          ),
         ],
       ),
     );
@@ -275,7 +258,7 @@ class _InspectorReviewTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 180),
+      constraints: const BoxConstraints(maxWidth: 216),
       child: PopupMenuButton<int?>(
         tooltip: 'Filter changes by turn',
         padding: EdgeInsets.zero,
@@ -297,7 +280,8 @@ class _InspectorReviewTab extends StatelessWidget {
             ),
         ],
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: scheme.surfaceContainer,
             borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
@@ -310,7 +294,7 @@ class _InspectorReviewTab extends StatelessWidget {
                   turnLabel ?? 'Uncommitted',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelSmall?.copyWith(
+                  style: textTheme.labelMedium?.copyWith(
                     color: scheme.onSurface,
                     fontWeight: FontWeight.w600,
                   ),
@@ -334,20 +318,27 @@ class _InspectorReviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Material(
       color: scheme.primary,
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
       clipBehavior: Clip.antiAlias,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           InkWell(
             onTap: () => state._showQuickCommitDialog(context, ctrl),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
-              child: Text(
-                'Commit',
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onPrimary,
-                  fontWeight: FontWeight.w600,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 40),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Align(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Text(
+                    'Commit',
+                    style: textTheme.labelMedium?.copyWith(
+                      color: scheme.onPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -374,11 +365,12 @@ class _InspectorReviewTab extends StatelessWidget {
               PopupMenuItem(value: 'git', child: Text('Open Git panel')),
               PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
             ],
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(5, 5, 7, 5),
+            child: SizedBox(
+              width: 40,
+              height: 40,
               child: Icon(
                 Icons.keyboard_arrow_down_rounded,
-                size: 14,
+                size: 18,
                 color: scheme.onPrimary,
               ),
             ),
@@ -523,7 +515,7 @@ class _InspectorReviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Container(
       width: 196,
-      padding: const EdgeInsets.fromLTRB(4, 2, 10, 12),
+      padding: const EdgeInsets.fromLTRB(4, 2, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -531,7 +523,7 @@ class _InspectorReviewTab extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
             child: Text(
               'Agent Edits',
-              style: textTheme.labelSmall?.copyWith(
+              style: textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
                 fontWeight: FontWeight.w600,
               ),
@@ -545,14 +537,11 @@ class _InspectorReviewTab extends StatelessWidget {
                 final isSelected = d.uri == activeUri;
                 final badge = fileTypeBadge(d.uri, scheme);
                 final relDir = state._relativeDirFor(d.uri, ctrl);
-                final shortDir = relDir.length > 16
-                    ? '…${relDir.substring(relDir.length - 14)}'
-                    : relDir;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: Material(
                     color: isSelected
-                        ? scheme.secondaryContainer.withValues(alpha: 0.7)
+                        ? scheme.secondaryContainer
                         : Colors.transparent,
                     borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
                     clipBehavior: Clip.antiAlias,
@@ -576,40 +565,35 @@ class _InspectorReviewTab extends StatelessWidget {
                             Icon(badge.icon, size: 13, color: badge.color),
                             const SizedBox(width: 6),
                             Expanded(
-                              child: Row(
-                                children: [
-                                  Flexible(
-                                    flex: 2,
-                                    child: Text(
+                              child: Tooltip(
+                                message: fileUriToPath(d.uri),
+                                excludeFromSemantics: true,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
                                       d.displayName,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: textTheme.labelSmall?.copyWith(
+                                      style: textTheme.labelMedium?.copyWith(
                                         color: isSelected
                                             ? scheme.onSecondaryContainer
                                             : scheme.onSurface,
-                                        fontWeight: isSelected
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
                                       ),
                                     ),
-                                  ),
-                                  if (shortDir.isNotEmpty) ...[
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        shortDir,
+                                    if (relDir.isNotEmpty)
+                                      Text(
+                                        relDir,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: textTheme.labelSmall?.copyWith(
-                                          fontSize: 10.5,
-                                          color: scheme.onSurfaceVariant
-                                              .withValues(alpha: 0.7),
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: isSelected
+                                              ? scheme.onSecondaryContainer
+                                              : scheme.onSurfaceVariant,
                                         ),
                                       ),
-                                    ),
                                   ],
-                                ],
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -623,15 +607,12 @@ class _InspectorReviewTab extends StatelessWidget {
                                     ? 'U'
                                     : (isDel ? 'D' : 'M');
                                 final color = isNew
-                                    ? const Color(0xFF4CAF50)
-                                    : (isDel
-                                          ? scheme.error
-                                          : const Color(0xFFE6A23C));
+                                    ? scheme.tertiary
+                                    : (isDel ? scheme.error : scheme.primary);
                                 return Text(
                                   letter,
                                   style: textTheme.labelSmall?.copyWith(
                                     fontFamily: 'Consolas',
-                                    fontSize: 10.5,
                                     fontWeight: FontWeight.w700,
                                     color: color,
                                   ),

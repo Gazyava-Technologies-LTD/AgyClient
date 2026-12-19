@@ -76,37 +76,23 @@ class _InspectorFilesTab extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        Tooltip(
-          message: state._workspaceGrepMode
+        IconButton.filledTonal(
+          tooltip: state._workspaceGrepMode
               ? 'Full-text grep mode (click for filename search)'
               : 'Filename search (click for full-text grep)',
-          child: FilledButton.tonal(
-            onPressed: () => state._update(() {
-              state._workspaceGrepMode = !state._workspaceGrepMode;
-              state._resetWorkspaceSearch();
-            }),
-            style: FilledButton.styleFrom(
-              backgroundColor: state._workspaceGrepMode
-                  ? scheme.primaryContainer
-                  : null,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            ),
-            child: Icon(
-              Icons.text_snippet_outlined,
-              size: 17,
-              color: state._workspaceGrepMode
-                  ? scheme.onPrimaryContainer
-                  : null,
-            ),
-          ),
+          isSelected: state._workspaceGrepMode,
+          onPressed: () => state._update(() {
+            state._workspaceGrepMode = !state._workspaceGrepMode;
+            state._resetWorkspaceSearch();
+          }),
+          icon: const Icon(Icons.text_snippet_outlined, size: 18),
+          selectedIcon: const Icon(Icons.manage_search_rounded, size: 18),
         ),
         const SizedBox(width: 6),
-        FilledButton.tonal(
+        IconButton.filledTonal(
+          tooltip: 'Open folder',
           onPressed: state._pickFolder,
-          style: FilledButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          ),
-          child: const Icon(Icons.folder_open_rounded, size: 17),
+          icon: const Icon(Icons.folder_open_rounded, size: 18),
         ),
       ],
     );
@@ -235,13 +221,17 @@ class _InspectorFilesTab extends StatelessWidget {
                 icon: const Icon(Icons.arrow_upward_rounded),
               ),
             Expanded(
-              child: Text(
-                currentPath,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                  fontFamily: 'Consolas',
+              child: Tooltip(
+                message: currentPath,
+                excludeFromSemantics: true,
+                child: Text(
+                  currentPath,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFamily: 'Consolas',
+                  ),
                 ),
               ),
             ),
@@ -272,10 +262,14 @@ class _InspectorFilesTab extends StatelessWidget {
             ? state._buildFilenameSearchResults(ctrl, searchWorkspaceUri)
             : ctrl.dirEntries.isEmpty
             ? Center(
-                child: Text(
-                  'Open a folder to browse files',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    'Open a folder to browse files',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
                 ),
               )
             : ListView.builder(
@@ -294,16 +288,17 @@ class _InspectorFilesTab extends StatelessWidget {
                     child: ListTile(
                       dense: true,
                       selected: selected,
+                      selectedColor: scheme.onSecondaryContainer,
                       selectedTileColor: scheme.secondaryContainer,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      shape: ExpressiveShape.border(ExpressiveShape.medium),
                       leading: Icon(
                         e.isDirectory
                             ? Icons.folder_rounded
                             : Icons.description_outlined,
                         size: 17,
-                        color: e.isDirectory
+                        color: selected
+                            ? scheme.onSecondaryContainer
+                            : e.isDirectory
                             ? scheme.primary
                             : scheme.onSurfaceVariant,
                       ),
@@ -374,106 +369,151 @@ class _InspectorFilesTab extends StatelessWidget {
 
   Widget _fileTabs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
-      height: 32,
+    final textTheme = Theme.of(context).textTheme;
+    return ColoredBox(
       color: scheme.surfaceContainerLow,
-      child: ListView.builder(
+      child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        itemCount: state._openFileTabs.length,
-        itemBuilder: (context, i) {
-          final tabUri = state._openFileTabs[i];
-          final active = tabUri == ctrl.openedFileUri;
-          return Padding(
-            padding: const EdgeInsets.only(right: 4),
-            child: Material(
-              color: active ? scheme.surfaceContainerHigh : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () => ctrl.openFile(tabUri),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        ctrl.isFileDirty(tabUri)
-                            ? '${p.basename(fileUriToPath(tabUri))} •'
-                            : p.basename(fileUriToPath(tabUri)),
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          fontFamily: 'Consolas',
-                          fontWeight: active
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color: active
-                              ? scheme.onSurface
-                              : scheme.onSurfaceVariant,
-                        ),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          spacing: 4,
+          children: [
+            for (var i = 0; i < state._openFileTabs.length; i++)
+              Builder(
+                builder: (context) {
+                  final tabUri = state._openFileTabs[i];
+                  final fileName = p.basename(fileUriToPath(tabUri));
+                  final active = tabUri == ctrl.openedFileUri;
+                  final dirty = ctrl.isFileDirty(tabUri);
+                  final foreground = active
+                      ? scheme.onSecondaryContainer
+                      : scheme.onSurfaceVariant;
+                  return Semantics(
+                    selected: active,
+                    child: Material(
+                      color: active
+                          ? scheme.secondaryContainer
+                          : scheme.surfaceContainer,
+                      borderRadius: ExpressiveShape.radius(
+                        ExpressiveShape.medium,
                       ),
-                      const SizedBox(width: 4),
-                      InkWell(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: () {
-                          if (ctrl.isFileDirty(tabUri)) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Save changes before closing this tab.',
+                      clipBehavior: Clip.antiAlias,
+                      child: Row(
+                        children: [
+                          Tooltip(
+                            message: fileUriToPath(tabUri),
+                            excludeFromSemantics: true,
+                            child: InkWell(
+                              onTap: () => ctrl.openFile(tabUri),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 180,
+                                  minHeight: 36,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 8),
+                                  child: Align(
+                                    widthFactor: 1,
+                                    heightFactor: 1,
+                                    alignment: AlignmentDirectional.centerStart,
+                                    child: Text(
+                                      dirty ? '$fileName •' : fileName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.labelSmall?.copyWith(
+                                        color: foreground,
+                                        fontWeight:
+                                            active ? FontWeight.w600 : null,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            );
-                            return;
-                          }
-                          state._update(() => state._openFileTabs.removeAt(i));
-                          if (active && state._openFileTabs.isNotEmpty) {
-                            ctrl.openFile(state._openFileTabs.last);
-                          }
-                        },
-                        child: Icon(
-                          Icons.close_rounded,
-                          size: 12,
-                          color: scheme.onSurfaceVariant,
-                        ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Close $fileName',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
+                            ),
+                            iconSize: 14,
+                            color: foreground,
+                            onPressed: () {
+                              if (ctrl.isFileDirty(tabUri)) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Save changes before closing this tab.',
+                                    ),
+                                  ),
+                                );
+                                return;
+                              }
+                              state._update(
+                                () => state._openFileTabs.remove(tabUri),
+                              );
+                              if (active && state._openFileTabs.isNotEmpty) {
+                                ctrl.openFile(state._openFileTabs.last);
+                              }
+                            },
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                },
               ),
-            ),
-          );
-        },
+          ],
+        ),
       ),
     );
   }
 
   Widget _editorToolbar(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      color: scheme.surfaceContainer,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: LayoutBuilder(
-        builder: (context, constraints) => Row(
-          children: [
-            Expanded(
-              child: Text(
-                p.basename(fileUriToPath(ctrl.openedFileUri!)),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  fontFamily: 'Consolas',
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: (constraints.maxWidth - 48).clamp(0, double.infinity),
-              ),
-              child: _editorActions(context),
-            ),
-          ],
+    final theme = Theme.of(context);
+    final filePath = fileUriToPath(ctrl.openedFileUri!);
+    final fileName = Tooltip(
+      message: filePath,
+      excludeFromSemantics: true,
+      child: Text(
+        p.basename(filePath),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: theme.colorScheme.onSurface,
+          fontWeight: FontWeight.w600,
         ),
+      ),
+    );
+    final actions = _editorActions(context);
+    return Container(
+      color: theme.colorScheme.surfaceContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 400 ||
+              MediaQuery.textScalerOf(context).scale(14) >= 21) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [fileName, actions],
+            );
+          }
+          return Row(
+            spacing: 8,
+            children: [
+              Expanded(child: fileName),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: constraints.maxWidth - 112,
+                ),
+                child: actions,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -482,6 +522,8 @@ class _InspectorFilesTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Wrap(
       alignment: WrapAlignment.end,
+      spacing: 2,
+      runSpacing: 2,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (ctrl.openedFileKind == FilePreviewKind.markdown ||
@@ -501,7 +543,6 @@ class _InspectorFilesTab extends StatelessWidget {
                   : 'Preview',
             ),
           ),
-          const SizedBox(width: 4),
         ] else if (ctrl.openedFileKind == FilePreviewKind.text) ...[
           TextButton(
             onPressed: () =>
@@ -512,7 +553,6 @@ class _InspectorFilesTab extends StatelessWidget {
             ),
             child: Text(state._editMode ? 'View' : 'Edit'),
           ),
-          const SizedBox(width: 4),
         ],
         Tooltip(
           message: 'Quote selection or file in chat',
@@ -633,8 +673,9 @@ class _InspectorFilesTab extends StatelessWidget {
                       ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               IconButton(
+                tooltip: 'Close find and replace',
                 visualDensity: VisualDensity.compact,
-                iconSize: 14,
+                iconSize: 16,
                 onPressed: () {
                   state._findCtrl.clear();
                   state._editorCtrl.searchQuery = '';
