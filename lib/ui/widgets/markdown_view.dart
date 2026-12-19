@@ -380,6 +380,8 @@ class AgyMarkdownView extends StatelessWidget {
         ),
         child: Text(
           code,
+          // WidgetSpan already scales its entire child with the paragraph.
+          textScaler: TextScaler.noScaling,
           style: TextStyle(
             fontFamily: kCodeFontFamily,
             fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
@@ -424,17 +426,20 @@ class AgyMarkdownView extends StatelessWidget {
                     ),
                     const SizedBox(width: 3.5),
                   ],
-                  Text(
-                    label,
-                    style: (base ?? const TextStyle()).copyWith(
-                      color: scheme.primary,
-                      fontWeight: isFile
-                          ? FontWeight.w500
-                          : (base?.fontWeight ?? FontWeight.w500),
-                      decoration: isFile
-                          ? TextDecoration.none
-                          : TextDecoration.underline,
-                      decorationColor: scheme.primary.withValues(alpha: 0.5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      textScaler: TextScaler.noScaling,
+                      style: (base ?? const TextStyle()).copyWith(
+                        color: scheme.primary,
+                        fontWeight: isFile
+                            ? FontWeight.w500
+                            : (base?.fontWeight ?? FontWeight.w500),
+                        decoration: isFile
+                            ? TextDecoration.none
+                            : TextDecoration.underline,
+                        decorationColor: scheme.primary.withValues(alpha: 0.5),
+                      ),
                     ),
                   ),
                 ],
