@@ -433,85 +433,78 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 
   Widget _buildAssistantActionBar(BuildContext context, ChatStep step) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final captionStyle = theme.textTheme.labelSmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+    );
+    final timestamp = step.completedAt ?? step.startedAt;
+    final usage = widget.tokenUsage;
+
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          _miniAction(
-            context,
-            icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
-            tooltip: 'Copy response',
-            onTap: () => _copyText(step.text),
+          Wrap(
+            spacing: 2,
+            children: [
+              _miniAction(
+                context,
+                icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+                tooltip: 'Copy response',
+                onTap: () => _copyText(step.text),
+              ),
+              if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
+                _miniAction(
+                  context,
+                  icon: _feedbackGiven == true
+                      ? Icons.thumb_up_rounded
+                      : Icons.thumb_up_outlined,
+                  tooltip: 'Good response',
+                  active: _feedbackGiven == true,
+                  onTap: () {
+                    setState(() => _feedbackGiven = true);
+                    widget.onFeedback!(true);
+                  },
+                ),
+                _miniAction(
+                  context,
+                  icon: _feedbackGiven == false
+                      ? Icons.thumb_down_rounded
+                      : Icons.thumb_down_outlined,
+                  tooltip: 'Bad response',
+                  active: _feedbackGiven == false,
+                  onTap: () {
+                    setState(() => _feedbackGiven = false);
+                    widget.onFeedback!(false);
+                  },
+                ),
+              ],
+              if (widget.onRevertHere != null)
+                _miniAction(
+                  context,
+                  icon: Icons.history_rounded,
+                  tooltip: 'Revert to this step',
+                  onTap: widget.onRevertHere!,
+                ),
+            ],
           ),
-          if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
-            const SizedBox(width: 2),
-            _miniAction(
-              context,
-              icon: _feedbackGiven == true
-                  ? Icons.thumb_up_rounded
-                  : Icons.thumb_up_outlined,
-              tooltip: 'Good response',
-              active: _feedbackGiven == true,
-              onTap: () {
-                setState(() => _feedbackGiven = true);
-                widget.onFeedback!(true);
-              },
-            ),
-            const SizedBox(width: 2),
-            _miniAction(
-              context,
-              icon: _feedbackGiven == false
-                  ? Icons.thumb_down_rounded
-                  : Icons.thumb_down_outlined,
-              tooltip: 'Bad response',
-              active: _feedbackGiven == false,
-              onTap: () {
-                setState(() => _feedbackGiven = false);
-                widget.onFeedback!(false);
-              },
-            ),
-          ],
-          if (widget.onRevertHere != null) ...[
-            const SizedBox(width: 2),
-            _miniAction(
-              context,
-              icon: Icons.history_rounded,
-              tooltip: 'Revert to this step',
-              onTap: widget.onRevertHere!,
-            ),
-          ],
-          if (step.completedAt != null || step.startedAt != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              _relativeAgeLabel(step.completedAt ?? step.startedAt!),
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                  ),
-            ),
-          ],
-          if (step.modelLabel.isNotEmpty) ...[
-            const SizedBox(width: 10),
-            Text(
-              step.modelLabel,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
-                  ),
-            ),
-          ],
-          if (widget.tokenUsage != null && widget.tokenUsage!.hasData) ...[
-            const SizedBox(width: 10),
+          if (timestamp != null)
+            Text(_relativeAgeLabel(timestamp), style: captionStyle),
+          if (step.modelLabel.isNotEmpty)
+            Text(step.modelLabel, style: captionStyle),
+          if (usage != null && usage.hasData)
             Tooltip(
-              message: widget.tokenUsage!.tooltipText,
+              message: usage.tooltipText,
               child: Text(
-                widget.tokenUsage!.compactLabel,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                usage.compactLabel,
+                style: captionStyle?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
-          ],
         ],
       ),
     );
