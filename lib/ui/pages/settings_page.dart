@@ -28,9 +28,7 @@ enum _SettingsPageId {
   account,
 }
 
-/// Full 1:1 Antigravity 2.0 two-column Settings view styled in borderless
-/// Material 3 Expressive (`kequi`): left settings navigation + search + Projects
-/// + Account card, right animated content pane with close (`×`) button.
+/// Navigation stays visible while individual settings pages scroll.
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -96,63 +94,66 @@ class _SettingsPageState extends State<SettingsPage> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Left Settings Navigation Rail (236px, matching Antigravity 2.0)
-        Container(
-          width: 236,
-          color: scheme.surfaceContainerLowest,
-          padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
-          child: _SettingsNavigation(
-            controller: ctrl,
-            activePage: _activePage,
-            selectedProjectId: _selectedProjectId,
-            onSelect: _selectPage,
-          ),
-        ),
-        // Right Settings Content Surface
-        Expanded(
-          child: Material(
-            color: scheme.surface,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
-              children: [
-                AnimatedSwitcher(
-                  duration: ExpressiveMotion.durationFast,
-                  switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                  switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-                  transitionBuilder: (child, anim) => FadeTransition(
-                    opacity: anim,
-                    child: child,
-                  ),
-                  child: KeyedSubtree(
-                    key: ValueKey('$_activePage:$_selectedProjectId'),
-                    child: _buildActivePageContent(ctrl),
-                  ),
-                ),
-                // Top-right Close (`×`) button matching Antigravity 2.0
-                Positioned(
-                  top: 12,
-                  right: 14,
-                  child: Tooltip(
-                    message: 'Close settings (Esc)',
-                    child: IconButton(
-                      onPressed: widget.onBackToChat,
-                      icon: Icon(
-                        Icons.close_rounded,
-                        size: 19,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return ColoredBox(
+      color: scheme.surfaceContainerLow,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            width: 240,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: _SettingsNavigation(
+                controller: ctrl,
+                activePage: _activePage,
+                selectedProjectId: _selectedProjectId,
+                onSelect: _selectPage,
+              ),
             ),
           ),
-        ),
-      ],
+          Expanded(
+            child: Material(
+              color: scheme.surface,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AnimatedSwitcher(
+                    duration: reduceMotion ? Duration.zero : ExpressiveMotion.durationFast,
+                    switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                    switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                    layoutBuilder: (current, previous) => Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        for (final page in previous)
+                          ExcludeFocus(
+                            child: ExcludeSemantics(child: IgnorePointer(child: page)),
+                          ),
+                        ?current,
+                      ],
+                    ),
+                    child: KeyedSubtree(
+                      key: ValueKey('$_activePage:$_selectedProjectId'),
+                      child: _buildActivePageContent(ctrl),
+                    ),
+                  ),
+                  PositionedDirectional(
+                    top: 12,
+                    end: 12,
+                    child: IconButton(
+                      tooltip: 'Close settings (Esc)',
+                      onPressed: widget.onBackToChat,
+                      icon: const Icon(Icons.close_rounded, size: 22),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -351,7 +352,7 @@ class _SettingsPageState extends State<SettingsPage> {
       subtitle: 'Inspect live quota usage and choose your default model.',
       children: [
         if (ctrl.quotaGroups.isNotEmpty) ...[
-          _groupTitle(context, 'Usage & Quotas'),
+          const _SettingsHeading('Usage & Quotas'),
           ExpressiveGroup(
             children: [
               for (final qg in ctrl.quotaGroups)
@@ -402,7 +403,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ],
-        _groupTitle(context, 'Available Models (${ctrl.models.length})'),
+        _SettingsHeading('Available Models (${ctrl.models.length})'),
         if (groups.isEmpty)
           ExpressiveCard(
             color: scheme.surfaceContainerLow,
@@ -470,7 +471,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: 'Environment',
       subtitle: 'Execution targets, Cloud availability, and language_server diagnostics.',
       children: [
-        _groupTitle(context, 'Default Execution Target'),
+        const _SettingsHeading('Default Execution Target'),
         ExpressiveGroup(
           children: [
             ExpressiveGroupTile(
@@ -549,7 +550,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         _settingsActionRow(
           gap: 0,
-          label: _groupTitle(context, 'Language Server Logs (${ctrl.logs.length})'),
+          label: _SettingsHeading('Language Server Logs (${ctrl.logs.length})'),
           action: FilledButton.tonalIcon(
             onPressed: () => _exportSupportLogs(context, ctrl),
             icon: const Icon(Icons.download_rounded, size: 16),
@@ -738,44 +739,44 @@ class _SettingsNavigation extends StatefulWidget {
 }
 
 class _SettingsNavigationState extends State<_SettingsNavigation> {
-  static const _navEntries = <(_SettingsPageId, String, String)>[
+  static const _navEntries = <(_SettingsPageId, IconData, String, String)>[
     (
-      _SettingsPageId.general,
+      _SettingsPageId.general, Icons.tune_rounded,
       'General',
       'permissions interface layout knowledge work software engineering input box voice '
           'terminal sandbox shell command allowlist denylist auto-execution internet access policy '
           'non-workspace file access queue queued messages send message ctrl+enter',
     ),
     (
-      _SettingsPageId.application,
+      _SettingsPageId.application, Icons.apps_rounded,
       'Application',
       'prevent sleep auto-start language_server remote control version server logs updates '
           'notifications wsl ssh connect host backends folder binary path',
     ),
     (
-      _SettingsPageId.appearance,
+      _SettingsPageId.appearance, Icons.palette_outlined,
       'Appearance',
       'theme mode dark light use system dynamic color code font size chat display '
           'thinking blocks tool execution steps context window indicator conversation width',
     ),
     (
-      _SettingsPageId.shortcuts,
+      _SettingsPageId.shortcuts, Icons.keyboard_rounded,
       'Shortcuts',
       'keyboard hotkeys ctrl enter keys shortcuts palette sidebar toggle inspector \\ backslash',
     ),
     (
-      _SettingsPageId.notifications,
+      _SettingsPageId.notifications, Icons.notifications_none_rounded,
       'Notifications',
       'alerts sound agent completed task permission question prompts',
     ),
-    (_SettingsPageId.models, 'Models', 'quota usage gemini claude default'),
+    (_SettingsPageId.models, Icons.auto_awesome_outlined, 'Models', 'quota usage gemini claude default'),
     (
-      _SettingsPageId.environment,
+      _SettingsPageId.environment, Icons.computer_rounded,
       'Environment',
       'local cloud workspace cli default execution target language server logs diagnostics',
     ),
     (
-      _SettingsPageId.browser,
+      _SettingsPageId.browser, Icons.language_rounded,
       'Browser',
       'web subagent headless use ai credits billing',
     ),
@@ -815,7 +816,7 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
         .toList();
     bool matches(String label) => terms.every(label.toLowerCase().contains);
     final filteredNav = _navEntries
-        .where((e) => matches('${e.$2} ${e.$3}'))
+        .where((e) => matches('${e.$3} ${e.$4}'))
         .toList();
     final filteredProjects = shownProjects
         .where((proj) => matches(proj.name))
@@ -827,29 +828,42 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Search settings pill
         Material(
-          color: scheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(999),
-          child: TextField(
-            controller: _searchCtrl,
-            onChanged: (v) => setState(() => _searchQuery = v.trim()),
-            style: Theme.of(context).textTheme.bodySmall,
-            decoration: InputDecoration(
-              hintText: 'Search settings',
-              hintStyle: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: scheme.onSurfaceVariant),
-              prefixIcon: Icon(
-                Icons.search_rounded,
-                size: 16,
-                color: scheme.onSurfaceVariant,
-              ),
-              border: InputBorder.none,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 9,
-              ),
+          color: scheme.surfaceContainerHighest,
+          shape: const StadiumBorder(),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsetsDirectional.fromSTEB(14, 4, 4, 4),
+            child: Row(
+              children: [
+                Icon(Icons.search_rounded, size: 20, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onChanged: (v) => setState(() => _searchQuery = v.trim()),
+                    textAlignVertical: TextAlignVertical.center,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                    decoration: InputDecoration.collapsed(
+                      hintText: 'Search settings',
+                      hintStyle: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                ),
+                if (_searchCtrl.text.isNotEmpty)
+                  IconButton(
+                    constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+                    tooltip: 'Clear search',
+                    onPressed: () {
+                      _searchCtrl.clear();
+                      setState(() => _searchQuery = '');
+                    },
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                  )
+                else
+                  const SizedBox(width: 10),
+              ],
             ),
           ),
         ),
@@ -857,12 +871,22 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
         Expanded(
           child: ListView(
             children: [
+              if (filteredNav.isEmpty && filteredProjects.isEmpty && !showNotInProject)
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    'No settings found',
+                    style: Theme.of(context).textTheme.bodyMedium
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ),
               if (filteredNav.isNotEmpty) ...[
                 _navSectionTitle(context, 'Settings'),
                 for (final entry in filteredNav)
                   _leftNavItem(
                     context,
-                    label: entry.$2,
+                    icon: entry.$2,
+                    label: entry.$3,
                     selected: widget.activePage == entry.$1,
                     onTap: () => widget.onSelect(entry.$1),
                   ),
@@ -873,6 +897,7 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
                 for (final proj in filteredProjects)
                   _leftNavItem(
                     context,
+                    icon: Icons.folder_outlined,
                     label: proj.name,
                     selected:
                         widget.activePage == _SettingsPageId.project &&
@@ -883,6 +908,9 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
                 if (projects.length > 3 && q.isEmpty)
                   _leftNavItem(
                     context,
+                    icon: _showAllProjects
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
                     label: _showAllProjects ? 'Show Less' : 'Show All',
                     muted: true,
                     selected: false,
@@ -896,6 +924,7 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
                 _navSectionTitle(context, 'Not in Project'),
                 _leftNavItem(
                   context,
+                  icon: Icons.forum_outlined,
                   label: 'Conversations',
                   selected: widget.activePage == _SettingsPageId.conversations,
                   onTap: () => widget.onSelect(_SettingsPageId.conversations),
@@ -931,21 +960,21 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
     return Material(
       color: widget.activePage == _SettingsPageId.account
           ? scheme.secondaryContainer
-          : scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+          : scheme.surfaceContainerHighest,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.largeIncreased),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => widget.onSelect(_SettingsPageId.account),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+          padding: const EdgeInsets.all(12),
           child: Row(
             children: [
               CircleAvatar(
-                radius: 15,
+                radius: 18,
                 backgroundColor: scheme.primaryContainer,
                 child: Text(
                   displayName.isNotEmpty
-                      ? displayName.substring(0, 1).toUpperCase()
+                      ? displayName.characters.first.toUpperCase()
                       : 'A',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: scheme.onPrimaryContainer,
@@ -966,13 +995,13 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
                             displayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(fontWeight: FontWeight.w600),
+                            style: Theme.of(context).textTheme.labelLarge,
                           ),
                         ),
                         if (badge.isNotEmpty) ...[
                           const SizedBox(width: 5),
                           Container(
+                            constraints: const BoxConstraints(maxWidth: 72),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 5,
                               vertical: 1,
@@ -983,9 +1012,10 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
                             ),
                             child: Text(
                               badge,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(
-                                    fontSize: 9,
                                     fontWeight: FontWeight.w700,
                                     color: scheme.onPrimaryContainer,
                                   ),
@@ -1000,7 +1030,6 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          fontSize: 10.5,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
@@ -1015,47 +1044,60 @@ class _SettingsNavigationState extends State<_SettingsNavigation> {
   }
 
   Widget _navSectionTitle(BuildContext context, String title) {
+    final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+      padding: const EdgeInsets.fromLTRB(14, 6, 12, 8),
       child: Text(
         title,
-        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
-            ),
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
       ),
     );
   }
 
   Widget _leftNavItem(
     BuildContext context, {
+    required IconData icon,
     required String label,
     required bool selected,
     bool muted = false,
     required VoidCallback onTap,
   }) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final foreground = selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant;
+    return Semantics(
+      selected: selected,
+      button: true,
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        shape: const StadiumBorder(),
         clipBehavior: Clip.antiAlias,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
         child: InkWell(
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    color: selected
-                        ? scheme.onSecondaryContainer
-                        : (muted ? scheme.onSurfaceVariant : scheme.onSurface),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: foreground),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected || muted ? foreground : scheme.onSurface,
+                    ),
                   ),
+                ),
+              ],
             ),
           ),
         ),
@@ -1083,8 +1125,7 @@ class _GeneralSettings extends StatelessWidget {
           'Configure agent execution, queued message delivery, and permissions.',
       children: [
         ..._buildInterfaceLayout(context),
-        _groupTitle(
-          context,
+        const _SettingsHeading(
           'Permissions',
           subtitle:
               'Synced with language_server and ~/.gemini/config/config.json.',
@@ -1103,7 +1144,7 @@ class _GeneralSettings extends StatelessWidget {
   List<Widget> _buildInterfaceLayout(BuildContext context) {
     final settings = ctrl.settings;
     return [
-      _groupTitle(context, 'Interface Layout'),
+      const _SettingsHeading('Interface Layout'),
       Row(
         children: [
           Expanded(
@@ -1336,7 +1377,7 @@ class _GeneralSettings extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final settings = ctrl.settings;
     return [
-      _groupTitle(context, 'Input Box'),
+      const _SettingsHeading('Input Box'),
       ExpressiveGroup(
         children: [
           ExpressiveGroupTile(
@@ -1423,8 +1464,8 @@ class _GeneralSettings extends StatelessWidget {
     return Material(
       color: selected
           ? scheme.secondaryContainer.withValues(alpha: 0.65)
-          : scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+          : scheme.surfaceContainerHighest,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.largeIncreased),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -1649,13 +1690,12 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
         ..._buildRemoteControl(context),
         ..._buildNotifications(context),
         if (Platform.isWindows) ..._buildWsl(context),
-        _groupTitle(
-          context,
+        const _SettingsHeading(
           'Connect over SSH',
           subtitle: 'Hosts discovered in ~/.ssh/config or connect directly by user@host.',
         ),
         _buildSshHostsGroup(context, ctrl, scheme),
-        _groupTitle(context, 'Language Server'),
+        const _SettingsHeading('Language Server'),
         ExpressiveGroup(
           children: [
             _buildServerStatus(context),
@@ -1674,7 +1714,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   List<Widget> _buildGeneral(BuildContext context) {
     final settings = ctrl.settings;
     return [
-      _groupTitle(context, 'General'),
+      const _SettingsHeading('General'),
       ExpressiveGroup(
         children: [
           _switchTile(
@@ -1714,7 +1754,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     }
 
     return [
-      _groupTitle(context, 'Remote Control'),
+      const _SettingsHeading('Remote Control'),
       ExpressiveGroup(
         children: [
           _switchTile(
@@ -1819,7 +1859,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   List<Widget> _buildNotifications(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return [
-      _groupTitle(context, 'Notifications'),
+      const _SettingsHeading('Notifications'),
       ExpressiveGroup(
         children: [
           ExpressiveGroupTile(
@@ -1857,8 +1897,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   List<Widget> _buildWsl(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return [
-      _groupTitle(
-        context,
+      const _SettingsHeading(
         'Windows Subsystem for Linux',
         subtitle: 'Detected local WSL distributions on this machine.',
       ),
@@ -2095,7 +2134,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   List<Widget> _buildVersionAndLogs(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return [
-      _groupTitle(context, 'Version'),
+      const _SettingsHeading('Version'),
       ExpressiveGroup(
         children: [
           ExpressiveGroupTile(
@@ -2770,7 +2809,7 @@ class _AppearanceSettings extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final settings = ctrl.settings;
     return [
-      _groupTitle(context, 'Theme'),
+      const _SettingsHeading('Theme'),
       ExpressiveGroup(
         children: [
           ExpressiveGroupTile(
@@ -2880,7 +2919,7 @@ class _AppearanceSettings extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final settings = ctrl.settings;
     return [
-      _groupTitle(context, 'Chat Display'),
+      const _SettingsHeading('Chat Display'),
       ExpressiveGroup(
         children: [
           _switchTile(
@@ -3058,7 +3097,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
       title: 'Conversations',
       subtitle: 'Settings for conversations outside of projects.',
       children: [
-        _groupTitle(context, 'Customizations'),
+        const _SettingsHeading('Customizations'),
         ExpressiveCard(
           color: scheme.surfaceContainerLow,
           corner: ExpressiveShape.large,
@@ -3130,7 +3169,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
           ),
         ),
         if (skills.isNotEmpty) ...[
-          _groupTitle(context, 'Skills (${skills.length})'),
+          _SettingsHeading('Skills (${skills.length})'),
           ExpressiveGroup(
             children: [
               for (final s in skills)
@@ -3139,7 +3178,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
           ),
         ],
         if (rules.isNotEmpty) ...[
-          _groupTitle(context, 'Rules (${rules.length})'),
+          _SettingsHeading('Rules (${rules.length})'),
           ExpressiveGroup(
             children: [
               for (final r in rules)
@@ -3148,7 +3187,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
           ),
         ],
         if (workflows.isNotEmpty) ...[
-          _groupTitle(context, 'Workflows (${workflows.length})'),
+          _SettingsHeading('Workflows (${workflows.length})'),
           ExpressiveGroup(
             children: [
               for (final w in workflows)
@@ -3790,31 +3829,33 @@ Widget _pageShell(
   required String subtitle,
   required List<Widget> children,
 }) {
-  final scheme = Theme.of(context).colorScheme;
+  final theme = Theme.of(context);
   return ListView(
-    padding: const EdgeInsets.fromLTRB(36, 26, 48, 36),
+    // Leave the close button its own gutter, including while scrolling.
+    padding: const EdgeInsetsDirectional.fromSTEB(32, 18, 60, 32),
     children: [
       Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
+          constraints: const BoxConstraints(maxWidth: 700),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                title,
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.3,
-                    ),
+              Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: theme.textTheme.emphasized(theme.textTheme.headlineMedium),
+                ),
               ),
               const SizedBox(height: 4),
               Text(
                 subtitle,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
-              const SizedBox(height: 20),
+              if (children.isNotEmpty && children.first is! _SettingsHeading)
+                const SizedBox(height: 20),
               ...children,
             ],
           ),
@@ -3824,32 +3865,43 @@ Widget _pageShell(
   );
 }
 
-Widget _groupTitle(BuildContext context, String title, {String? subtitle}) {
-  final scheme = Theme.of(context).colorScheme;
-  return Padding(
-    padding: const EdgeInsets.only(top: 16, bottom: 8),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          title,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+class _SettingsHeading extends StatelessWidget {
+  const _SettingsHeading(this.title, {this.subtitle});
+
+  final String title;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 20, bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w600,
-                color: scheme.onSurface,
+                color: theme.colorScheme.primary,
               ),
-        ),
-        if (subtitle != null) ...[
-          const SizedBox(height: 2),
-          Text(
-            subtitle,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+            ),
           ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 Widget _inlinePillToggle(
