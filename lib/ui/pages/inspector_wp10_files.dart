@@ -1,7 +1,165 @@
 part of 'inspector_panel.dart';
 
+typedef _FileTreeRow = ({WorkspaceEntry? entry, String directory, int depth});
+
+class _WorkspaceFileTree extends ChangeNotifier {
+  _WorkspaceFileTree(this.rootUri, this._generation);
+
+  // The pane can be removed while the same workspace remains open.
+  static final _trees = Expando<_WorkspaceFileTree>();
+
+  static String? _workspaceRoot(AgyController ctrl) {
+    final workspace = ctrl.settings.activeWorkspaceUri;
+    return workspace != null && workspace.isNotEmpty
+        ? workspace
+        : ctrl.currentDirUri;
+  }
+
+  static _WorkspaceFileTree? forController(AgyController ctrl) {
+    final root = _workspaceRoot(ctrl);
+    if (root == null) {
+      _trees[ctrl] = null;
+      return null;
+    }
+    final cached = _trees[ctrl];
+    if (cached != null && cached.isCurrent(ctrl)) return cached;
+    return _trees[ctrl] = _WorkspaceFileTree(root, ctrl.workspaceGeneration);
+  }
+
+  final String rootUri;
+  final int _generation;
+  final _children = <String, List<WorkspaceEntry>>{};
+  final _expanded = <String>{};
+  final _requests = <String, Object>{};
+  final _failed = <String>{};
+  bool refreshing = false;
+
+  bool isCurrent(AgyController ctrl) =>
+      ctrl.workspaceGeneration == _generation &&
+      _workspaceRoot(ctrl) == rootUri;
+
+  bool isExpanded(String uri) => _expanded.contains(uri);
+  bool isLoading(String uri) => _requests.containsKey(uri);
+  bool hasFailed(String uri) => _failed.contains(uri);
+
+  bool needsRootLoad(AgyController ctrl) =>
+      ctrl.currentDirUri != rootUri &&
+      ctrl.serverStatus.isRunning &&
+      !_children.containsKey(rootUri) &&
+      !hasFailed(rootUri) &&
+      !isLoading(rootUri) &&
+      !refreshing;
+
+  List<_FileTreeRow> rows(AgyController ctrl) {
+    final root = ctrl.currentDirUri == rootUri
+        ? ctrl.dirEntries
+        : _children[rootUri] ?? const <WorkspaceEntry>[];
+    final rows = <_FileTreeRow>[];
+    final ancestors = <String>{rootUri};
+
+    void addChildren(
+      String directory,
+      List<WorkspaceEntry> entries,
+      int depth,
+    ) {
+      for (final entry in entries) {
+        rows.add((entry: entry, directory: directory, depth: depth));
+        if (!entry.isDirectory ||
+            !isExpanded(entry.uri) ||
+            !ancestors.add(entry.uri)) {
+          continue;
+        }
+        final children = _children[entry.uri];
+        if (children == null || children.isEmpty) {
+          rows.add((entry: null, directory: entry.uri, depth: depth + 1));
+        } else {
+          addChildren(entry.uri, children, depth + 1);
+        }
+        ancestors.remove(entry.uri);
+      }
+    }
+
+    addChildren(rootUri, root, 0);
+    return rows;
+  }
+
+  void openEntry(AgyController ctrl, WorkspaceEntry entry) {
+    if (!isCurrent(ctrl)) return;
+    if (!entry.isDirectory) {
+      ctrl.openFile(entry.uri);
+      return;
+    }
+    if (!_expanded.remove(entry.uri)) {
+      _expanded.add(entry.uri);
+      load(ctrl, entry.uri);
+    }
+    notifyListeners();
+  }
+
+  Future<void> load(AgyController ctrl, String directory) async {
+    if (!isCurrent(ctrl) ||
+        !ctrl.serverStatus.isRunning ||
+        _children.containsKey(directory) ||
+        isLoading(directory)) {
+      return;
+    }
+    final request = Object();
+    _requests[directory] = request;
+    _failed.remove(directory);
+    notifyListeners();
+    try {
+      final response = await ctrl.rpc('ReadDir', {
+        'uri': directory,
+        'userInitiated': true,
+      });
+      if (!isCurrent(ctrl) || _requests[directory] != request) return;
+      _children[directory] =
+          (response['entries'] as List? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .map(WorkspaceEntry.fromJson)
+              .where((entry) => entry.uri.isNotEmpty && entry.uri != directory)
+              .toList()
+            ..sort((left, right) {
+              if (left.isDirectory != right.isDirectory) {
+                return left.isDirectory ? -1 : 1;
+              }
+              return left.name.toLowerCase().compareTo(
+                right.name.toLowerCase(),
+              );
+            });
+    } catch (error) {
+      if (!isCurrent(ctrl) || _requests[directory] != request) return;
+      reportCaughtError('WORKSPACE_TREE_READ_DIR', error, null, 'DEBUG');
+      _failed.add(directory);
+    } finally {
+      if (_requests[directory] == request) {
+        _requests.remove(directory);
+        if (isCurrent(ctrl)) notifyListeners();
+      }
+    }
+  }
+
+  Future<void> refresh(AgyController ctrl) async {
+    if (!isCurrent(ctrl) || !ctrl.serverStatus.isRunning || refreshing) return;
+    _children.clear();
+    _expanded.clear();
+    _requests.clear();
+    _failed.clear();
+    refreshing = true;
+    notifyListeners();
+    try {
+      await ctrl.loadDirectory(rootUri);
+    } finally {
+      refreshing = false;
+      if (isCurrent(ctrl)) notifyListeners();
+    }
+  }
+}
+
 class _InspectorFilesTab extends StatelessWidget {
   const _InspectorFilesTab(this.ctrl, this.state);
+
+  static const _treeIndent = 14.0;
 
   final AgyController ctrl;
   final _InspectorPanelState state;
@@ -12,29 +170,49 @@ class _InspectorFilesTab extends StatelessWidget {
       ctrl.workspaceChanges,
       ctrl.conversationChanges,
       ctrl.settingsChanges,
+      ctrl.serverChanges,
     ]),
-    builder: (context, _) => _buildContent(context),
+    builder: (context, _) {
+      final tree = _WorkspaceFileTree.forController(ctrl);
+      if (tree == null) return _buildContent(context, null);
+      if (tree.needsRootLoad(ctrl)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted && tree.needsRootLoad(ctrl)) {
+            tree.load(ctrl, tree.rootUri);
+          }
+        });
+      }
+      return ListenableBuilder(
+        listenable: tree,
+        builder: (context, _) => _buildContent(context, tree),
+      );
+    },
   );
 
-  Widget _buildContent(BuildContext context) {
+  Widget _buildContent(BuildContext context, _WorkspaceFileTree? tree) {
+    final scheme = Theme.of(context).colorScheme;
     final searchScope = state._currentFileSearchScope(ctrl);
     final searchRequest = state._workspaceSearchRequest;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _directoryToolbar(context, tree),
+          const SizedBox(height: 4),
           _searchBar(context),
+          const SizedBox(height: 4),
           if (state._workspaceGrepMode &&
               (state._grepSearching || state._grepHits.isNotEmpty)) ...[
-            const SizedBox(height: 6),
             _grepResults(context, searchRequest, searchScope),
+            Divider(height: 1, color: scheme.outlineVariant),
           ],
-          ..._directoryToolbar(context, searchScope),
-          const SizedBox(height: 6),
-          _directoryEntries(context, searchRequest, searchScope),
+          _directoryEntries(context, tree),
           if (ctrl.openedFileUri != null) ...[
-            const SizedBox(height: 10),
+            Divider(
+              height: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.65),
+            ),
             _editorPane(context),
           ],
         ],
@@ -45,39 +223,23 @@ class _InspectorFilesTab extends StatelessWidget {
   Widget _searchBar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Row(
+      spacing: 4,
       children: [
         Expanded(
-          child: Material(
-            color: scheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(999),
-            child: TextField(
-              controller: state._searchCtrl,
-              onChanged: (_) => state._update(state._resetWorkspaceSearch),
-              onSubmitted: (q) => state._runWorkspaceSearch(ctrl, q),
-              style: Theme.of(context).textTheme.bodySmall,
-              textAlignVertical: TextAlignVertical.center,
-              decoration: InputDecoration(
-                hintText: state._workspaceGrepMode
-                    ? 'Grep text across workspace…'
-                    : 'Search workspace files…',
-                prefixIcon: Icon(
-                  state._workspaceGrepMode
-                      ? Icons.manage_search_rounded
-                      : Icons.search_rounded,
-                  size: 17,
-                ),
-                border: InputBorder.none,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-            ),
+          child: AgySearchField(
+            controller: state._searchCtrl,
+            focusNode: state._searchFocusNode,
+            hintText: state._workspaceGrepMode
+                ? 'Grep text across workspace…'
+                : 'Search workspace files…',
+            icon: state._workspaceGrepMode
+                ? Icons.manage_search_rounded
+                : Icons.search_rounded,
+            onChanged: (_) => state._update(state._resetWorkspaceSearch),
+            onSubmitted: (q) => state._runWorkspaceSearch(ctrl, q),
           ),
         ),
-        const SizedBox(width: 6),
-        IconButton.filledTonal(
+        IconButton(
           tooltip: state._workspaceGrepMode
               ? 'Full-text grep mode (click for filename search)'
               : 'Filename search (click for full-text grep)',
@@ -86,14 +248,12 @@ class _InspectorFilesTab extends StatelessWidget {
             state._workspaceGrepMode = !state._workspaceGrepMode;
             state._resetWorkspaceSearch();
           }),
-          icon: const Icon(Icons.text_snippet_outlined, size: 18),
-          selectedIcon: const Icon(Icons.manage_search_rounded, size: 18),
-        ),
-        const SizedBox(width: 6),
-        IconButton.filledTonal(
-          tooltip: 'Open folder',
-          onPressed: state._pickFolder,
-          icon: const Icon(Icons.folder_open_rounded, size: 18),
+          icon: const Icon(Icons.text_snippet_outlined, size: 16),
+          selectedIcon: Icon(
+            Icons.text_snippet_rounded,
+            size: 16,
+            color: scheme.primary,
+          ),
         ),
       ],
     );
@@ -107,223 +267,315 @@ class _InspectorFilesTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 150),
-      child: Material(
-        color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-        clipBehavior: Clip.antiAlias,
-        child: state._grepSearching
-            ? const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(12),
-                  child: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
+      child: state._grepSearching
+          ? const Center(
+              heightFactor: 1,
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
-              )
-            : ListView.builder(
-                shrinkWrap: true,
-                itemCount: state._grepHits.length,
-                itemBuilder: (context, idx) {
-                  final hit = state._grepHits[idx];
-                  return ListTile(
-                    dense: true,
-                    visualDensity: VisualDensity.compact,
-                    leading: Icon(
-                      hit.isDefinition
-                          ? Icons.data_object_rounded
-                          : Icons.subdirectory_arrow_right_rounded,
-                      size: 14,
-                      color: hit.isDefinition
-                          ? scheme.primary
-                          : scheme.onSurfaceVariant,
-                    ),
-                    title: Text(
-                      '${hit.relativePath}:${hit.lineNumber}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        fontFamily: kCodeFontFamily,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    subtitle: Text(
-                      hit.lineText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        fontFamily: kCodeFontFamily,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    onTap: () {
-                      if (state._isCurrentWorkspaceSearch(
-                        searchRequest,
-                        searchScope,
-                      )) {
-                        ctrl.openFile(
-                          '${pathToFileUri(hit.filePath)}#L${hit.lineNumber}',
-                        );
-                      }
-                    },
-                  );
-                },
               ),
-      ),
+            )
+          : ListView.builder(
+              shrinkWrap: true,
+              itemCount: state._grepHits.length,
+              itemBuilder: (context, idx) {
+                final hit = state._grepHits[idx];
+                return ListTile(
+                  dense: true,
+                  visualDensity: VisualDensity.compact,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  leading: hit.isDefinition
+                      ? Icon(
+                          Icons.data_object_rounded,
+                          size: 15,
+                          color: scheme.primary,
+                        )
+                      : AgyFileIcon(hit.filePath, size: 15),
+                  title: Text(
+                    '${hit.relativePath}:${hit.lineNumber}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    hit.lineText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  onTap: () {
+                    if (state._isCurrentWorkspaceSearch(
+                      searchRequest,
+                      searchScope,
+                    )) {
+                      ctrl.openFile(
+                        '${pathToFileUri(hit.filePath)}#L${hit.lineNumber}',
+                      );
+                    }
+                  },
+                );
+              },
+            ),
     );
   }
 
-  List<Widget> _directoryToolbar(
-    BuildContext context,
-    (AgyController, int, String?, String?) searchScope,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    final currentPath = ctrl.currentDirUri != null
-        ? fileUriToPath(ctrl.currentDirUri!)
-        : '';
-    final parentDir = currentPath.isNotEmpty ? p.dirname(currentPath) : '';
-    final canGoUp = parentDir.isNotEmpty && parentDir != currentPath;
-    return [
-      if (currentPath.isNotEmpty) ...[
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                tooltip: 'Previous file',
-                onPressed: ctrl.canNavigateFileBack
-                    ? ctrl.navigateFileBack
-                    : null,
-                icon: const Icon(Icons.arrow_back_rounded),
-              ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                tooltip: 'Next file',
-                onPressed: ctrl.canNavigateFileForward
-                    ? ctrl.navigateFileForward
-                    : null,
-                icon: const Icon(Icons.arrow_forward_rounded),
-              ),
-            ],
-            if (canGoUp)
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                tooltip: 'Parent folder',
-                onPressed: () {
-                  if (searchScope == state._currentFileSearchScope(ctrl)) {
-                    ctrl.loadDirectory(pathToFileUri(parentDir));
-                  }
-                },
-                icon: const Icon(Icons.arrow_upward_rounded),
-              ),
-            Expanded(
-              child: Tooltip(
-                message: currentPath,
-                excludeFromSemantics: true,
-                child: Text(
-                  currentPath,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontFamily: kCodeFontFamily,
-                  ),
-                ),
+  Widget _directoryToolbar(BuildContext context, _WorkspaceFileTree? tree) {
+    final theme = Theme.of(context);
+    final rootPath = tree == null ? '' : fileUriToPath(tree.rootUri);
+    final name = p.basename(rootPath);
+    return Row(
+      spacing: 2,
+      children: [
+        const SizedBox(width: 4),
+        if (tree != null)
+          AgyFileIcon(rootPath, isDirectory: true, expanded: true),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Tooltip(
+            message: tree == null ? 'Workspace' : rootPath,
+            excludeFromSemantics: true,
+            child: Text(
+              name.isEmpty ? 'Workspace' : name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onSurface,
+                fontWeight: FontWeight.w600,
               ),
             ),
-          ],
+          ),
+        ),
+        if (ctrl.canNavigateFileBack || ctrl.canNavigateFileForward) ...[
+          IconButton(
+            tooltip: 'Previous file',
+            iconSize: 16,
+            onPressed: ctrl.canNavigateFileBack ? ctrl.navigateFileBack : null,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          IconButton(
+            tooltip: 'Next file',
+            iconSize: 16,
+            onPressed: ctrl.canNavigateFileForward
+                ? ctrl.navigateFileForward
+                : null,
+            icon: const Icon(Icons.arrow_forward_rounded),
+          ),
+        ],
+        IconButton(
+          tooltip: 'Refresh workspace files',
+          iconSize: 16,
+          onPressed:
+              tree != null && ctrl.serverStatus.isRunning && !tree.refreshing
+              ? () => tree.refresh(ctrl)
+              : null,
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+        IconButton(
+          tooltip: 'Open folder',
+          iconSize: 16,
+          onPressed: state._pickFolder,
+          icon: const Icon(Icons.folder_open_outlined),
         ),
       ],
-    ];
+    );
   }
 
-  Widget _directoryEntries(
-    BuildContext context,
-    int searchRequest,
-    (AgyController, int, String?, String?) searchScope,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
+  Widget _directoryEntries(BuildContext context, _WorkspaceFileTree? tree) {
     final searchWorkspaceUri = state._workspaceGrepMode
         ? null
         : state._filenameSearchWorkspaceUri;
     return Expanded(
       flex: ctrl.openedFileUri == null ? 1 : 4,
-      child: Material(
-        color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-        clipBehavior: Clip.antiAlias,
-        child:
-            searchWorkspaceUri != null &&
-                searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
-            ? state._buildFilenameSearchResults(ctrl, searchWorkspaceUri)
-            : ctrl.dirEntries.isEmpty
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    'Open a folder to browse files',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
+      child:
+          searchWorkspaceUri != null &&
+              searchWorkspaceUri == ctrl.settings.activeWorkspaceUri
+          ? state._buildFilenameSearchResults(ctrl, searchWorkspaceUri)
+          : tree == null
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'Open a folder to browse files',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            )
+          : _workspaceTree(context, tree),
+    );
+  }
+
+  Widget _workspaceTree(BuildContext context, _WorkspaceFileTree tree) {
+    if (tree.refreshing ||
+        tree.isLoading(tree.rootUri) ||
+        tree.needsRootLoad(ctrl)) {
+      return const Center(
+        child: SizedBox.square(
+          dimension: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    final rows = tree.rows(ctrl);
+    if (rows.isEmpty) {
+      return Center(child: _directoryStatus(context, tree, tree.rootUri));
+    }
+    return ListView.builder(
+      key: PageStorageKey((tree.rootUri, tree._generation)),
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      itemCount: rows.length,
+      itemBuilder: (context, index) {
+        final row = rows[index];
+        final depth = row.depth.clamp(0, 12);
+        final indent = _treeIndent * depth;
+        final entry = row.entry;
+        final item = entry == null
+            ? Padding(
+                padding: EdgeInsetsDirectional.fromSTEB(indent + 24, 4, 6, 4),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: _directoryStatus(context, tree, row.directory),
                 ),
               )
-            : ListView.builder(
-                padding: const EdgeInsets.all(6),
-                itemCount: ctrl.dirEntries.length,
-                itemBuilder: (context, i) {
-                  final e = ctrl.dirEntries[i];
-                  final selected = e.uri == ctrl.openedFileUri;
-                  return GestureDetector(
-                    onSecondaryTapDown: (d) => state._showFileContextMenu(
-                      context,
-                      ctrl,
-                      e,
-                      d.globalPosition,
+            : _treeEntry(context, tree, entry, indent);
+        if (depth == 0) return item;
+        final guide = Theme.of(context).colorScheme.outlineVariant;
+        return Stack(
+          children: [
+            item,
+            for (var level = 0; level < depth; level++)
+              PositionedDirectional(
+                start: 12 + _treeIndent * level,
+                top: 0,
+                bottom: 0,
+                width: 1,
+                child: IgnorePointer(
+                  child: ColoredBox(color: guide.withValues(alpha: 0.62)),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _directoryStatus(
+    BuildContext context,
+    _WorkspaceFileTree tree,
+    String directory,
+  ) {
+    final theme = Theme.of(context);
+    if (tree.hasFailed(directory)) {
+      return TextButton(
+        onPressed: () => tree.load(ctrl, directory),
+        child: const Text('Could not load folder · Retry'),
+      );
+    }
+    return Text(
+      tree.isLoading(directory)
+          ? 'Loading…'
+          : !ctrl.serverStatus.isRunning
+          ? 'Start language server to browse files'
+          : 'No files in this folder',
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+
+  Widget _treeEntry(
+    BuildContext context,
+    _WorkspaceFileTree tree,
+    WorkspaceEntry entry,
+    double indent,
+  ) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final selected = entry.uri == ctrl.openedFileUri;
+    final expanded = entry.isDirectory && tree.isExpanded(entry.uri);
+    void openEntry() {
+      if (identical(state.widget.controller, ctrl) &&
+          state.widget.activeTab == InspectorTab.files) {
+        tree.openEntry(ctrl, entry);
+      }
+    }
+
+    return Semantics(
+      key: ValueKey(entry.uri),
+      expanded: entry.isDirectory ? expanded : null,
+      selected: selected,
+      child: Tooltip(
+        message: fileUriToPath(entry.uri),
+        excludeFromSemantics: true,
+        child: Material(
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: openEntry,
+            onSecondaryTapUp: (details) => state._showFileContextMenu(
+              context,
+              entry,
+              details.globalPosition,
+              expanded: expanded,
+              onOpen: openEntry,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 27),
+              child: Padding(
+                padding: EdgeInsetsDirectional.fromSTEB(indent + 5, 3, 6, 3),
+                child: Row(
+                  spacing: 5,
+                  children: [
+                    SizedBox.square(
+                      dimension: 14,
+                      child: entry.isDirectory
+                          ? Icon(
+                              expanded
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.keyboard_arrow_right_rounded,
+                              size: 15,
+                              color: selected
+                                  ? scheme.onSecondaryContainer
+                                  : scheme.onSurfaceVariant,
+                            )
+                          : null,
                     ),
-                    child: ListTile(
-                      dense: true,
-                      selected: selected,
-                      selectedColor: scheme.onSecondaryContainer,
-                      selectedTileColor: scheme.secondaryContainer,
-                      shape: ExpressiveShape.border(ExpressiveShape.medium),
-                      leading: Icon(
-                        e.isDirectory
-                            ? Icons.folder_rounded
-                            : Icons.description_outlined,
-                        size: 17,
-                        color: selected
-                            ? scheme.onSecondaryContainer
-                            : e.isDirectory
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
-                      ),
-                      title: Text(
-                        e.name,
+                    AgyFileIcon(
+                      entry.uri,
+                      isDirectory: entry.isDirectory,
+                      expanded: expanded,
+                      size: 15,
+                    ),
+                    Expanded(
+                      child: Text(
+                        entry.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: selected
+                              ? scheme.onSecondaryContainer
+                              : scheme.onSurface,
+                        ),
                       ),
-                      onTap: () {
-                        if (searchScope !=
-                            state._currentFileSearchScope(ctrl)) {
-                          return;
-                        }
-                        if (e.isDirectory) {
-                          ctrl.loadDirectory(e.uri);
-                        } else {
-                          ctrl.openFile(e.uri);
-                        }
-                      },
                     ),
-                  );
-                },
+                  ],
+                ),
               ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -332,38 +584,33 @@ class _InspectorFilesTab extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Expanded(
       flex: 6,
-      child: Material(
-        color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            if (state._openFileTabs.length > 1) _fileTabs(context),
-            _editorToolbar(context),
-            if (ctrl.openedFileConflict != null)
-              TextButton.icon(
-                onPressed: () => state._compareFileConflict(ctrl),
-                icon: const Icon(Icons.warning_amber_rounded, size: 16),
-                label: const Text('File changed on disk · Compare'),
-              ),
-            if (state._fileFindOpen) _findBar(context),
-            Expanded(
-              child: Row(
-                children: [
-                  Expanded(child: _fileContent(context)),
-                  if (state._splitFileUri != null &&
-                      state._splitFileUri != ctrl.openedFileUri) ...[
-                    VerticalDivider(
-                      width: 1,
-                      color: scheme.outlineVariant.withValues(alpha: 0.35),
-                    ),
-                    Expanded(child: _splitFile(context)),
-                  ],
-                ],
-              ),
+      child: Column(
+        children: [
+          if (state._openFileTabs.length > 1) _fileTabs(context),
+          _editorToolbar(context),
+          if (ctrl.openedFileConflict != null)
+            TextButton.icon(
+              onPressed: () => state._compareFileConflict(ctrl),
+              icon: const Icon(Icons.warning_amber_rounded, size: 16),
+              label: const Text('File changed on disk · Compare'),
             ),
-          ],
-        ),
+          if (state._fileFindOpen) _findBar(context),
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(child: _fileContent(context)),
+                if (state._splitFileUri != null &&
+                    state._splitFileUri != ctrl.openedFileUri) ...[
+                  VerticalDivider(
+                    width: 1,
+                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
+                  Expanded(child: _splitFile(context)),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -375,7 +622,7 @@ class _InspectorFilesTab extends StatelessWidget {
       color: scheme.surfaceContainerLow,
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: Row(
           spacing: 4,
           children: [
@@ -394,9 +641,9 @@ class _InspectorFilesTab extends StatelessWidget {
                     child: Material(
                       color: active
                           ? scheme.secondaryContainer
-                          : scheme.surfaceContainer,
+                          : Colors.transparent,
                       borderRadius: ExpressiveShape.radius(
-                        ExpressiveShape.medium,
+                        ExpressiveShape.small,
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: Row(
@@ -409,7 +656,7 @@ class _InspectorFilesTab extends StatelessWidget {
                               child: ConstrainedBox(
                                 constraints: const BoxConstraints(
                                   maxWidth: 180,
-                                  minHeight: 36,
+                                  minHeight: 30,
                                 ),
                                 child: Padding(
                                   padding: const EdgeInsets.only(left: 8),
@@ -423,8 +670,9 @@ class _InspectorFilesTab extends StatelessWidget {
                                       overflow: TextOverflow.ellipsis,
                                       style: textTheme.labelSmall?.copyWith(
                                         color: foreground,
-                                        fontWeight:
-                                            active ? FontWeight.w600 : null,
+                                        fontWeight: active
+                                            ? FontWeight.w600
+                                            : null,
                                       ),
                                     ),
                                   ),
@@ -436,8 +684,8 @@ class _InspectorFilesTab extends StatelessWidget {
                             tooltip: 'Close $fileName',
                             visualDensity: VisualDensity.compact,
                             constraints: const BoxConstraints.tightFor(
-                              width: 36,
-                              height: 36,
+                              width: 30,
+                              height: 30,
                             ),
                             iconSize: 14,
                             color: foreground,
@@ -491,11 +739,17 @@ class _InspectorFilesTab extends StatelessWidget {
     );
     final actions = _editorActions(context);
     return Container(
-      color: theme.colorScheme.surfaceContainer,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: theme.colorScheme.outlineVariant.withValues(alpha: 0.60),
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth < 400 ||
+          if (constraints.maxWidth < 320 ||
               MediaQuery.textScalerOf(context).scale(14) >= 21) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -508,7 +762,7 @@ class _InspectorFilesTab extends StatelessWidget {
               Expanded(child: fileName),
               ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: constraints.maxWidth - 112,
+                  maxWidth: constraints.maxWidth - 84,
                 ),
                 child: actions,
               ),

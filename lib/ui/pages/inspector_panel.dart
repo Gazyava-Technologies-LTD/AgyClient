@@ -11,13 +11,15 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
-import '../theme.dart' show kCodeFontFamily;
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/account_harness_panel.dart';
+import '../widgets/agy_search_field.dart';
 import '../widgets/ansi_terminal_view.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/dialog_lifecycle.dart';
 import '../widgets/editor_tools.dart';
+import '../widgets/file_icon.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
@@ -106,6 +108,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final CodeEditingController _editorCtrl = CodeEditingController();
   final FocusNode _editorFocusNode = FocusNode();
   final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   final TextEditingController _findCtrl = TextEditingController();
   final FocusNode _findFocusNode = FocusNode();
   final TextEditingController _replaceCtrl = TextEditingController();
@@ -214,6 +217,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
+    _searchFocusNode.dispose();
     _findCtrl.dispose();
     _findFocusNode.dispose();
     _replaceCtrl.dispose();
@@ -340,10 +344,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   Future<void> _showFileContextMenu(
     BuildContext context,
-    AgyController ctrl,
     WorkspaceEntry entry,
-    Offset globalPos,
-  ) async {
+    Offset globalPos, {
+    required bool expanded,
+    required VoidCallback onOpen,
+  }) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
@@ -359,14 +364,20 @@ class _InspectorPanelState extends State<InspectorPanel> {
           value: 'open',
           child: Row(
             children: [
-              Icon(
-                entry.isDirectory
-                    ? Icons.folder_open_rounded
-                    : Icons.description_outlined,
+              AgyFileIcon(
+                entry.uri,
+                isDirectory: entry.isDirectory,
+                expanded: true,
                 size: 15,
               ),
               const SizedBox(width: 8),
-              const Text('Open'),
+              Text(
+                !entry.isDirectory
+                    ? 'Open'
+                    : expanded
+                    ? 'Collapse folder'
+                    : 'Expand folder',
+              ),
             ],
           ),
         ),
@@ -392,12 +403,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
         ),
       ],
     );
+    if (!context.mounted) return;
     if (action == 'open') {
-      if (entry.isDirectory) {
-        await ctrl.loadDirectory(entry.uri);
-      } else {
-        await ctrl.openFile(entry.uri);
-      }
+      onOpen();
     } else if (action == 'copy_path') {
       await Clipboard.setData(ClipboardData(text: fsPath));
       if (context.mounted) {
@@ -441,7 +449,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -498,7 +506,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
       final foreground = active
           ? scheme.onSecondaryContainer
           : scheme.onSurfaceVariant;
-      final radius = ExpressiveShape.radius(ExpressiveShape.large);
+      final radius = ExpressiveShape.radius(ExpressiveShape.small);
       return Expanded(
         child: Semantics(
           selected: active,
@@ -512,11 +520,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
             child: InkWell(
               onTap: () => setState(() => _swarmSubTab = index),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 40),
+                constraints: const BoxConstraints(minHeight: 30),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
-                    vertical: 6,
+                    vertical: 4,
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -547,23 +555,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainer,
-              borderRadius: ExpressiveShape.radius(
-                ExpressiveShape.largeIncreased,
-              ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              spacing: 3,
-              children: [
-                subPill(0, Icons.memory_rounded, 'Account Cluster'),
-                subPill(1, Icons.hub_outlined, 'Swarm Board'),
-              ],
-            ),
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+          child: Row(
+            spacing: 4,
+            children: [
+              subPill(0, Icons.memory_rounded, 'Account Cluster'),
+              subPill(1, Icons.hub_outlined, 'Swarm Board'),
+            ],
           ),
         ),
         Expanded(
@@ -592,7 +590,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
         widget.activeTab == InspectorTab.diffs;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      padding: const EdgeInsets.fromLTRB(8, 3, 5, 3),
       child: Row(
         spacing: 4,
         children: [
@@ -601,12 +599,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 ? Row(
                     spacing: 4,
                     children: [
-                      Expanded(
+                      Flexible(
                         child: ListenableBuilder(
                           listenable: ctrl.workspaceChanges,
                           builder: (context, _) => _headerTabPill(
                             context,
                             icon: Icons.description_outlined,
+                            filePath: ctrl.openedFileUri,
                             label: ctrl.openedFileUri != null
                                 ? p.basename(fileUriToPath(ctrl.openedFileUri!))
                                 : 'Open File',
@@ -616,7 +615,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           ),
                         ),
                       ),
-                      Expanded(
+                      Flexible(
                         child: _headerTabPill(
                           context,
                           icon: Icons.difference_outlined,
@@ -632,11 +631,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   )
                 : Row(
                     children: [
-                      ExpressiveIconBadge(
-                        icon: tabIcon,
-                        size: 32,
-                        iconSize: 18,
-                        accent: ExpressiveAccent.secondary,
+                      Icon(
+                        tabIcon,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -687,6 +685,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     required String label,
     required bool selected,
     required VoidCallback onTap,
+    String? filePath,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final foreground = selected
@@ -698,8 +697,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
         message: label,
         excludeFromSemantics: true,
         child: Material(
-          color: selected ? scheme.secondaryContainer : scheme.surfaceContainer,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
           animationDuration: MediaQuery.disableAnimationsOf(context)
               ? Duration.zero
               : ExpressiveMotion.durationFast,
@@ -707,14 +706,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
           child: InkWell(
             onTap: onTap,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 40),
+              constraints: const BoxConstraints(minHeight: 30),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   spacing: 6,
                   children: [
-                    Icon(icon, size: 16, color: foreground),
-                    Expanded(
+                    if (filePath != null)
+                      AgyFileIcon(filePath, size: 15)
+                    else
+                      Icon(icon, size: 15, color: foreground),
+                    Flexible(
                       child: Text(
                         label,
                         maxLines: 1,
@@ -945,20 +948,40 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ? resultPath
             : p.join(workspacePath, resultPath);
         final uri = pathToFileUri(path);
-        return ListTile(
-          dense: true,
-          leading: const Icon(Icons.description_outlined, size: 17),
-          title: Text(
-            p.basename(path),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            p.relative(path, from: workspacePath),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+        final theme = Theme.of(context);
+        return InkWell(
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
           onTap: () => ctrl.openFile(uri),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            child: Row(
+              spacing: 8,
+              children: [
+                AgyFileIcon(path, size: 15),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        p.basename(path),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      Text(
+                        p.relative(path, from: workspacePath),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -1635,6 +1658,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
   ) async {
     if (_gitBusy) return;
     final generation = ctrl.workspaceGeneration;
+    final workspace = ctrl.settings.activeWorkspaceUri;
+    bool isCurrent() =>
+        mounted &&
+        identical(widget.controller, ctrl) &&
+        generation == ctrl.workspaceGeneration &&
+        workspace == ctrl.settings.activeWorkspaceUri;
     setState(() => _gitBusy = true);
     ({bool ok, String output}) res;
     try {
@@ -1644,9 +1673,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
     }
     if (!mounted) return;
     setState(() => _gitBusy = false);
-    if (generation != ctrl.workspaceGeneration) return;
+    if (!isCurrent()) return;
     await _refreshGitMeta(ctrl);
-    if (context.mounted) {
+    if (isCurrent() && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1714,7 +1743,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
         content: TextField(
           controller: nameCtrl,
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'feature/my-branch'),
+          decoration: agyFieldDecoration(dCtx, hintText: 'feature/my-branch'),
           onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
         ),
         actions: [
