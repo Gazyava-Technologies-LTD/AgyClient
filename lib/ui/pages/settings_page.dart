@@ -3703,14 +3703,16 @@ Widget _choiceGroup(
       ? Duration.zero
       : ExpressiveMotion.durationFast;
 
-  Widget choice(int index) {
+  Widget choice(int index, {bool paired = false}) {
     final (value, label) = options[index];
     final active = selected == value;
     const outer = Radius.circular(24);
     const inner = Radius.circular(6);
     final shape = BorderRadiusDirectional.horizontal(
-      start: active || index == 0 ? outer : inner,
-      end: active || index == options.length - 1 ? outer : inner,
+      start: active || index == 0 || (paired && index.isEven) ? outer : inner,
+      end: active || index == options.length - 1 || (paired && index.isOdd)
+          ? outer
+          : inner,
     );
     return Semantics(
       selected: active,
@@ -3741,6 +3743,7 @@ Widget _choiceGroup(
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (active) ...[
               const Icon(Icons.check_rounded, size: 16),
@@ -3753,10 +3756,46 @@ Widget _choiceGroup(
     );
   }
 
-  return Wrap(
+  final group = Wrap(
     spacing: 2,
     runSpacing: 4,
     children: [for (var index = 0; index < options.length; index++) choice(index)],
+  );
+  if (options.length != 4) return group;
+
+  // Avoid leaving a single width option on a new line in a narrow dialog.
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final scaler = MediaQuery.textScalerOf(context);
+      final direction = Directionality.of(context);
+      final labelsWidth = options.fold<double>(
+        0,
+        (sum, option) => sum + TextPainter.computeWidth(
+          text: TextSpan(text: option.$2, style: theme.textTheme.labelLarge),
+          textScaler: scaler,
+          textDirection: direction,
+        ),
+      );
+      // The check occupies the same width as the inactive button's padding.
+      final rowWidth = labelsWidth + 36 * options.length + 2 * (options.length - 1);
+      if (rowWidth <= constraints.maxWidth) return group;
+      return Column(
+        spacing: 4,
+        children: [
+          for (final first in [0, 2])
+            IntrinsicHeight(
+              child: Row(
+                spacing: 2,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: choice(first, paired: true)),
+                  Expanded(child: choice(first + 1, paired: true)),
+                ],
+              ),
+            ),
+        ],
+      );
+    },
   );
 }
 
