@@ -16,10 +16,7 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 
 [Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [Nix](#nix-and-nixos) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
-  <img src="docs/images/review-light.png" width="100%" alt="Repultion showing a conversation about stale search results alongside the proposed Dart changes and regression test">
-</picture>
+<img src="docs/images/review-dark.png" width="100%" alt="Repultion in dark mode showing the Atlas search conversation beside the proposed fix and regression test in Review">
 
 <sub>Review a change one hunk at a time, with the conversation beside it.</sub>
 
@@ -160,12 +157,13 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to re
 
 ## Screenshots
 
-<table>
-<tr>
-<td width="50%"><img src="docs/images/files-light.png" alt="Light theme with the project tree and search.dart open beside the conversation"><br><sub><b>Files</b> · Browse the project and read the changed code beside the chat.</sub></td>
-<td width="50%"><img src="docs/images/settings-dark.png" alt="Dark theme showing the layout selector and permissions for the terminal, files and network"><br><sub><b>Settings</b> · Choose a layout and control access to files, commands and the network.</sub></td>
-</tr>
-</table>
+**Files** · Expand folders and inspect the changed code beside the conversation.
+
+![Dark mode with the Atlas project tree expanded and search.dart open in the editor](docs/images/files-dark.png)
+
+**Settings** · Choose a layout and control access to files, commands and the network.
+
+![General settings in dark mode showing the layout selector, terminal sandbox and access permissions](docs/images/settings-dark.png)
 
 <sub>Captured from the Flutter UI with a sample project and simulated agent responses.</sub>
 
