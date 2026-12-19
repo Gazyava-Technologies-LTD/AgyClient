@@ -315,7 +315,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             child: Material(
               color: scheme.surfaceContainerLow,
               borderRadius: ExpressiveShape.radius(
-                _thinkingExpanded ? ExpressiveShape.large : ExpressiveShape.full,
+                _thinkingExpanded ? 10 : 7,
               ),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
@@ -559,7 +559,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           insetPadding: const EdgeInsets.all(24),
           child: Material(
             color: scheme.surfaceContainerLow,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
             clipBehavior: Clip.antiAlias,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
@@ -668,7 +668,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     return Material(
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        borderRadius: ExpressiveShape.radius(10),
         side: BorderSide(
           color: scheme.outlineVariant.withValues(alpha: 0.35),
         ),
@@ -758,7 +758,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.large,
+      corner: 10,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -806,7 +806,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.large,
+      corner: 10,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
@@ -893,7 +893,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       color: step.waitingForInteraction
           ? scheme.primaryContainer.withValues(alpha: 0.45)
           : scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      borderRadius: ExpressiveShape.radius(10),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1052,7 +1052,7 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
     final qs = _questions;
     return ExpressiveCard(
       color: scheme.surfaceContainer,
-      corner: ExpressiveShape.large,
+      corner: 10,
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1236,7 +1236,7 @@ class _ToolPillHeader extends StatelessWidget {
                     ),
                     decoration: BoxDecoration(
                       color: scheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
                       step.subtitle,
@@ -1263,7 +1263,7 @@ class _ToolPillHeader extends StatelessWidget {
                       color: step.exitCode == 0
                           ? scheme.tertiaryContainer
                           : scheme.errorContainer,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
                       'exit ${step.exitCode}',
