@@ -1,8 +1,7 @@
-import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
-import '../theme.dart' show kCodeFontFamily;
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 
 class TerminalPage extends StatefulWidget {
   const TerminalPage({super.key, required this.controller});
@@ -15,6 +14,7 @@ class TerminalPage extends StatefulWidget {
 
 class _TerminalPageState extends State<TerminalPage> {
   final TextEditingController _cmdCtrl = TextEditingController();
+  final FocusNode _commandFocus = FocusNode();
   final ScrollController _scrollCtrl = ScrollController();
 
   static final RegExp _ansiEscapeRe = RegExp(
@@ -24,28 +24,40 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   void dispose() {
     _cmdCtrl.dispose();
+    _commandFocus.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _sendLine() async {
-    final active = widget.controller.activeTerminal;
+    final ctrl = widget.controller;
+    final active = ctrl.activeTerminal;
     if (active == null) return;
     final line = _cmdCtrl.text;
     _cmdCtrl.clear();
-    await widget.controller.sendTerminalInput(active.terminalId, '$line\r\n');
+    _commandFocus.requestFocus();
+    await ctrl.sendTerminalInput(active.terminalId, '$line\r\n');
+    if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
+      if (mounted &&
+          identical(widget.controller, ctrl) &&
+          ctrl.activeTerminal?.terminalId == active.terminalId &&
+          _scrollCtrl.hasClients) {
         _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
       }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([ctrl.terminalChanges, ctrl.serverChanges]),
+      listenable: Listenable.merge([
+        ctrl.terminalChanges,
+        ctrl.serverChanges,
+        ctrl.settingsChanges,
+      ]),
       builder: (context, _) => _buildTerminal(context, ctrl),
     );
   }
@@ -69,16 +81,16 @@ class _TerminalPageState extends State<TerminalPage> {
           child: active == null
               ? Center(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(20),
+                    padding: const EdgeInsets.all(12),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const ExpressiveIconBadge(
-                          icon: Icons.terminal_rounded,
-                          size: 56,
-                          iconSize: 28,
+                        Icon(
+                          Icons.terminal_rounded,
+                          size: 28,
+                          color: scheme.onSurfaceVariant,
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 8),
                         Text(
                           'No active terminal sessions',
                           textAlign: TextAlign.center,
@@ -99,7 +111,7 @@ class _TerminalPageState extends State<TerminalPage> {
               : Container(
                   width: double.infinity,
                   color: scheme.surfaceContainerLowest,
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(8),
                   child: SingleChildScrollView(
                     controller: _scrollCtrl,
                     child: SelectableText(
@@ -111,11 +123,10 @@ class _TerminalPageState extends State<TerminalPage> {
         ),
         if (active != null)
           Container(
-            margin: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-            padding: const EdgeInsetsDirectional.fromSTEB(12, 4, 4, 4),
+            padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 8, 4),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              border: Border(top: Divider.createBorderSide(context)),
             ),
             child: Row(
               children: [
@@ -126,16 +137,19 @@ class _TerminalPageState extends State<TerminalPage> {
                     color: scheme.primary,
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: TextField(
                     controller: _cmdCtrl,
+                    focusNode: _commandFocus,
+                    textAlignVertical: TextAlignVertical.center,
+                    // Retain focus after the input action submits the command.
+                    onEditingComplete: () {},
                     onSubmitted: (_) => _sendLine(),
                     style: codeStyle,
-                    decoration: const InputDecoration(
+                    decoration: agyFieldDecoration(
+                      context,
                       hintText: 'Type command and press Enter…',
-                      border: InputBorder.none,
-                      isDense: true,
                     ),
                   ),
                 ),
@@ -154,13 +168,16 @@ class _TerminalPageState extends State<TerminalPage> {
   Widget _buildToolbar(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final active = ctrl.activeTerminal;
-    return ColoredBox(
-      color: scheme.surfaceContainerLow,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        border: Border(bottom: Divider.createBorderSide(context)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final create = FilledButton.tonalIcon(
+            final create = TextButton.icon(
               onPressed: ctrl.serverStatus.isRunning
                   ? () => ctrl.createTerminal()
                   : null,
@@ -170,15 +187,16 @@ class _TerminalPageState extends State<TerminalPage> {
             final interrupt = active == null
                 ? null
                 : TextButton.icon(
-                    onPressed: () => ctrl.sendTerminalInput(
-                      active.terminalId,
-                      '\x03',
-                    ),
+                    onPressed: () =>
+                        ctrl.sendTerminalInput(active.terminalId, '\x03'),
                     icon: const Icon(Icons.cancel_outlined, size: 16),
                     label: const Text('Ctrl+C'),
                   );
             if (ctrl.terminals.isEmpty) {
-              return Align(alignment: AlignmentDirectional.centerStart, child: create);
+              return Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: create,
+              );
             }
 
             final sessions = SingleChildScrollView(
@@ -190,6 +208,8 @@ class _TerminalPageState extends State<TerminalPage> {
                       padding: const EdgeInsetsDirectional.only(end: 6),
                       child: InputChip(
                         selected: terminal.terminalId == active?.terminalId,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         tooltip: terminal.title,
                         label: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 200),
@@ -199,15 +219,18 @@ class _TerminalPageState extends State<TerminalPage> {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        onSelected: (_) => ctrl.selectTerminal(terminal.terminalId),
-                        onDeleted: () => ctrl.closeTerminal(terminal.terminalId),
+                        onSelected: (_) =>
+                            ctrl.selectTerminal(terminal.terminalId),
+                        onDeleted: () =>
+                            ctrl.closeTerminal(terminal.terminalId),
                       ),
                     ),
                 ],
               ),
             );
 
-            final compact = constraints.maxWidth <
+            final compact =
+                constraints.maxWidth <
                 184 + MediaQuery.textScalerOf(context).scale(220);
             if (compact) {
               return Column(
