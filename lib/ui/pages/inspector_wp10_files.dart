@@ -143,7 +143,7 @@ class _InspectorFilesTab extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -152,7 +152,7 @@ class _InspectorFilesTab extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -230,7 +230,7 @@ class _InspectorFilesTab extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                   ),
                 ),
               ),
@@ -850,7 +850,7 @@ class _InspectorFilesTab extends StatelessWidget {
                     minLines: null,
                     textAlignVertical: TextAlignVertical.top,
                     style: TextStyle(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontSize: ctrl.settings.codeFontSize - 0.5,
                       height: 1.45,
                     ),
@@ -877,7 +877,7 @@ class _InspectorFilesTab extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(fontFamily: 'Consolas'),
+                      ?.copyWith(fontFamily: kCodeFontFamily),
                 ),
               ),
               InkWell(
@@ -984,7 +984,7 @@ class _NotebookCell extends StatelessWidget {
             'In [${execCount ?? ' '}]',
             style: textTheme.labelSmall?.copyWith(
               color: scheme.primary,
-              fontFamily: 'Consolas',
+              fontFamily: kCodeFontFamily,
             ),
           ),
           const SizedBox(height: 4),
@@ -996,7 +996,7 @@ class _NotebookCell extends StatelessWidget {
                 brightness: Theme.of(context).brightness,
                 language: 'python',
                 baseStyle: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize - 0.5,
                   height: 1.4,
                 ),
@@ -1014,7 +1014,7 @@ class _NotebookCell extends StatelessWidget {
               SelectableText(
                 outText.toString().trimRight(),
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize - 1,
                   color: scheme.onSurfaceVariant,
                   height: 1.35,
@@ -1024,7 +1024,7 @@ class _NotebookCell extends StatelessWidget {
               SelectableText(
                 errText.toString().trimRight(),
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize - 1,
                   color: scheme.error,
                   height: 1.35,

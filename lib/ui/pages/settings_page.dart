@@ -255,7 +255,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       child: Text(
                         r.$2,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontFamily: 'Consolas',
+                              fontFamily: kCodeFontFamily,
                               fontWeight: FontWeight.w600,
                             ),
                       ),
@@ -1462,7 +1462,7 @@ class _GeneralSettings extends StatelessWidget {
                   InputChip(
                     label: Text(
                       item,
-                      style: textTheme.labelSmall?.copyWith(fontFamily: 'Consolas'),
+                      style: textTheme.labelSmall?.copyWith(fontFamily: kCodeFontFamily),
                     ),
                     onDeleted: () =>
                         onChanged(items.where((x) => x != item).toList()),
@@ -1644,7 +1644,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontFamily: 'Consolas',
+                                fontFamily: kCodeFontFamily,
                                 color: scheme.onSurfaceVariant,
                               ),
                         ),
@@ -1825,7 +1825,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontFamily: 'Consolas',
+                          fontFamily: kCodeFontFamily,
                           color: scheme.onSurfaceVariant,
                         ),
                   ),
@@ -1875,7 +1875,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontFamily: 'Consolas',
+                          fontFamily: kCodeFontFamily,
                           color: scheme.onSurfaceVariant,
                         ),
                   ),
@@ -1955,7 +1955,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                   '2.39.0',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                       ),
                 ),
               ],
@@ -2123,7 +2123,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                   child: Text(
                     host,
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontFamily: 'Consolas',
+                          fontFamily: kCodeFontFamily,
                           fontWeight: FontWeight.w600,
                         ),
                   ),
@@ -3853,7 +3853,7 @@ Widget _logsCard(BuildContext context, AgyController ctrl) {
         child: SelectableText(
           ctrl.logs.isEmpty ? 'No logs yet.' : ctrl.logs.join('\n'),
           style: TextStyle(
-            fontFamily: 'Consolas',
+            fontFamily: kCodeFontFamily,
             fontSize: 11.5,
             height: 1.4,
             color: scheme.onSurfaceVariant,

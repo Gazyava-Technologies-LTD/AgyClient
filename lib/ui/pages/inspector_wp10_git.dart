@@ -374,7 +374,7 @@ class _InspectorGitTab extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(fontFamily: 'Consolas'),
+                          ?.copyWith(fontFamily: kCodeFontFamily),
                     ),
                   ),
                   IconButton(
@@ -635,7 +635,7 @@ class _InspectorGitTab extends StatelessWidget {
                       Text(
                         cm.hash,
                         style: textTheme.labelSmall?.copyWith(
-                          fontFamily: 'Consolas',
+                          fontFamily: kCodeFontFamily,
                           color: scheme.primary,
                           fontWeight: FontWeight.w600,
                         ),
@@ -740,7 +740,7 @@ class _InspectorGitTab extends StatelessWidget {
                                         .labelSmall
                                         ?.copyWith(
                                           color: scheme.onSurfaceVariant,
-                                          fontFamily: 'Consolas',
+                                          fontFamily: kCodeFontFamily,
                                         ),
                                   ),
                                 ],

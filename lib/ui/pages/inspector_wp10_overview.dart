@@ -405,7 +405,7 @@ class _InspectorOverviewTab extends StatelessWidget {
                                               ? task.codeOrOutput
                                               : task.text,
                                           style: const TextStyle(
-                                            fontFamily: 'Consolas',
+                                            fontFamily: kCodeFontFamily,
                                             fontSize: 12,
                                           ),
                                         ),

@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
 
 class WorkspacePage extends StatefulWidget {
   const WorkspacePage({super.key, required this.controller});
@@ -506,7 +507,7 @@ class _WorkspaceEditor extends StatelessWidget {
                         minLines: null,
                         textAlignVertical: TextAlignVertical.top,
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          fontFamily: 'Consolas',
+                          fontFamily: kCodeFontFamily,
                           fontSize: ctrl.settings.codeFontSize,
                           height: 1.45,
                         ),

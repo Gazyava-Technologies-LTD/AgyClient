@@ -5,6 +5,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 
 /// Compact, Antigravity 2.0 1:1 collapsible group of intermediate agent work
@@ -421,7 +422,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                   child: SelectableText(
                     line,
                     style: TextStyle(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontSize: widget.codeFontSize - 1,
                       height: 1.38,
                       color: line.startsWith('+ ')
@@ -467,7 +468,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                           : '\$ ${step.text}',
                       maxLines: 2,
                       style: TextStyle(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         fontSize: widget.codeFontSize - 1,
                         color: scheme.onSurface,
                       ),
@@ -497,7 +498,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 child: SelectableText(
                   outputText,
                   style: TextStyle(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontSize: widget.codeFontSize - 1,
                     height: 1.4,
                     color: scheme.onSurfaceVariant,
@@ -609,7 +610,7 @@ class _CompactStepHeader extends StatelessWidget {
                             !hasCommandSummary) ||
                         step.kind == ChatStepKind.viewFile ||
                         step.kind == ChatStepKind.codeAction
-                    ? 'Consolas'
+                    ? kCodeFontFamily
                     : null,
                 color: step.kind == ChatStepKind.runCommand && hasCommandSummary
                     ? scheme.onSurfaceVariant
@@ -715,7 +716,7 @@ class _CompactStepHeader extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                     color: part.startsWith('+')
                         ? const Color(0xFF4CAF50)

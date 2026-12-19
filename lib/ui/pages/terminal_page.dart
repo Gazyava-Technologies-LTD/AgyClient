@@ -2,6 +2,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
+import '../theme.dart' show kCodeFontFamily;
 
 class TerminalPage extends StatefulWidget {
   const TerminalPage({super.key, required this.controller});
@@ -54,8 +55,8 @@ class _TerminalPageState extends State<TerminalPage> {
     final scheme = theme.colorScheme;
     final active = ctrl.activeTerminal;
     final codeStyle = theme.textTheme.bodyMedium?.copyWith(
-      fontFamily: 'Consolas',
-      fontFamilyFallback: const ['Liberation Mono', 'monospace'],
+      fontFamily: kCodeFontFamily,
+      fontFamilyFallback: const ['monospace'],
       fontSize: ctrl.settings.codeFontSize,
       height: 1.4,
       color: scheme.onSurface,

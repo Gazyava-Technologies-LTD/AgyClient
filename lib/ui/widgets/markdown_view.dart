@@ -6,6 +6,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart' show launchSafeExternalUri;
+import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 import 'rich_renderers.dart';
 
@@ -380,7 +381,7 @@ class AgyMarkdownView extends StatelessWidget {
         child: Text(
           code,
           style: TextStyle(
-            fontFamily: 'Consolas',
+            fontFamily: kCodeFontFamily,
             fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
             height: 1.3,
             fontWeight: base?.fontWeight ?? FontWeight.w500,
@@ -790,7 +791,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
                   'mermaid',
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -817,7 +818,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
               child: SelectableText(
                 widget.source,
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: widget.codeFontSize,
                   height: 1.5,
                   color: scheme.onSurface,
@@ -1125,7 +1126,7 @@ class _MarkdownCodeBlock extends StatelessWidget {
                   block.language.isEmpty ? 'code' : block.language,
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1143,7 +1144,7 @@ class _MarkdownCodeBlock extends StatelessWidget {
                 brightness: Theme.of(context).brightness,
                 language: block.language.toLowerCase(),
                 baseStyle: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize,
                   height: 1.5,
                   color: scheme.onSurface,

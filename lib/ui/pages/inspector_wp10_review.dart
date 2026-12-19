@@ -612,7 +612,7 @@ class _InspectorReviewTab extends StatelessWidget {
                                 return Text(
                                   letter,
                                   style: textTheme.labelSmall?.copyWith(
-                                    fontFamily: 'Consolas',
+                                    fontFamily: kCodeFontFamily,
                                     fontWeight: FontWeight.w700,
                                     color: color,
                                   ),

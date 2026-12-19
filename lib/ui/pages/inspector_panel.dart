@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
 import '../widgets/account_harness_panel.dart';
 import '../widgets/ansi_terminal_view.dart';
 import '../widgets/chat_composer_shortcuts.dart';
@@ -1999,7 +2000,7 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
             Text(
               '>',
               style: TextStyle(
-                fontFamily: 'Consolas',
+                fontFamily: kCodeFontFamily,
                 fontWeight: FontWeight.w700,
                 color: scheme.primary,
               ),
@@ -2016,7 +2017,7 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
                 },
                 onSubmitted: (_) => _send(),
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: widget.controller.settings.codeFontSize - 0.5,
                 ),
                 decoration: const InputDecoration(

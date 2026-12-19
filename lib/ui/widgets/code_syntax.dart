@@ -7,6 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../theme.dart' show kCodeFontFamily;
+
 // =============================================================================
 // 1. Lightweight Native Syntax Highlighter (VS Code Dark+ / Light+ palette)
 // =============================================================================
@@ -144,7 +146,7 @@ List<TextSpan> highlightCodeLine(
   String language = '',
 }) {
   final pal = _SyntaxPalette.of(brightness);
-  final style = (baseStyle ?? const TextStyle(fontFamily: 'Consolas')).copyWith(
+  final style = (baseStyle ?? const TextStyle(fontFamily: kCodeFontFamily)).copyWith(
     color: pal.plain,
   );
   if (line.isEmpty) return [TextSpan(text: '', style: style)];
@@ -934,7 +936,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 Text(
                   '+${_diff.addedCount}',
                   style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                     color: const Color(0xFF4CAF50),
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -945,7 +947,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 Text(
                   '-${_diff.removedCount}',
                   style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                     color: scheme.error,
                     fontFeatures: const [FontFeature.tabularFigures()],
@@ -1080,7 +1082,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   fontSize: 10,
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   color: scheme.onSurfaceVariant,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -1232,14 +1234,14 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
         ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
         : const Color(0xFFFEE2E2);
     final gutterStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
       height: 1.45,
       color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
       height: 1.45,
     );
@@ -1398,14 +1400,14 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     final hiEnd = widget.highlightEndLine ?? hiStart;
 
     final gutterStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
       height: 1.45,
       color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
       height: 1.45,
     );
@@ -1838,7 +1840,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (longest.isEmpty) return 0.0;
     final baseStyle = DefaultTextStyle.of(context).style.merge(
           TextStyle(
-            fontFamily: 'Consolas',
+            fontFamily: kCodeFontFamily,
             fontSize: widget.fontSize,
             height: 1.45,
           ),
@@ -1976,7 +1978,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   Text(
                     '+${f.diff.addedCount}',
                     style: textTheme.labelSmall?.copyWith(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontWeight: FontWeight.w600,
                       color: const Color(0xFF4CAF50),
                       fontFeatures: const [FontFeature.tabularFigures()],
@@ -1987,7 +1989,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   Text(
                     '-${f.diff.removedCount}',
                     style: textTheme.labelSmall?.copyWith(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontWeight: FontWeight.w600,
                       color: scheme.error,
                       fontFeatures: const [FontFeature.tabularFigures()],
@@ -2104,7 +2106,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   fontSize: 10,
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   color: scheme.onSurfaceVariant,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -2384,14 +2386,14 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
         : const Color(0xFFFEE2E2);
     final gutterStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
       height: 1.45,
       color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
       height: 1.45,
     );

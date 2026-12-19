@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
 import '../widgets/code_syntax.dart';
@@ -2739,7 +2740,7 @@ class _TurnFilesChangedCard extends StatelessWidget {
                             '+${turnChanges.added}',
                             style: Theme.of(context).textTheme.labelMedium
                                 ?.copyWith(
-                                  fontFamily: 'Consolas',
+                                  fontFamily: kCodeFontFamily,
                                   fontWeight: FontWeight.w600,
                                   color: const Color(0xFF4CAF50),
                                   fontFeatures: const [
@@ -2751,7 +2752,7 @@ class _TurnFilesChangedCard extends StatelessWidget {
                             '-${turnChanges.removed}',
                             style: Theme.of(context).textTheme.labelMedium
                                 ?.copyWith(
-                                  fontFamily: 'Consolas',
+                                  fontFamily: kCodeFontFamily,
                                   fontWeight: FontWeight.w600,
                                   color: scheme.error,
                                   fontFeatures: const [
@@ -2903,7 +2904,7 @@ class _TurnChangedFileRow extends StatelessWidget {
               Text(
                 '+${entry.added}',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontWeight: FontWeight.w600,
                   color: const Color(0xFF4CAF50),
                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -2913,7 +2914,7 @@ class _TurnChangedFileRow extends StatelessWidget {
               Text(
                 '-${entry.removed}',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontWeight: FontWeight.w600,
                   color: scheme.error,
                   fontFeatures: const [FontFeature.tabularFigures()],

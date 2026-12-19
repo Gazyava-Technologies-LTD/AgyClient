@@ -6,6 +6,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
 import 'markdown_view.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
@@ -870,7 +871,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 child: SelectableText(
                   step.codeOrOutput,
                   style: TextStyle(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontSize: widget.codeFontSize - 0.5,
                     height: 1.45,
                     color: scheme.onSurfaceVariant,
@@ -918,7 +919,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 child: SelectableText(
                   step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
                   style: TextStyle(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontSize: widget.codeFontSize - 0.5,
                     height: 1.45,
                     color: scheme.onSurface,
@@ -1202,7 +1203,7 @@ class _ToolPillHeader extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       color: scheme.onSurfaceVariant,
                     ),
                   ),

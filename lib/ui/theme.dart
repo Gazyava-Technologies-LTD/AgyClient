@@ -1,6 +1,8 @@
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
+const kCodeFontFamily = 'Roboto Mono';
+
 const int kAgyDefaultSeedArgb = 0xFF1A73E8;
 
 const kAgySeedPalette = [

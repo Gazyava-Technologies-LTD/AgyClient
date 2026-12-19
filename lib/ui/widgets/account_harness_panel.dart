@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/account_harness.dart';
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
 import 'markdown_view.dart';
 
 /// Multi-account parallel compute harness panel ("Repultion Cluster").
@@ -1221,7 +1222,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.labelSmall?.copyWith(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -1282,7 +1283,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.labelSmall?.copyWith(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
