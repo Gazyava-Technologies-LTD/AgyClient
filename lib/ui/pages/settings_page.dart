@@ -1605,6 +1605,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                     ),
                     const SizedBox(width: 8),
                     FilledButton.tonal(
+                      style: FilledButton.styleFrom(visualDensity: VisualDensity.standard),
                       onPressed: () {
                         final trimmed = draft.deviceName.text.trim();
                         if (trimmed.isNotEmpty) {
@@ -3394,6 +3395,7 @@ class _AccountSettings extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               FilledButton.tonal(
+                style: FilledButton.styleFrom(visualDensity: VisualDensity.standard),
                 onPressed: () => ctrl.submitAuthCode(_authCodeCtrl.text),
                 child: const Text('Submit'),
               ),

@@ -130,6 +130,8 @@ void main() {
     final search = find.widgetWithText(TextField, 'Search settings');
     final input = find.descendant(of: search, matching: find.byType(EditableText));
     final icon = find.byIcon(Icons.search_rounded);
+    final hint = find.text('Search settings');
+    expect(tester.getCenter(hint).dy, closeTo(tester.getCenter(icon).dy, 1));
     expect(tester.getCenter(input).dy, closeTo(tester.getCenter(icon).dy, 1));
     await tester.enterText(search, 'application');
     await tester.pumpAndSettle();
@@ -140,7 +142,7 @@ void main() {
     final save = find.widgetWithText(FilledButton, 'Save');
     expect(tester.getCenter(field).dy, closeTo(tester.getCenter(save).dy, 1));
     expect(tester.getSize(field).height, closeTo(tester.getSize(save).height, 1));
-  });
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets('Stacked settings align across rows at 2x', (tester) async {
     await _pumpPage(tester, size: const Size(920, 620), scale: 2);

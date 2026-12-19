@@ -65,6 +65,9 @@ ThemeData buildAgyTheme({
     navigationBarTheme: components.navigationBar,
     listTileTheme: components.listTile,
     inputDecorationTheme: components.inputDecoration.copyWith(
+      // Desktop density otherwise subtracts 8 px from single-line fields,
+      // shifting the baseline even in a collapsed search decoration.
+      visualDensity: VisualDensity.standard,
       filled: false,
       border: InputBorder.none,
       enabledBorder: InputBorder.none,
