@@ -386,8 +386,8 @@ class _SwarmPanelState extends State<SwarmPanel> {
 
   Color _stateColor(String state, ColorScheme scheme) {
     return switch (state.toLowerCase()) {
-      'working' || 'running' || 'active' => const Color(0xFF4CAF50),
-      'waiting' || 'idle' => const Color(0xFFE6A23C),
+      'working' || 'running' || 'active' => scheme.primary,
+      'waiting' || 'idle' => scheme.tertiary,
       'killed' || 'failed' || 'error' => scheme.error,
       _ => scheme.onSurfaceVariant,
     };
@@ -446,7 +446,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+          padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
           child: Row(
             children: [
               Icon(Icons.hub_outlined, size: 16, color: scheme.primary),
@@ -467,16 +467,15 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 tooltip: 'Refresh swarm state',
                 onPressed: _loadSwarmData,
                 icon: const Icon(Icons.refresh_rounded, size: 16),
-                visualDensity: VisualDensity.compact,
               ),
             ],
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
           child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
+            spacing: 4,
+            runSpacing: 4,
             children: [
               _pillTab(context, 0, 'Overview'),
               _pillTab(context, 1, 'Board (${snap.messages.length})'),
@@ -499,22 +498,40 @@ class _SwarmPanelState extends State<SwarmPanel> {
   Widget _pillTab(BuildContext context, int idx, String label) {
     final scheme = Theme.of(context).colorScheme;
     final active = _subTab == idx;
-    return Material(
-      color: active ? scheme.secondaryContainer : scheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => setState(() => _subTab = idx),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: active
-                      ? scheme.onSecondaryContainer
-                      : scheme.onSurfaceVariant,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+    const shape = BorderRadius.all(Radius.circular(7));
+    return Semantics(
+      selected: active,
+      child: Material(
+        color: active ? scheme.secondaryContainer : Colors.transparent,
+        borderRadius: shape,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        child: InkWell(
+          borderRadius: shape,
+          onTap: () => setState(() => _subTab = idx),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 32),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
                 ),
+                child: Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: active
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurfaceVariant,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -524,15 +541,15 @@ class _SwarmPanelState extends State<SwarmPanel> {
   Widget _buildOverview(BuildContext context, SwarmSnapshot snap) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(8),
       children: [
         if (snap.goalTitle.isNotEmpty || snap.goalLine.isNotEmpty)
           Container(
-            padding: const EdgeInsets.all(12),
-            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(8),
+            margin: const EdgeInsets.only(bottom: 8),
             decoration: BoxDecoration(
               color: scheme.surfaceContainerLow,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -603,7 +620,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           const SizedBox(height: 8),
           for (final t in snap.threads)
             Container(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(8),
               margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
                 color: scheme.surfaceContainerLow,
@@ -641,7 +658,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                             ),
                             decoration: BoxDecoration(
                               color: scheme.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(999),
+                              borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               '@$worker',
@@ -679,13 +696,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
             child: Row(
               children: [
-                Text(
-                  'Filtered by @$_filterWorker',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                      ),
+                Expanded(
+                  child: Text(
+                    'Filtered by @$_filterWorker',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: scheme.primary,
+                    ),
+                  ),
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: () => setState(() => _filterWorker = ''),
                   child: const Text('Clear'),
@@ -704,13 +722,13 @@ class _SwarmPanelState extends State<SwarmPanel> {
                   ),
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(8),
                   itemCount: filtered.length,
                   itemBuilder: (context, idx) {
                     final m = filtered[idx];
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color: scheme.surfaceContainerLow,
                         borderRadius:
@@ -719,7 +737,10 @@ class _SwarmPanelState extends State<SwarmPanel> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
                                 '@${m.author}',
@@ -731,7 +752,6 @@ class _SwarmPanelState extends State<SwarmPanel> {
                                       fontWeight: FontWeight.w600,
                                     ),
                               ),
-                              const Spacer(),
                               if (m.timestamp.isNotEmpty)
                                 Text(
                                   m.timestamp,
@@ -773,7 +793,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(8),
       itemCount: snap.screenshots.length,
       itemBuilder: (context, idx) {
         final s = snap.screenshots[idx];
@@ -783,7 +803,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
           margin: const EdgeInsets.only(bottom: 10),
           decoration: BoxDecoration(
             color: scheme.surfaceContainerLow,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+            borderRadius: BorderRadius.circular(8),
           ),
           clipBehavior: Clip.antiAlias,
           child: Column(
@@ -793,6 +813,9 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 GestureDetector(
                   onTap: () => showDialog<void>(
                     context: context,
+                    animationStyle: MediaQuery.disableAnimationsOf(context)
+                        ? AnimationStyle.noAnimation
+                        : null,
                     builder: (_) => Dialog(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -803,7 +826,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                             ),
                           ),
                           Padding(
-                            padding: const EdgeInsets.all(10),
+                            padding: const EdgeInsets.all(8),
                             child: Text(
                               '${s.caption} (@${s.author})',
                               style: Theme.of(context).textTheme.bodySmall,
@@ -820,7 +843,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 )
               else
                 Padding(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(8),
                   child: Text(
                     'Missing file: ${s.path}',
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -829,16 +852,13 @@ class _SwarmPanelState extends State<SwarmPanel> {
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.all(10),
-                child: Row(
+                padding: const EdgeInsets.all(8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Text(
-                        s.caption,
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
+                    Text(s.caption, style: Theme.of(context).textTheme.labelMedium),
                     Text(
                       '@${s.author}',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -869,77 +889,88 @@ class _SwarmWorkerTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const shape = BorderRadius.all(Radius.circular(7));
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(bottom: 3),
       child: Material(
         color: scheme.surfaceContainerLow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+        borderRadius: shape,
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+          borderRadius: shape,
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            child: Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: stateColor,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            child: LayoutBuilder(
+              builder: (context, constraints) => Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: stateColor,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 2,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
                               worker.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(fontWeight: FontWeight.w600),
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                          if (worker.model.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
+                            if (worker.model.isNotEmpty)
+                              Text(
                                 worker.model,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
                               ),
-                            ),
                           ],
-                        ],
-                      ),
-                      if (worker.task.isNotEmpty)
-                        Text(
-                          worker.task,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
-                    ],
+                        if (worker.task.isNotEmpty)
+                          Text(
+                            worker.task,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  worker.state,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: stateColor,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth / 3,
+                    ),
+                    child: Text(
+                      worker.state,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: stateColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

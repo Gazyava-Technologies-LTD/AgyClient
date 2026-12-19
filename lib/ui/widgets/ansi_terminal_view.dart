@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../theme.dart' show kCodeFontFamily;
+
 /// Native interactive ANSI PTY terminal surface (zero WebView):
 /// - Full SGR ANSI color & style parser (16-color, bright, 256-color, 24-bit RGB,
 ///   bold, dim, italic, underline, inverse, reset).
@@ -220,7 +222,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final defaultFg = isDark ? const Color(0xFFE2E8F0) : scheme.onSurface;
     final baseStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
       height: 1.4,
       color: defaultFg,
@@ -289,7 +291,7 @@ class _AnsiTerminalViewState extends State<AnsiTerminalView> {
                     child: Text(
                       'TTY ACTIVE',
                       style: TextStyle(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         fontSize: 9.5,
                         fontWeight: FontWeight.w700,
                         color: scheme.primary,

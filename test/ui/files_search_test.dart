@@ -6,6 +6,7 @@ import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/agy_ffi.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
+import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/editor_tools.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,10 +17,21 @@ import '../helpers/fake_backend.dart';
 final _workspacePath = p.join(Directory.systemTemp.path, 'agy-files-test');
 final _workspaceUri = pathToFileUri(_workspacePath);
 
+Map<String, dynamic> _entry(String path, {bool directory = false}) => {
+  'uri': pathToFileUri(path),
+  'fileType': directory ? 'DIRECTORY' : 'FILE',
+};
+
 class _FilesController extends AgyController {
   _FilesController() : super(backend: FakeNativeBackend());
 
   final searches = <String, Completer<Map<String, dynamic>>>{};
+  final directoryRequests = <String>[];
+  final pendingDirectoryReads =
+      <String, Completer<List<Map<String, dynamic>>>>{};
+  final directories = <String, List<Map<String, dynamic>>>{
+    _workspaceUri: [_entry(p.join(_workspacePath, 'visible.dart'))],
+  };
   Future<void>? lastOpen;
 
   @override
@@ -31,10 +43,13 @@ class _FilesController extends AgyController {
   ]) async {
     switch (method) {
       case 'ReadDir':
+        final uri = body['uri'] as String;
+        directoryRequests.add(uri);
+        final pending = pendingDirectoryReads.remove(uri);
         return {
-          'entries': [
-            {'uri': pathToFileUri(p.join(_workspacePath, 'visible.dart'))},
-          ],
+          'entries': pending != null
+              ? await pending.future
+              : directories[uri] ?? [],
         };
       case 'SearchFiles':
         final search = Completer<Map<String, dynamic>>();
@@ -51,22 +66,38 @@ class _FilesController extends AgyController {
       lastOpen = super.openFile(uri, recordHistory: recordHistory);
 }
 
-Future<void> _pumpFiles(WidgetTester tester, AgyController controller) =>
-    tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ListenableBuilder(
-            listenable: controller,
-            builder: (context, child) => InspectorPanel(
-              controller: controller,
-              activeTab: InspectorTab.files,
-              onTabChanged: (_) {},
-              onClose: () {},
-            ),
+Future<void> _pumpFiles(
+  WidgetTester tester,
+  AgyController controller, {
+  double width = double.infinity,
+  double textScale = 1,
+}) => tester.pumpWidget(
+  MaterialApp(
+    theme: buildAgyTheme(
+      brightness: Brightness.light,
+      seedColor: const Color(kAgyDefaultSeedArgb),
+    ),
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
+    ),
+    home: Scaffold(
+      body: SizedBox(
+        width: width,
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (context, child) => InspectorPanel(
+            controller: controller,
+            activeTab: InspectorTab.files,
+            onTabChanged: (_) {},
+            onClose: () {},
           ),
         ),
       ),
-    );
+    ),
+  ),
+);
 
 Finder _field(String hint) => find.byWidgetPredicate(
   (widget) => widget is TextField && widget.decoration?.hintText == hint,
@@ -84,6 +115,166 @@ void main() {
     expect(editor.selection.baseOffset, 1);
   });
 
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('Workspace search aligns text at ${scale}x', (tester) async {
+      final controller = _FilesController();
+      addTearDown(controller.dispose);
+      await _pumpFiles(tester, controller, width: 340, textScale: scale);
+
+      const hint = 'Search files…';
+      final field = _field(hint);
+      final icon = find.descendant(
+        of: field,
+        matching: find.byIcon(Icons.search_rounded),
+      );
+      final editable = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      double centerY(Finder finder) => tester.getCenter(finder).dy;
+
+      expect(centerY(find.text(hint)), closeTo(centerY(icon), 1));
+
+      await tester.enterText(field, 'notes');
+      await tester.pumpAndSettle();
+      final input = tester.widget<EditableText>(editable);
+      expect(input.focusNode.hasFocus, isTrue);
+      expect(centerY(editable), closeTo(centerY(icon), 1));
+
+      await tester.tap(find.byTooltip('Clear search'));
+      await tester.pumpAndSettle();
+      expect(input.focusNode.hasFocus, isTrue);
+      expect(centerY(find.text(hint)), closeTo(centerY(icon), 1));
+      if (scale == 1) {
+        expect(tester.getSize(field).height, lessThanOrEqualTo(36));
+      }
+      expect(tester.takeException(), isNull);
+    }, variant: TargetPlatformVariant.desktop());
+  }
+
+  testWidgets('Workspace tree caches expanded folders until refresh', (
+    tester,
+  ) async {
+    final controller = _FilesController();
+    addTearDown(controller.dispose);
+    final libPath = p.join(_workspacePath, 'lib');
+    final srcPath = p.join(libPath, 'src');
+    final libUri = pathToFileUri(libPath);
+    final srcUri = pathToFileUri(srcPath);
+    final document = p.join(srcPath, 'nested.dart');
+    controller.directories.addAll({
+      _workspaceUri: [
+        _entry(p.join(_workspacePath, 'visible.dart')),
+        _entry(libPath, directory: true),
+      ],
+      libUri: [_entry(srcPath, directory: true)],
+      srcUri: [_entry(document)],
+    });
+    controller.updateClientSettings(
+      ClientSettings(activeWorkspaceUri: _workspaceUri),
+    );
+    controller.startServer();
+    await controller.loadDirectory(_workspaceUri);
+    await _pumpFiles(tester, controller, width: 340);
+    await tester.pumpAndSettle();
+    controller.directoryRequests.clear();
+
+    final lib = find.text('lib');
+    final src = find.text('src');
+    final documentRow = find.text('nested.dart');
+    expect(lib, findsOneWidget);
+    final chevron = find.descendant(
+      of: find.byKey(ValueKey(libUri)),
+      matching: find.byIcon(Icons.keyboard_arrow_right_rounded),
+    );
+    final iconSize = tester.widget<Icon>(chevron).size!;
+    expect(tester.getSize(chevron), Size.square(iconSize));
+    expect(
+      tester.getSize(find.byKey(ValueKey(libUri))).height,
+      inInclusiveRange(26, 28),
+    );
+    expect(src, findsNothing);
+    await tester.tap(lib);
+    await tester.pumpAndSettle();
+    expect(src, findsOneWidget);
+    await tester.tap(src);
+    await tester.pumpAndSettle();
+    expect(documentRow, findsOneWidget);
+    expect(tester.getTopLeft(src).dx - tester.getTopLeft(lib).dx, 14);
+    expect(tester.getTopLeft(documentRow).dx - tester.getTopLeft(src).dx, 14);
+    expect(controller.directoryRequests, [libUri, srcUri]);
+
+    await tester.tap(lib);
+    await tester.pumpAndSettle();
+    expect(src, findsNothing);
+    await tester.tap(lib);
+    await tester.pumpAndSettle();
+    expect(documentRow, findsOneWidget);
+    expect(controller.directoryRequests, [libUri, srcUri]);
+    expect(controller.currentDirUri, _workspaceUri);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pumpFiles(tester, controller, width: 340);
+    expect(documentRow, findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(documentRow);
+      await controller.lastOpen;
+    });
+    await tester.pumpAndSettle();
+    expect(controller.openedFileUri, pathToFileUri(document));
+
+    controller.directories[libUri] = [
+      _entry(p.join(libPath, 'refreshed.dart')),
+    ];
+    await tester.tap(find.byTooltip('Refresh workspace files'));
+    await tester.pumpAndSettle();
+    expect(src, findsNothing);
+    await tester.tap(lib);
+    await tester.pumpAndSettle();
+    expect(find.text('refreshed.dart'), findsOneWidget);
+    expect(controller.directoryRequests, [
+      libUri,
+      srcUri,
+      _workspaceUri,
+      libUri,
+    ]);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.desktop());
+
+  testWidgets('A pending folder read cannot repopulate another workspace', (
+    tester,
+  ) async {
+    final controller = _FilesController();
+    addTearDown(controller.dispose);
+    final oldPath = p.join(_workspacePath, 'lib');
+    final oldUri = pathToFileUri(oldPath);
+    final newPath = p.join(Directory.systemTemp.path, 'other-files-test');
+    final newUri = pathToFileUri(newPath);
+    final pending = Completer<List<Map<String, dynamic>>>();
+    controller.directories[_workspaceUri] = [_entry(oldPath, directory: true)];
+    controller.directories[newUri] = [_entry(p.join(newPath, 'other.dart'))];
+    controller.pendingDirectoryReads[oldUri] = pending;
+    controller.updateClientSettings(
+      ClientSettings(activeWorkspaceUri: _workspaceUri),
+    );
+    controller.startServer();
+    await controller.loadDirectory(_workspaceUri);
+    await _pumpFiles(tester, controller, width: 340, textScale: 2);
+
+    await tester.tap(find.text('lib'));
+    await tester.pump();
+    expect(find.text('Loading…'), findsOneWidget);
+    await controller.openWorkspace(newUri);
+    await tester.pumpAndSettle();
+    expect(find.text('other.dart'), findsOneWidget);
+    pending.complete([_entry(p.join(oldPath, 'stale.dart'))]);
+    await tester.pumpAndSettle();
+    expect(find.text('stale.dart'), findsNothing);
+    expect(find.text('lib'), findsNothing);
+    expect(find.text('other.dart'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.desktop());
+
   testWidgets('Filename search shows and opens the latest workspace results', (
     tester,
   ) async {
@@ -97,7 +288,7 @@ void main() {
     await _pumpFiles(tester, controller);
     expect(find.text('visible.dart'), findsOneWidget);
 
-    final field = _field('Search workspace files…');
+    final field = _field('Search files…');
     Future<void> search(String query) async {
       await tester.enterText(field, query);
       await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -141,7 +332,7 @@ void main() {
     expect(find.text('No matching files'), findsNothing);
     expect(find.text('visible.dart'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets(
     'Find, Replace and All use the same literal case-insensitive query',
@@ -176,5 +367,6 @@ void main() {
       expect(find.text('0 hits'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
+    variant: TargetPlatformVariant.desktop(),
   );
 }

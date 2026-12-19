@@ -816,6 +816,7 @@ class _TvFocusHighlightState extends State<TvFocusHighlight>
       lift,
       want ? 1 : 0,
       spring: ExpressiveMotion.spatialFast,
+      snapToEnd: true,
     );
   }
 

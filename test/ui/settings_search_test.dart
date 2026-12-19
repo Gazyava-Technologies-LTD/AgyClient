@@ -107,8 +107,6 @@ void main() {
         home: Scaffold(
           body: SettingsPage(
             controller: ctrl,
-            sidebarCollapsed: false,
-            onToggleSidebar: () {},
             onBackToChat: () {},
           ),
         ),
@@ -154,8 +152,6 @@ void main() {
           home: Scaffold(
             body: SettingsPage(
               controller: ctrl,
-              sidebarCollapsed: false,
-              onToggleSidebar: () {},
               onBackToChat: () {},
             ),
           ),

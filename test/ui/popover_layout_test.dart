@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
@@ -84,6 +86,11 @@ void main() {
         onSelected: picks.add,
       ),
     );
+    final trigger = tester.element(find.byTooltip('Request Review'));
+    Material triggerSurface() =>
+        trigger.findAncestorWidgetOfExactType<Material>()!;
+    final scheme = Theme.of(trigger).colorScheme;
+    expect(triggerSurface().color, scheme.surfaceContainerHigh);
 
     final option = find.descendant(
       of: find.byType(PopoverFocus),
@@ -99,7 +106,89 @@ void main() {
     await tester.tap(option);
     await tester.pumpAndSettle();
     expect(picks, [kPresetAuto]);
+    expect(triggerSurface().color, Colors.transparent);
   });
+
+  for (final (label, createTrigger, lastOption)
+      in <(String, Widget Function(), String)>[
+        (
+          'permission picker',
+          () => PermissionPickerButton(
+            compact: true,
+            effectivePreset: kPresetRequestReview,
+            globalPreset: kPresetRequestReview,
+            onSelected: (_) {},
+          ),
+          'Turbo',
+        ),
+        (
+          'model picker',
+          () => ModelPickerButton(
+            compact: true,
+            models: [
+              for (var index = 0; index < 12; index++)
+                ModelOption(label: 'Model $index', id: 'model-$index'),
+            ],
+            selected: null,
+            quotaGroups: const [],
+            onSelected: (_) {},
+          ),
+          'View Usage',
+        ),
+        (
+          'account switcher',
+          () {
+            final controller = _AccountsTestController([
+              for (var index = 0; index < 12; index++)
+                AccountProfile(id: 'user-$index', appDataDir: 'user-$index'),
+            ]);
+            addTearDown(controller.dispose);
+            return SizedBox(
+              width: 260,
+              child: AccountSwitcherPill(
+                controller: controller,
+                onOpenSettings: () {},
+              ),
+            );
+          },
+          'Add account (Pro / Google)',
+        ),
+      ]) {
+    testWidgets('tall $label scrolls without overlapping its trigger', (
+      tester,
+    ) async {
+      final trigger = createTrigger();
+      final position = ValueNotifier(const Alignment(0, -0.1));
+      await _open(
+        tester,
+        position,
+        trigger,
+        size: const Size(440, 300),
+        textScale: 2,
+      );
+
+      final menu = find.byType(PopoverFocus);
+      final card = find.descendant(
+        of: menu,
+        matching: find.byType(PopoverMotion),
+      );
+      final anchor = find.byWidget(trigger);
+      expect(
+        tester.getRect(card).top,
+        greaterThan(tester.getRect(anchor).bottom),
+      );
+
+      position.value = const Alignment(0, 0.1);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(card).bottom, lessThan(tester.getRect(anchor).top));
+
+      final option = find.descendant(of: menu, matching: find.text(lastOption));
+      await tester.ensureVisible(option);
+      await tester.pumpAndSettle();
+      expect(option.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('split model menu and Usage stay inside the viewport', (
     tester,
@@ -143,6 +232,119 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('hovering Usage keeps the model menu in place at the right edge', (
+    tester,
+  ) async {
+    const model = ModelOption(label: 'Gemini Pro', id: 'one');
+    await _open(
+      tester,
+      ValueNotifier(Alignment.bottomRight),
+      ModelPickerButton(
+        compact: true,
+        models: const [model],
+        selected: model,
+        quotaGroups: const [],
+        onSelected: (_) {},
+      ),
+    );
+
+      final trigger = find.text('View Usage');
+      final initial = tester.getCenter(trigger);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: initial);
+      addTearDown(mouse.removePointer);
+      await tester.pumpAndSettle();
+
+    final flyout = find.byKey(const ValueKey('usage_flyout'));
+    expect(tester.getCenter(trigger), initial);
+    expect(tester.getRect(flyout).right, lessThan(initial.dx));
+
+      await mouse.moveTo(tester.getCenter(flyout));
+      await tester.pumpAndSettle();
+      expect(flyout.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('the two model cards fit and align below a top trigger', (
+    tester,
+  ) async {
+    const viewport = Size(456, 620);
+    const model = ModelOption(label: 'Gemini Pro', id: 'one');
+    final trigger = ModelPickerButton(
+      compact: true,
+      models: const [model],
+      selected: model,
+      quotaGroups: const [],
+      onSelected: (_) {},
+    );
+    await _open(
+      tester,
+      ValueNotifier(Alignment.topRight),
+      trigger,
+      size: viewport,
+      textScale: 1,
+    );
+
+    final usage = find.text('View Usage');
+    final initial = tester.getCenter(usage);
+    await tester.tap(usage);
+    await tester.pumpAndSettle();
+
+    final menu = tester.getRect(find.byType(PopoverMotion));
+    final flyout = tester.getRect(find.byKey(const ValueKey('usage_flyout')));
+    expect(tester.getCenter(usage), initial);
+    expect(
+      menu.top,
+      greaterThan(tester.getRect(find.byWidget(trigger)).bottom),
+    );
+    expect(flyout.top, menu.top);
+    expect(flyout.left, greaterThanOrEqualTo(0));
+    expect(flyout.right, menu.left);
+    expect(menu.right, lessThanOrEqualTo(viewport.width));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Usage can return to the model list in a narrow window', (
+    tester,
+  ) async {
+    const model = ModelOption(label: 'Gemini Pro', id: 'one');
+    await _open(
+      tester,
+      ValueNotifier(Alignment.bottomLeft),
+      ModelPickerButton(
+        compact: true,
+        models: const [model],
+        selected: model,
+        quotaGroups: const [],
+        onSelected: (_) {},
+      ),
+      size: const Size(315, 230),
+      textScale: 2.5,
+    );
+
+    final trigger = find.text('View Usage');
+    await tester.ensureVisible(trigger);
+    await tester.pumpAndSettle();
+    await tester.tap(trigger);
+    await tester.pumpAndSettle();
+
+    final flyout = find.byKey(const ValueKey('usage_flyout'));
+    final back = find.byTooltip('Back to models');
+    expect(flyout.hitTestable(), findsOneWidget);
+    final bounds = tester.getRect(flyout);
+    expect(bounds.left, greaterThanOrEqualTo(0));
+    expect(bounds.right, lessThanOrEqualTo(315));
+    expect(trigger, findsNothing);
+    expect(back.hitTestable(), findsOneWidget);
+
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(flyout, findsNothing);
+    expect(trigger, findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('ProjectPickerButton near top edge stays inside the viewport', (
     tester,
   ) async {
@@ -171,10 +373,13 @@ void main() {
     expect(rect.bottom, lessThanOrEqualTo(620));
     expect(rect.left, greaterThanOrEqualTo(0));
     expect(rect.right, lessThanOrEqualTo(920));
-    expect(
-      find.widgetWithText(TextField, 'Search Projects').hitTestable(),
-      findsOneWidget,
-    );
+    final search = find.widgetWithText(TextField, 'Search Projects');
+    expect(search.hitTestable(), findsOneWidget);
+    await tester.enterText(search, 'Alpha');
+    await tester.pumpAndSettle();
+    expect(find.text('Beta'), findsNothing);
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
 
     await tester.tap(
       find.descendant(

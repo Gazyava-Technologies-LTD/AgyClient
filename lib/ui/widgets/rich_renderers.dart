@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../theme.dart' show kCodeFontFamily;
+
 // =============================================================================
 // 1. Native Graphical LaTeX Math Renderer (Widget-tree AST, zero WebView)
 // =============================================================================
@@ -474,7 +476,7 @@ class _NativeLatexMathViewState extends State<NativeLatexMathView> {
               child: SelectableText(
                 widget.source,
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: widget.fontSize - 2,
                   color: scheme.onSurface,
                 ),
@@ -1147,8 +1149,8 @@ class _LatexNodeView extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final baseStyle = TextStyle(
-      fontFamily: 'Cambria Math',
-      fontFamilyFallback: const ['Georgia', 'Times New Roman', 'Segoe UI'],
+      fontFamily: 'Noto Sans Math',
+      fontFamilyFallback: const ['Google Sans'],
       fontSize: size,
       height: 1.2,
       color: scheme.onSurface,

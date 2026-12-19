@@ -151,7 +151,13 @@ abstract final class ExpressiveMotion {
     SpringDescription spring = spatialDefault,
     bool snapToEnd = false,
   }) => controller.animateWith(
-    SpringSimulation(spring, controller.value, target, 0, snapToEnd: snapToEnd),
+    SpringSimulation(
+      spring,
+      controller.value,
+      target,
+      controller.velocity,
+      snapToEnd: snapToEnd,
+    ),
   );
 }
 

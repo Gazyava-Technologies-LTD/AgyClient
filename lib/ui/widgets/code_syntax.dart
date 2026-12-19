@@ -7,6 +7,57 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../theme.dart' show kCodeFontFamily;
+import 'file_icon.dart';
+
+const _codeHeight = 1.45;
+
+double _codeLineHeight(BuildContext context, double fontSize) =>
+    (MediaQuery.textScalerOf(context).scale(fontSize) * _codeHeight).ceilToDouble();
+
+double _diffSignWidth(BuildContext context, double fontSize) =>
+    math.max(20, MediaQuery.textScalerOf(context).scale(fontSize - 1) * 0.65 + 4);
+
+// The monospace gutter must fit the largest possible line number at the
+// current text scale. Measure once for the viewer, never per visible line.
+double _lineNumberWidth(BuildContext context, int count, double fontSize) {
+  final width = TextPainter.computeWidth(
+    text: TextSpan(
+      text: count.toString(),
+      style: TextStyle(fontFamily: kCodeFontFamily, fontSize: fontSize),
+    ),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+  );
+  return math.max(38, width.ceilToDouble() + 6);
+}
+
+Color diffAddedForeground(Brightness brightness) =>
+    brightness == Brightness.dark
+        ? const Color(0xFF91DAA3)
+        : const Color(0xFF136332);
+
+Color diffRemovedForeground(Brightness brightness) =>
+    brightness == Brightness.dark
+        ? const Color(0xFFFFB4AB)
+        : const Color(0xFFA82329);
+
+Color _addedDiffBackground(ColorScheme scheme) =>
+    scheme.brightness == Brightness.dark
+        ? Color.alphaBlend(
+            const Color(0xFF1D4D2E).withValues(alpha: 0.45),
+            scheme.surface,
+          )
+        : const Color(0xFFDCFCE7);
+
+Color _removedDiffBackground(ColorScheme scheme) =>
+    scheme.brightness == Brightness.dark
+        ? Color.alphaBlend(
+            const Color(0xFF5F1E24).withValues(alpha: 0.45),
+            scheme.surface,
+          )
+        : const Color(0xFFFEE2E2);
+
 // =============================================================================
 // 1. Lightweight Native Syntax Highlighter (VS Code Dark+ / Light+ palette)
 // =============================================================================
@@ -144,7 +195,7 @@ List<TextSpan> highlightCodeLine(
   String language = '',
 }) {
   final pal = _SyntaxPalette.of(brightness);
-  final style = (baseStyle ?? const TextStyle(fontFamily: 'Consolas')).copyWith(
+  final style = (baseStyle ?? const TextStyle(fontFamily: kCodeFontFamily)).copyWith(
     color: pal.plain,
   );
   if (line.isEmpty) return [TextSpan(text: '', style: style)];
@@ -250,46 +301,6 @@ String languageFromPath(String path) {
   if (lower.endsWith('.ps1')) return 'ps1';
   if (lower.endsWith('.sh') || lower.endsWith('.bash')) return 'sh';
   return '';
-}
-
-/// Returns a consistent file-type icon and accent color for a file path.
-({IconData icon, Color color}) fileTypeBadge(String path, ColorScheme scheme) {
-  final lower = path.toLowerCase();
-  if (lower.endsWith('.dart')) {
-    return (icon: Icons.flutter_dash_rounded, color: const Color(0xFF40C4FF));
-  }
-  if (lower.endsWith('.rs')) {
-    return (icon: Icons.memory_rounded, color: const Color(0xFFDEA584));
-  }
-  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) {
-    return (icon: Icons.code_rounded, color: const Color(0xFF3178C6));
-  }
-  if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
-    return (icon: Icons.javascript_rounded, color: const Color(0xFFF7DF1E));
-  }
-  if (lower.endsWith('.py') || lower.endsWith('.ipynb')) {
-    return (icon: Icons.data_object_rounded, color: const Color(0xFF4B8BBE));
-  }
-  if (lower.endsWith('.json')) {
-    return (icon: Icons.data_object_rounded, color: const Color(0xFFF5B041));
-  }
-  if (lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
-    return (icon: Icons.tune_rounded, color: const Color(0xFFCB86FF));
-  }
-  if (lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.mdx')) {
-    return (icon: Icons.article_outlined, color: scheme.primary);
-  }
-  if (lower.endsWith('.cpp') ||
-      lower.endsWith('.cc') ||
-      lower.endsWith('.c') ||
-      lower.endsWith('.h') ||
-      lower.endsWith('.hpp')) {
-    return (icon: Icons.developer_board_rounded, color: const Color(0xFF659AD2));
-  }
-  if (lower.endsWith('.sh') || lower.endsWith('.bash') || lower.endsWith('.ps1')) {
-    return (icon: Icons.terminal_rounded, color: const Color(0xFF4CAF50));
-  }
-  return (icon: Icons.description_outlined, color: scheme.onSurfaceVariant);
 }
 
 // =============================================================================
@@ -713,17 +724,56 @@ void _annotateWordDiffRanges(List<DiffRow> rows) {
   }
 }
 
-/// Applies an intraline background highlight over `[start, end)` on top of
-/// already syntax-highlighted [TextSpan]s without mutating cached spans.
-List<TextSpan> _applyWordHighlight(
+const _diffTokenColorCacheMax = 256;
+final _diffTokenColors = <(Color, Color), Color>{};
+
+Color _contrastingDiffToken(Color foreground, Color background) {
+  final key = (foreground, background);
+  final cached = _diffTokenColors[key];
+  if (cached != null) return cached;
+  if (_diffTokenColors.length >= _diffTokenColorCacheMax) {
+    _diffTokenColors.remove(_diffTokenColors.keys.first);
+  }
+  return _diffTokenColors[key] = _adjustDiffTokenContrast(foreground, background);
+}
+
+Color _adjustDiffTokenContrast(Color foreground, Color background) {
+  final luminance = background.computeLuminance();
+  final withOffset = luminance + 0.05;
+  bool passes(Color color, double contrast) {
+    final foregroundLuminance = color.computeLuminance() + 0.05;
+    return foregroundLuminance <= withOffset / contrast ||
+        foregroundLuminance >= withOffset * contrast;
+  }
+
+  if (passes(foreground, 4.5)) return foreground;
+  // Keep a small margin for rounding the adjusted color to display channels.
+  const adjustedContrast = 4.55;
+  final target = luminance > 0.18 ? Colors.black : Colors.white;
+  var low = 0.0;
+  var high = 1.0;
+  for (var i = 0; i < 10; i++) {
+    final factor = (low + high) / 2;
+    if (passes(Color.lerp(foreground, target, factor)!, adjustedContrast)) {
+      high = factor;
+    } else {
+      low = factor;
+    }
+  }
+  return Color.lerp(foreground, target, high)!;
+}
+
+/// Keeps syntax colors readable against the actual row and intraline colors.
+List<TextSpan> _applyDiffHighlight(
   List<TextSpan> spans,
   int? start,
   int? end,
+  Color rowBackground,
   Color? highlightBg,
 ) {
-  if (start == null || end == null || highlightBg == null || start >= end) {
-    return spans;
-  }
+  final wordBackground = highlightBg == null
+      ? null
+      : Color.alphaBlend(highlightBg, rowBackground);
   final out = <TextSpan>[];
   var offset = 0;
   for (final sp in spans) {
@@ -731,23 +781,35 @@ List<TextSpan> _applyWordHighlight(
     final spStart = offset;
     final spEnd = offset + t.length;
     offset = spEnd;
-    if (t.isEmpty || spEnd <= start || spStart >= end) {
+    final color = sp.style?.color;
+    if (t.isEmpty || color == null) {
       out.add(sp);
+      continue;
+    }
+    final rowColor = _contrastingDiffToken(color, rowBackground);
+    final style = sp.style!;
+    final rowStyle = rowColor == color ? style : style.copyWith(color: rowColor);
+    if (start == null ||
+        end == null ||
+        start >= end ||
+        wordBackground == null ||
+        spEnd <= start ||
+        spStart >= end) {
+      out.add(rowColor == color ? sp : TextSpan(text: t, style: rowStyle));
       continue;
     }
     final hiStart = math.max(spStart, start) - spStart;
     final hiEnd = math.min(spEnd, end) - spStart;
     if (hiStart > 0) {
-      out.add(TextSpan(text: t.substring(0, hiStart), style: sp.style));
+      out.add(TextSpan(text: t.substring(0, hiStart), style: rowStyle));
     }
+    final wordColor = _contrastingDiffToken(color, wordBackground);
     out.add(TextSpan(
       text: t.substring(hiStart, hiEnd),
-      style: (sp.style ?? const TextStyle()).copyWith(
-        backgroundColor: highlightBg,
-      ),
+      style: style.copyWith(color: wordColor, backgroundColor: highlightBg),
     ));
     if (hiEnd < t.length) {
-      out.add(TextSpan(text: t.substring(hiEnd), style: sp.style));
+      out.add(TextSpan(text: t.substring(hiEnd), style: rowStyle));
     }
   }
   return out;
@@ -874,7 +936,6 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
   Widget _buildHeader(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final badge = fileTypeBadge(widget.filePath, scheme);
     final (:fileName, :dirPath) = _splitPath();
 
     return Material(
@@ -895,7 +956,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 ),
                 const SizedBox(width: 4),
               ],
-              Icon(badge.icon, size: 15, color: badge.color),
+              AgyFileIcon(widget.filePath, size: 15),
               const SizedBox(width: 7),
               Expanded(
                 child: Row(
@@ -934,9 +995,9 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 Text(
                   '+${_diff.addedCount}',
                   style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF4CAF50),
+                    color: diffAddedForeground(scheme.brightness),
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -945,9 +1006,9 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 Text(
                   '-${_diff.removedCount}',
                   style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
-                    color: scheme.error,
+                    color: diffRemovedForeground(scheme.brightness),
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -1005,31 +1066,37 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Spacer(),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: () => setState(() => _expandedHunks.add(row.hunkId)),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.unfold_more_rounded,
-                    size: 13,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
-                    style: textTheme.labelSmall?.copyWith(
+          Flexible(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => setState(() => _expandedHunks.add(row.hunkId)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.unfold_more_rounded,
+                      size: 13,
                       color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1052,7 +1119,6 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 onTap: () => _expandPartial(row.hunkId, fromTop: false),
               ),
           ],
-          const Spacer(),
         ],
       ),
     );
@@ -1080,7 +1146,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   fontSize: 10,
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   color: scheme.onSurfaceVariant,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -1098,6 +1164,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
     required String lang,
     required Color addedBg,
     required Color removedBg,
+    required double gutterWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
   }) {
@@ -1117,8 +1184,8 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
       _ => ' ',
     };
     final signColor = switch (row.kind) {
-      DiffRowKind.added => const Color(0xFF4CAF50),
-      DiffRowKind.removed => scheme.error,
+      DiffRowKind.added => diffAddedForeground(brightness),
+      DiffRowKind.removed => diffRemovedForeground(brightness),
       _ => Colors.transparent,
     };
     final lineNo = row.newLine ?? row.oldLine;
@@ -1142,6 +1209,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
           isCommenting: isCommenting,
           brightness: brightness,
           lang: lang,
+          gutterWidth: gutterWidth,
           gutterStyle: gutterStyle,
           codeStyle: codeStyle,
           onToggleComment: canComment
@@ -1216,7 +1284,6 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
-    final isDark = brightness == Brightness.dark;
     final lang = languageFromPath(widget.filePath);
     final visible = widget.expandAllHunks
         ? _diff.rawRows
@@ -1225,25 +1292,26 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
             partialHunkExpansions: _partialHunks,
           );
 
-    final addedBg = isDark
-        ? const Color(0xFF1D4D2E).withValues(alpha: 0.45)
-        : const Color(0xFFDCFCE7);
-    final removedBg = isDark
-        ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
-        : const Color(0xFFFEE2E2);
+    final addedBg = _addedDiffBackground(scheme);
+    final removedBg = _removedDiffBackground(scheme);
     final gutterStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
-      height: 1.45,
-      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      height: _codeHeight,
+      color: scheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
-      height: 1.45,
+      height: _codeHeight,
     );
 
+    final gutterWidth = _lineNumberWidth(
+      context,
+      _diff.rawRows.length,
+      widget.fontSize - 1,
+    );
     if (widget.embedded) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1266,6 +1334,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                       lang: lang,
                       addedBg: addedBg,
                       removedBg: removedBg,
+                      gutterWidth: gutterWidth,
                       gutterStyle: gutterStyle,
                       codeStyle: codeStyle,
                     ),
@@ -1293,6 +1362,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 lang: lang,
                 addedBg: addedBg,
                 removedBg: removedBg,
+                gutterWidth: gutterWidth,
                 gutterStyle: gutterStyle,
                 codeStyle: codeStyle,
               ),
@@ -1336,7 +1406,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
   final TextEditingController _commentCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  double get _lineHeight => (widget.fontSize * 1.45).ceilToDouble() + 1.0;
+  double get _lineHeight => _codeLineHeight(context, widget.fontSize);
 
   @override
   void initState() {
@@ -1393,21 +1463,21 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     final brightness = Theme.of(context).brightness;
     final lang = languageFromPath(widget.filePath);
     final lines = widget.content.split('\n');
-    final gutterWidth = math.max(34.0, (lines.length.toString().length * 9.0) + 12);
+    final gutterWidth = _lineNumberWidth(context, lines.length, widget.fontSize - 1);
     final hiStart = widget.highlightStartLine;
     final hiEnd = widget.highlightEndLine ?? hiStart;
 
     final gutterStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
-      height: 1.45,
+      height: _codeHeight,
       color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
-      height: 1.45,
+      height: _codeHeight,
     );
 
     return SelectionArea(
@@ -1438,11 +1508,11 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                         children: [
                           Container(
                             width: 3,
-                            height: _lineHeight - 1,
+                            height: _lineHeight,
                             margin: const EdgeInsets.only(right: 4),
                             decoration: BoxDecoration(
                               color: isAdded
-                                  ? const Color(0xFF4CAF50)
+                                  ? diffAddedForeground(scheme.brightness)
                                   : (isHighlighted
                                       ? scheme.primary
                                       : Colors.transparent),
@@ -1530,6 +1600,7 @@ class _DiffLineRow extends StatefulWidget {
     required this.isCommenting,
     required this.brightness,
     required this.lang,
+    required this.gutterWidth,
     required this.gutterStyle,
     required this.codeStyle,
     this.wordHighlightBg,
@@ -1547,6 +1618,7 @@ class _DiffLineRow extends StatefulWidget {
   final bool isCommenting;
   final Brightness brightness;
   final String lang;
+  final double gutterWidth;
   final TextStyle gutterStyle;
   final TextStyle codeStyle;
   final Color? wordHighlightBg;
@@ -1571,12 +1643,16 @@ class _DiffLineRowState extends State<_DiffLineRow> {
       baseStyle: widget.codeStyle,
       language: widget.lang,
     );
-    final spans = _applyWordHighlight(
-      baseSpans,
-      widget.row.changedStart,
-      widget.row.changedEnd,
-      widget.wordHighlightBg,
-    );
+    final spans = switch (widget.row.kind) {
+      DiffRowKind.added || DiffRowKind.removed => _applyDiffHighlight(
+        baseSpans,
+        widget.row.changedStart,
+        widget.row.changedEnd,
+        widget.bg!,
+        widget.wordHighlightBg,
+      ),
+      _ => baseSpans,
+    };
 
     final codeWidget = Text.rich(
       TextSpan(children: spans),
@@ -1601,15 +1677,16 @@ class _DiffLineRowState extends State<_DiffLineRow> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SizedBox(
-                    width: 38,
+                    width: widget.gutterWidth,
                     child: Text(
                       widget.lineNo?.toString() ?? '',
+                      maxLines: 1,
                       textAlign: TextAlign.right,
                       style: widget.gutterStyle,
                     ),
                   ),
                   SizedBox(
-                    width: 20,
+                    width: _diffSignWidth(context, widget.codeStyle.fontSize!),
                     child: showAddBtn
                         ? Tooltip(
                             message: 'Comment on line ${widget.lineNo}',
@@ -1740,8 +1817,10 @@ class VirtualizedReviewDiffList extends StatefulWidget {
 }
 
 class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
-  static const double _kHeaderHeight = 36.0;
-  static const double _kCollapsedBarHeight = 28.0;
+  double get _headerHeight =>
+      math.max(36, MediaQuery.textScalerOf(context).scale(16) + 8);
+  double get _collapsedBarHeight =>
+      math.max(28, MediaQuery.textScalerOf(context).scale(16) + 10);
   static const double _kFileGap = 10.0;
 
   late final ScrollController _scrollCtrl;
@@ -1760,7 +1839,15 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   final TextEditingController _commentCtrl = TextEditingController();
   final ValueNotifier<double> _hScrollOffset = ValueNotifier<double>(0.0);
 
-  double get _rowHeight => (widget.fontSize * 1.45).ceilToDouble() + 2.0;
+  double get _rowHeight => _codeLineHeight(context, widget.fontSize) + 2;
+
+  double get _gutterWidth {
+    final longest = widget.files.fold<int>(
+      0,
+      (count, file) => math.max(count, file.diff.rawRows.length),
+    );
+    return _lineNumberWidth(context, longest, widget.fontSize - 1);
+  }
 
   @override
   void initState() {
@@ -1838,9 +1925,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (longest.isEmpty) return 0.0;
     final baseStyle = DefaultTextStyle.of(context).style.merge(
           TextStyle(
-            fontFamily: 'Consolas',
+            fontFamily: kCodeFontFamily,
             fontSize: widget.fontSize,
-            height: 1.45,
+            height: _codeHeight,
           ),
         );
     final painter = TextPainter(
@@ -1856,8 +1943,10 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (boxWidth == null || !boxWidth.isFinite) {
       return math.max(1600.0, contentWidth);
     }
+    // Per row: horizontal padding (12), gutter, diff sign and code gap (4).
+    final rowInsets = 16 + _gutterWidth + _diffSignWidth(context, widget.fontSize);
     final viewportCodeWidth =
-        math.max(0.0, boxWidth - widget.padding.horizontal - 74.0);
+        math.max(0.0, boxWidth - widget.padding.horizontal - rowInsets);
     return math.max(0.0, contentWidth - viewportCodeWidth + 24.0);
   }
 
@@ -1869,11 +1958,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     final rowH = _rowHeight;
     for (final f in widget.files) {
       if (f.uri == uri) break;
-      offset += _kHeaderHeight;
+      offset += _headerHeight;
       if (!f.collapsed) {
         final rows = _visibleRowsFor(f);
         for (final r in rows) {
-          offset += r.kind == DiffRowKind.collapsed ? _kCollapsedBarHeight : rowH;
+          offset += r.kind == DiffRowKind.collapsed ? _collapsedBarHeight : rowH;
         }
         offset += 8.0; // bottom card padding
       }
@@ -1912,7 +2001,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   Widget _buildFileHeader(BuildContext context, ReviewDiffFile f) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final badge = fileTypeBadge(f.filePath, scheme);
     final radius = f.collapsed
         ? BorderRadius.circular(12)
         : const BorderRadius.vertical(top: Radius.circular(12));
@@ -1924,7 +2012,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       child: InkWell(
         onTap: () => widget.onToggleFileCollapse(f.uri),
         child: SizedBox(
-          height: _kHeaderHeight,
+          height: _headerHeight,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Row(
@@ -1937,7 +2025,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   color: scheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 4),
-                Icon(badge.icon, size: 15, color: badge.color),
+                AgyFileIcon(f.filePath, size: 15),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Row(
@@ -1976,9 +2064,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   Text(
                     '+${f.diff.addedCount}',
                     style: textTheme.labelSmall?.copyWith(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontWeight: FontWeight.w600,
-                      color: const Color(0xFF4CAF50),
+                      color: diffAddedForeground(scheme.brightness),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -1987,9 +2075,9 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   Text(
                     '-${f.diff.removedCount}',
                     style: textTheme.labelSmall?.copyWith(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontWeight: FontWeight.w600,
-                      color: scheme.error,
+                      color: diffRemovedForeground(scheme.brightness),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -2019,40 +2107,46 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     final showStepButtons = row.collapsedCount > 10;
 
     return Container(
-      height: _kCollapsedBarHeight,
+      height: _collapsedBarHeight,
       color: scheme.surface,
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Container(
         color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Spacer(),
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => setState(() {
-                _expandedHunksByUri.putIfAbsent(uri, () => {}).add(row.hunkId);
-              }),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.unfold_more_rounded,
-                      size: 13,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
-                      style: textTheme.labelSmall?.copyWith(
+            Flexible(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() {
+                  _expandedHunksByUri.putIfAbsent(uri, () => {}).add(row.hunkId);
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.unfold_more_rounded,
+                        size: 13,
                         color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -2075,7 +2169,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   onTap: () => _expandPartial(uri, row.hunkId, fromTop: false),
                 ),
             ],
-            const Spacer(),
           ],
         ),
       ),
@@ -2104,7 +2197,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   fontSize: 10,
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   color: scheme.onSurfaceVariant,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -2126,6 +2219,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       Color removed,
     })
     colors,
+    required double gutterWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
     required double rowH,
@@ -2224,6 +2318,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                     (acceptedHunkIndices?.contains(hunk) ?? false),
                 lang: lang,
                 colors: colors,
+                gutterWidth: gutterWidth,
                 gutterStyle: gutterStyle,
                 codeStyle: codeStyle,
                 rowH: rowH,
@@ -2265,6 +2360,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       Color removed,
     })
     colors,
+    required double gutterWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
     required double rowH,
@@ -2281,19 +2377,19 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       _ => ' ',
     };
     final signColor = switch (row.kind) {
-      DiffRowKind.added => const Color(0xFF4CAF50),
-      DiffRowKind.removed => scheme.error,
+      DiffRowKind.added => diffAddedForeground(colors.brightness),
+      DiffRowKind.removed => diffRemovedForeground(colors.brightness),
       _ => Colors.transparent,
     };
     final wordHiBg = switch (row.kind) {
       DiffRowKind.added =>
         colors.brightness == Brightness.dark
-            ? const Color(0xFF2EA043).withValues(alpha: 0.42)
-            : const Color(0xFF86EFAC),
+            ? const Color(0xFF2EA043).withValues(alpha: 0.30)
+            : const Color(0xFF86EFAC).withValues(alpha: 0.72),
       DiffRowKind.removed =>
         colors.brightness == Brightness.dark
-            ? const Color(0xFFF85149).withValues(alpha: 0.42)
-            : const Color(0xFFFCA5A5),
+            ? const Color(0xFFF85149).withValues(alpha: 0.30)
+            : const Color(0xFFFCA5A5).withValues(alpha: 0.72),
       _ => null,
     };
     final lineNo = row.newLine ?? row.oldLine;
@@ -2336,6 +2432,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
             isCommenting: isCommenting,
             brightness: colors.brightness,
             lang: lang,
+            gutterWidth: gutterWidth,
             gutterStyle: gutterStyle,
             codeStyle: codeStyle,
             height: rowH,
@@ -2376,26 +2473,22 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
-    final isDark = brightness == Brightness.dark;
-    final addedBg = isDark
-        ? const Color(0xFF1D4D2E).withValues(alpha: 0.45)
-        : const Color(0xFFDCFCE7);
-    final removedBg = isDark
-        ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
-        : const Color(0xFFFEE2E2);
+    final addedBg = _addedDiffBackground(scheme);
+    final removedBg = _removedDiffBackground(scheme);
     final gutterStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
-      height: 1.45,
-      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      height: _codeHeight,
+      color: scheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
-      fontFamily: 'Consolas',
+      fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
-      height: 1.45,
+      height: _codeHeight,
     );
     final rowH = _rowHeight;
+    final gutterWidth = _gutterWidth;
     final hPad = EdgeInsets.only(
       left: widget.padding.left,
       right: widget.padding.right,
@@ -2419,6 +2512,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         slivers,
         hPad: hPad,
         colors: colors,
+        gutterWidth: gutterWidth,
         gutterStyle: gutterStyle,
         codeStyle: codeStyle,
         rowH: rowH,
@@ -2550,7 +2644,7 @@ class _ReviewFileActions extends StatelessWidget {
                   f.accepted ? Icons.check_circle_rounded : Icons.check_rounded,
                   size: 14,
                   color: f.accepted
-                      ? const Color(0xFF4CAF50)
+                      ? diffAddedForeground(scheme.brightness)
                       : scheme.onSurfaceVariant,
                 ),
               ),
@@ -2628,6 +2722,8 @@ class _ReviewHunkActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final added = diffAddedForeground(scheme.brightness);
+    final removed = diffRemovedForeground(scheme.brightness);
     return SelectionContainer.disabled(
       child: Container(
         color: scheme.surfaceContainerLow,
@@ -2656,14 +2752,14 @@ class _ReviewHunkActions extends StatelessWidget {
                           ? Icons.check_circle_rounded
                           : Icons.check_rounded,
                       size: 12,
-                      color: const Color(0xFF4CAF50),
+                      color: added,
                     ),
                     const SizedBox(width: 3),
                     Text(
                       hunkAccepted ? 'Accepted' : 'Accept',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         fontSize: 10.5,
-                        color: const Color(0xFF4CAF50),
+                        color: added,
                       ),
                     ),
                   ],
@@ -2678,12 +2774,12 @@ class _ReviewHunkActions extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.undo_rounded, size: 12, color: scheme.error),
+                    Icon(Icons.undo_rounded, size: 12, color: removed),
                     const SizedBox(width: 3),
                     Text(
                       'Revert',
                       style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(fontSize: 10.5, color: scheme.error),
+                          ?.copyWith(fontSize: 10.5, color: removed),
                     ),
                   ],
                 ),

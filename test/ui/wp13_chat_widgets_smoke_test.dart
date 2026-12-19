@@ -8,6 +8,7 @@ import 'package:agy_client/ui/widgets/chat_step_card.dart';
 import 'package:agy_client/ui/widgets/code_syntax.dart';
 import 'package:agy_client/ui/widgets/swarm_panel.dart';
 import 'package:agy_client/ui/widgets/work_steps_group.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -268,6 +269,52 @@ void main() {
       expect(find.text('reviewer'), findsOneWidget);
     });
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Review keeps scaled glyphs inside each code row', (tester) async {
+    final file = ReviewDiffFile(
+      uri: 'file:///workspace/layout.dart',
+      filePath: 'layout.dart',
+      fileName: 'layout.dart',
+      displayDir: '',
+      diff: computeUnifiedDiff('before\n', 'after\n'),
+      collapsed: false,
+    );
+    for (final scale in [1.0, 1.3, 2.0]) {
+      await _pump(
+        tester,
+        Scaffold(
+          body: VirtualizedReviewDiffList(
+            files: [file],
+            fontSize: 12.5,
+            expandAllHunks: true,
+            onToggleFileCollapse: (_) {},
+            onOpenFile: (_) {},
+            onCopyPath: (_) {},
+            onAddLineComment: (_, _, _, _) {},
+          ),
+        ),
+        scale: scale,
+      );
+      for (final line in ['before', 'after']) {
+        final code = find.text(line, findRichText: true);
+        final paragraph = tester.renderObject<RenderParagraph>(code);
+        final clip = tester.getRect(
+          find.ancestor(of: code, matching: find.byType(ClipRect)).first,
+        );
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: line.length),
+        );
+        expect(boxes, isNotEmpty);
+        for (final box in boxes) {
+          expect(paragraph.localToGlobal(box.toRect().topLeft).dy,
+              greaterThanOrEqualTo(clip.top));
+          expect(paragraph.localToGlobal(box.toRect().bottomRight).dy,
+              lessThanOrEqualTo(clip.bottom));
+        }
+      }
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('code is highlighted and review diff shows edited lines', (

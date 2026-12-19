@@ -5,7 +5,10 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
-import 'code_syntax.dart';
+import '../theme.dart' show kCodeFontFamily;
+import 'agy_animated_size.dart';
+import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
+import 'file_icon.dart';
 
 /// Compact, Antigravity 2.0 1:1 collapsible group of intermediate agent work
 /// steps (`Worked for Xs ⌄` / `Explored N files, edited M files, ran K commands`).
@@ -237,7 +240,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 const SizedBox(width: 4),
                 AnimatedRotation(
                   turns: _expanded ? 0.25 : 0.0,
-                  duration: ExpressiveMotion.durationFast,
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : ExpressiveMotion.durationFast,
                   curve: ExpressiveMotion.emphasizedDecelerate,
                   child: Icon(
                     Icons.keyboard_arrow_right_rounded,
@@ -264,7 +269,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
             ),
           ),
         ),
-        AnimatedSize(
+        AgyAnimatedSize(
           duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topLeft,
@@ -350,7 +355,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               ),
             ),
           ),
-          AnimatedSize(
+          AgyAnimatedSize(
             duration: ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
             alignment: Alignment.topLeft,
@@ -398,6 +403,10 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
 
     if (step.kind == ChatStepKind.codeAction) {
       final lines = step.codeOrOutput.split('\n');
+      final added = diffAddedForeground(scheme.brightness);
+      final removed = diffRemovedForeground(scheme.brightness);
+      final addedBackground = added.withValues(alpha: 0.14);
+      final removedBackground = removed.withValues(alpha: 0.14);
       return Container(
         constraints: const BoxConstraints(maxHeight: 260),
         decoration: BoxDecoration(
@@ -413,21 +422,21 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               for (final line in lines)
                 Container(
                   color: line.startsWith('+ ')
-                      ? const Color(0xFF2E7D32).withValues(alpha: 0.18)
+                      ? addedBackground
                       : (line.startsWith('- ')
-                          ? scheme.error.withValues(alpha: 0.16)
+                          ? removedBackground
                           : Colors.transparent),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
                   child: SelectableText(
                     line,
                     style: TextStyle(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       fontSize: widget.codeFontSize - 1,
                       height: 1.38,
                       color: line.startsWith('+ ')
-                          ? const Color(0xFF81C784)
+                          ? added
                           : (line.startsWith('- ')
-                              ? scheme.error
+                              ? removed
                               : scheme.onSurfaceVariant),
                     ),
                   ),
@@ -467,7 +476,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                           : '\$ ${step.text}',
                       maxLines: 2,
                       style: TextStyle(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         fontSize: widget.codeFontSize - 1,
                         color: scheme.onSurface,
                       ),
@@ -497,7 +506,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 child: SelectableText(
                   outputText,
                   style: TextStyle(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontSize: widget.codeFontSize - 1,
                     height: 1.4,
                     color: scheme.onSurfaceVariant,
@@ -549,11 +558,9 @@ class _CompactStepHeader extends StatelessWidget {
 
     final (primaryLabel, secondaryLabel) = _labels(hasCommandSummary);
 
-    final fileBadge =
-        (step.kind == ChatStepKind.viewFile ||
-            step.kind == ChatStepKind.codeAction)
-        ? fileTypeBadge(step.text, scheme)
-        : null;
+    final isFileStep =
+        step.kind == ChatStepKind.viewFile ||
+        step.kind == ChatStepKind.codeAction;
     return Row(
       children: [
         if (step.isRunning) ...[
@@ -566,7 +573,7 @@ class _CompactStepHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-        ] else if (fileBadge == null &&
+        ] else if (!isFileStep &&
             step.kind != ChatStepKind.runCommand) ...[
           Icon(
             icon,
@@ -590,9 +597,9 @@ class _CompactStepHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (fileBadge != null) ...[
+          if (isFileStep) ...[
             const SizedBox(width: 6),
-            Icon(fileBadge.icon, size: 13.5, color: fileBadge.color),
+            AgyFileIcon(step.fileUri ?? step.text, size: 13.5),
           ],
           if (secondaryLabel.isNotEmpty) const SizedBox(width: 5),
         ],
@@ -609,7 +616,7 @@ class _CompactStepHeader extends StatelessWidget {
                             !hasCommandSummary) ||
                         step.kind == ChatStepKind.viewFile ||
                         step.kind == ChatStepKind.codeAction
-                    ? 'Consolas'
+                    ? kCodeFontFamily
                     : null,
                 color: step.kind == ChatStepKind.runCommand && hasCommandSummary
                     ? scheme.onSurfaceVariant
@@ -646,7 +653,9 @@ class _CompactStepHeader extends StatelessWidget {
           const SizedBox(width: 4),
           AnimatedRotation(
             turns: isOpen ? 0.25 : 0.0,
-            duration: ExpressiveMotion.durationFast,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
             child: Icon(
               Icons.keyboard_arrow_right_rounded,
@@ -715,12 +724,12 @@ class _CompactStepHeader extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelSmall?.copyWith(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                     color: part.startsWith('+')
-                        ? const Color(0xFF4CAF50)
+                        ? diffAddedForeground(scheme.brightness)
                         : (part.startsWith('-')
-                              ? scheme.error
+                              ? diffRemovedForeground(scheme.brightness)
                               : scheme.onSurfaceVariant),
                   ),
                 ),

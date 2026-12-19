@@ -685,9 +685,16 @@ void main() {
       await tester.pump();
       expect(find.text('Commit Changes'), findsOneWidget);
 
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Enter commit message…'),
-        'fix: handle commit errors',
+      final message = find.widgetWithText(TextField, 'Enter commit message…');
+      await tester.enterText(message, 'fix: handle commit errors');
+      await tester.pump();
+      final input = tester.widget<InputDecorator>(
+        find.descendant(of: message, matching: find.byType(InputDecorator)),
+      );
+      expect(input.isFocused, isTrue);
+      expect(
+        input.decoration.focusedBorder?.borderSide.color,
+        Theme.of(tester.element(message)).colorScheme.primary,
       );
       controller.failCommit = true;
       controller.holdCommit = Completer<void>();

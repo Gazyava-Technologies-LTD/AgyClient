@@ -24,7 +24,7 @@ class SplitChatPane extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: scheme.surface,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.hardEdge,
       child: Column(
         children: [
@@ -33,9 +33,29 @@ class SplitChatPane extends StatelessWidget {
             height: 1,
             color: scheme.outlineVariant.withValues(alpha: 0.3),
           ),
-          Expanded(child: _SplitHistory(controller, onOpenFile)),
-          _SplitQueue(controller),
-          _SplitComposer(controller),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) => Column(
+                children: [
+                  Expanded(child: _SplitHistory(controller, onOpenFile)),
+                  _SplitQueue(
+                    controller,
+                    maxHeight: constraints.maxHeight * 0.24,
+                  ),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight * 0.6,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      reverse: true,
+                      child: _SplitComposer(controller),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -70,24 +90,28 @@ class _SplitHeader extends StatelessWidget {
         : (conv?.title ?? 'Split View');
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
+      padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
       child: Row(
         children: [
           Icon(
             ctrl.splitIsSideQuestion
                 ? Icons.add_comment_outlined
                 : Icons.vertical_split_rounded,
+            color: scheme.onSurfaceVariant,
             size: 16,
-            color: scheme.primary,
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
+            child: Tooltip(
+              message: title,
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.titleSmall?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -95,7 +119,7 @@ class _SplitHeader extends StatelessWidget {
             tooltip: 'Close Split View',
             visualDensity: VisualDensity.compact,
             onPressed: ctrl.closeSplitConversation,
-            icon: const Icon(Icons.close_rounded, size: 18),
+            icon: const Icon(Icons.close_rounded, size: 16),
           ),
         ],
       ),
@@ -175,17 +199,24 @@ class _SplitHistory extends StatelessWidget {
 
     return items.isEmpty
         ? Center(
-            child: Text(
-              ctrl.splitIsSideQuestion
-                  ? 'Ask a side question without interrupting the main chat.'
-                  : 'Waiting for response…',
-              style: textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: Text(
+                  ctrl.splitIsSideQuestion
+                      ? 'Ask a side question without interrupting the main chat.'
+                      : 'Waiting for response…',
+                  textAlign: TextAlign.center,
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             ),
           )
         : ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (_, i) => items[i],
@@ -194,9 +225,10 @@ class _SplitHistory extends StatelessWidget {
 }
 
 class _SplitQueue extends StatelessWidget {
-  const _SplitQueue(this.ctrl);
+  const _SplitQueue(this.ctrl, {required this.maxHeight});
 
   final AgyController ctrl;
+  final double maxHeight;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -204,13 +236,20 @@ class _SplitQueue extends StatelessWidget {
     builder: (context, _) => ctrl.splitQueuedMessages.isEmpty
         ? const SizedBox.shrink()
         : ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 100),
-            child: ListView(
+            constraints: BoxConstraints(
+              maxHeight: maxHeight.clamp(0, 120).toDouble(),
+            ),
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              primary: false,
               shrinkWrap: true,
-              children: [
-                for (final message in ctrl.splitQueuedMessages)
-                  _buildQueuedMessage(context, ctrl, message),
-              ],
+              itemCount: ctrl.splitQueuedMessages.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 4),
+              itemBuilder: (context, i) => _buildQueuedMessage(
+                context,
+                ctrl,
+                ctrl.splitQueuedMessages[i],
+              ),
             ),
           ),
   );
@@ -221,17 +260,40 @@ class _SplitQueue extends StatelessWidget {
     QueuedChatMessage message,
   ) {
     final error = message.error;
-    final style = Theme.of(context).textTheme.bodySmall;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final status = error == null
         ? (message.sending ? 'Sending…' : 'Queued')
         : 'Send failed';
+    final titleColor = error == null
+        ? scheme.onSurface
+        : scheme.onErrorContainer;
+    final detailColor = error == null
+        ? scheme.onSurfaceVariant
+        : scheme.onErrorContainer;
     return ListTile(
       key: ObjectKey(message),
       dense: true,
-      title: Text(status, style: style),
+      tileColor: error == null
+          ? scheme.surfaceContainer
+          : scheme.errorContainer,
+      iconColor: detailColor,
+      contentPadding: const EdgeInsetsDirectional.only(start: 10, end: 4),
+      minVerticalPadding: 4,
+      horizontalTitleGap: 4,
+      shape: ExpressiveShape.border(ExpressiveShape.small),
+      title: Text(
+        status,
+        style: theme.textTheme.labelMedium?.copyWith(color: titleColor),
+      ),
       subtitle: Tooltip(
         message: error ?? status,
-        child: Text(message.text, maxLines: 2, overflow: TextOverflow.ellipsis),
+        child: Text(
+          message.text,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(color: detailColor),
+        ),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -239,12 +301,16 @@ class _SplitQueue extends StatelessWidget {
           if (error != null && !message.sending && !message.editing)
             IconButton(
               tooltip: 'Retry sending',
+              visualDensity: VisualDensity.compact,
+              color: detailColor,
               onPressed: () => ctrl.retryQueuedMessage(message),
               icon: const Icon(Icons.refresh_rounded, size: 16),
             ),
           if (!message.sending && !message.editing)
             IconButton(
               tooltip: 'Dismiss message',
+              visualDensity: VisualDensity.compact,
+              color: detailColor,
               onPressed: () => ctrl.dismissQueuedMessage(message),
               icon: const Icon(Icons.close_rounded, size: 16),
             ),
@@ -383,15 +449,29 @@ class _SplitComposerState extends State<_SplitComposer> {
 
   Widget _buildComposer(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-      child: Material(
-        color: scheme.surfaceContainerLow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+    final style = Theme.of(context).textTheme.bodyMedium
+        ?.copyWith(height: 1.45);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final stop = ctrl.splitIsRunning && !_hasInput;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListenableBuilder(
+          listenable: _inputFocusNode,
+          builder: (context, _) => AnimatedContainer(
+            duration: reduceMotion
+                ? Duration.zero
+                : ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            height: 1,
+            color: _inputFocusNode.hasFocus
+                ? scheme.primary
+                : scheme.outlineVariant.withValues(alpha: 0.35),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -402,20 +482,20 @@ class _SplitComposerState extends State<_SplitComposer> {
                 minLines: 1,
                 maxLines: 5,
                 enabled: ctrl.serverStatus.isRunning,
-                style: textTheme.bodyMedium?.copyWith(height: 1.4),
+                style: style,
                 decoration: InputDecoration(
                   hintText: ctrl.splitIsSideQuestion
                       ? 'Ask a side question…'
                       : 'Reply in split view…',
-                  hintStyle: textTheme.bodyMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+                  hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
+                  hintMaxLines: 2,
                   filled: false,
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
                   isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 4),
                 ),
               ),
               const SizedBox(height: 8),
@@ -424,9 +504,15 @@ class _SplitComposerState extends State<_SplitComposer> {
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, constraints) => Align(
-                        alignment: Alignment.centerLeft,
+                        alignment: AlignmentDirectional.centerStart,
                         child: ModelPickerButton(
-                          compact: constraints.maxWidth < 320,
+                          compact:
+                              constraints.maxWidth <
+                              64 +
+                                  112 *
+                                      MediaQuery.textScalerOf(context)
+                                          .scale(12) /
+                                      12,
                           models: ctrl.models,
                           selected: ctrl.splitSelectedModel,
                           quotaGroups: ctrl.quotaGroups,
@@ -442,38 +528,57 @@ class _SplitComposerState extends State<_SplitComposer> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  if (ctrl.splitIsRunning && !_hasInput)
-                    FilledButton.tonal(
-                      onPressed: ctrl.cancelSplitRun,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: scheme.errorContainer,
-                        foregroundColor: scheme.onErrorContainer,
-                        shape: const CircleBorder(),
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(32, 32),
-                        maximumSize: const Size(32, 32),
-                      ),
-                      child: const Icon(Icons.stop_rounded, size: 17),
-                    )
-                  else
-                    FilledButton(
-                      onPressed: _hasInput && ctrl.serverStatus.isRunning
-                          ? _send
-                          : null,
-                      style: FilledButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(32, 32),
-                        maximumSize: const Size(32, 32),
-                      ),
-                      child: const Icon(Icons.arrow_forward_rounded, size: 17),
+                  AnimatedSwitcher(
+                    duration: reduceMotion
+                        ? Duration.zero
+                        : ExpressiveMotion.durationFast,
+                    switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                    switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                    transitionBuilder: (child, animation) => ScaleTransition(
+                      scale: Tween<double>(
+                        begin: 0.82,
+                        end: 1,
+                      ).animate(animation),
+                      child: FadeTransition(opacity: animation, child: child),
                     ),
+                    child: Tooltip(
+                      key: ValueKey(stop),
+                      message: stop
+                          ? 'Stop generation'
+                          : ctrl.settings.sendKeyMode == 'ctrl_enter'
+                          ? 'Send (Ctrl+Enter)'
+                          : 'Send (Enter)',
+                      child: FilledButton(
+                        onPressed: stop
+                            ? ctrl.cancelSplitRun
+                            : (_hasInput && ctrl.serverStatus.isRunning
+                                  ? _send
+                                  : null),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: stop ? scheme.error : null,
+                          foregroundColor: stop ? scheme.onError : null,
+                          shape: ExpressiveShape.border(ExpressiveShape.small),
+                          padding: EdgeInsets.zero,
+                          minimumSize: Size.zero,
+                          fixedSize: const Size.square(34),
+                          visualDensity: VisualDensity.standard,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Icon(
+                          stop
+                              ? Icons.stop_rounded
+                              : Icons.arrow_forward_rounded,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 }

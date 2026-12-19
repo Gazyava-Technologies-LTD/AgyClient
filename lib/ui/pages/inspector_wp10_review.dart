@@ -124,25 +124,26 @@ class _InspectorReviewTab extends StatelessWidget {
       reviewTotalRemoved += rf.diff.removedCount;
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _toolbar(
-          context,
-          turns,
-          selectedTurn?.label,
-          allDiffs.length,
-          reviewTotalAdded,
-          reviewTotalRemoved,
-          diffs,
-          allCollapsed,
-        ),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final showSidebar =
-                  state._showReviewSidebar && constraints.maxWidth >= 520;
-              return Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final canShowSidebar = constraints.maxWidth >= 520;
+        final showSidebar = state._showReviewSidebar && canShowSidebar;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _toolbar(
+              context,
+              turns,
+              selectedTurn?.label,
+              allDiffs.length,
+              reviewTotalAdded,
+              reviewTotalRemoved,
+              diffs,
+              allCollapsed,
+              canShowSidebar,
+            ),
+            Expanded(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
@@ -156,11 +157,11 @@ class _InspectorReviewTab extends StatelessWidget {
                   ),
                   if (showSidebar) _agentEdits(context, diffs, activeUri),
                 ],
-              );
-            },
-          ),
-        ),
-      ],
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -173,93 +174,79 @@ class _InspectorReviewTab extends StatelessWidget {
     int reviewTotalRemoved,
     List<FileDiffItem> diffs,
     bool allCollapsed,
+    bool canShowSidebar,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 2, 10, 8),
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
       child: Wrap(
-        spacing: 4,
+        spacing: 6,
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           _turnSelector(context, turns, turnLabel, fileCount),
-          if (reviewTotalAdded > 0 || reviewTotalRemoved > 0) ...[
-            const SizedBox(width: 8),
-            Text(
-              '+$reviewTotalAdded',
-              style: textTheme.labelSmall?.copyWith(
-                fontFamily: 'Consolas',
-                fontWeight: FontWeight.w600,
-                color: const Color(0xFF4CAF50),
-                fontFeatures: const [FontFeature.tabularFigures()],
+          if (reviewTotalAdded > 0 || reviewTotalRemoved > 0)
+            _InspectorDiffTotals(
+              added: reviewTotalAdded,
+              removed: reviewTotalRemoved,
+            ),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _commitButton(context),
+              IconButton(
+                tooltip: state._expandAllDiffHunks
+                    ? 'Collapse unchanged lines'
+                    : 'Expand all lines',
+                iconSize: 16,
+                onPressed: () => state._update(
+                  () => state._expandAllDiffHunks = !state._expandAllDiffHunks,
+                ),
+                icon: Icon(
+                  state._expandAllDiffHunks
+                      ? Icons.unfold_less_rounded
+                      : Icons.unfold_more_rounded,
+                  color: state._expandAllDiffHunks
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
               ),
-            ),
-            const SizedBox(width: 4),
-            Text(
-              '-$reviewTotalRemoved',
-              style: textTheme.labelSmall?.copyWith(
-                fontFamily: 'Consolas',
-                fontWeight: FontWeight.w600,
-                color: scheme.error,
-                fontFeatures: const [FontFeature.tabularFigures()],
+              IconButton(
+                tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
+                iconSize: 16,
+                onPressed: () => state._update(() {
+                  if (allCollapsed) {
+                    state._collapsedDiffUris.clear();
+                  } else {
+                    state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
+                  }
+                }),
+                icon: Icon(
+                  allCollapsed
+                      ? Icons.expand_more_rounded
+                      : Icons.expand_less_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
-            ),
-          ],
-          const SizedBox(width: 8),
-          _commitButton(context),
-          const SizedBox(width: 4),
-          IconButton(
-            tooltip: state._expandAllDiffHunks
-                ? 'Collapse unchanged lines'
-                : 'Expand all lines',
-            visualDensity: VisualDensity.compact,
-            iconSize: 16,
-            onPressed: () => state._update(
-              () => state._expandAllDiffHunks = !state._expandAllDiffHunks,
-            ),
-            icon: Icon(
-              state._expandAllDiffHunks
-                  ? Icons.unfold_less_rounded
-                  : Icons.unfold_more_rounded,
-              color: state._expandAllDiffHunks
-                  ? scheme.primary
-                  : scheme.onSurfaceVariant,
-            ),
-          ),
-          IconButton(
-            tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
-            visualDensity: VisualDensity.compact,
-            iconSize: 16,
-            onPressed: () => state._update(() {
-              if (allCollapsed) {
-                state._collapsedDiffUris.clear();
-              } else {
-                state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
-              }
-            }),
-            icon: Icon(
-              allCollapsed
-                  ? Icons.expand_more_rounded
-                  : Icons.expand_less_rounded,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          IconButton(
-            tooltip: state._showReviewSidebar
-                ? 'Hide Agent Edits sidebar'
-                : 'Show Agent Edits sidebar',
-            visualDensity: VisualDensity.compact,
-            iconSize: 16,
-            onPressed: () => state._update(
-              () => state._showReviewSidebar = !state._showReviewSidebar,
-            ),
-            icon: Icon(
-              Icons.view_sidebar_outlined,
-              color: state._showReviewSidebar
-                  ? scheme.primary
-                  : scheme.onSurfaceVariant,
-            ),
+              if (canShowSidebar)
+                IconButton(
+                  tooltip: state._showReviewSidebar
+                      ? 'Hide Agent Edits sidebar'
+                      : 'Show Agent Edits sidebar',
+                  iconSize: 16,
+                  onPressed: () => state._update(
+                    () => state._showReviewSidebar = !state._showReviewSidebar,
+                  ),
+                  icon: Icon(
+                    Icons.view_sidebar_outlined,
+                    color: state._showReviewSidebar
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
           ),
         ],
       ),
@@ -272,57 +259,64 @@ class _InspectorReviewTab extends StatelessWidget {
     String? turnLabel,
     int fileCount,
   ) {
+    const uncommittedTurn = -1;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 180),
-      child: PopupMenuButton<int?>(
-        tooltip: 'Filter changes by turn',
-        padding: EdgeInsets.zero,
-        onSelected: (val) =>
-            state._update(() => state._selectedTurnStepIndex = val),
-        itemBuilder: (_) => [
-          PopupMenuItem<int?>(
-            value: null,
-            child: Text('Uncommitted ($fileCount files)'),
+      constraints: const BoxConstraints(maxWidth: 216),
+      child: Material(
+        color: scheme.surfaceContainer,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+        clipBehavior: Clip.antiAlias,
+        child: PopupMenuButton<int>(
+          tooltip: 'Filter changes by turn',
+          padding: EdgeInsets.zero,
+          position: PopupMenuPosition.under,
+          onSelected: (val) => state._update(
+            () => state._selectedTurnStepIndex = val == uncommittedTurn
+                ? null
+                : val,
           ),
-          for (final t in turns.reversed)
-            PopupMenuItem<int?>(
-              value: t.stepIndex,
-              child: Text(
-                t.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+          itemBuilder: (_) => [
+            PopupMenuItem<int>(
+              value: uncommittedTurn,
+              child: Text('Uncommitted ($fileCount files)'),
             ),
-        ],
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainer,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
+            for (final t in turns.reversed)
+              PopupMenuItem<int>(
+                value: t.stepIndex,
                 child: Text(
-                  turnLabel ?? 'Uncommitted',
+                  t.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurface,
-                    fontWeight: FontWeight.w600,
-                  ),
                 ),
               ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 15,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
+          ],
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    turnLabel ?? 'Uncommitted',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 15,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -334,56 +328,71 @@ class _InspectorReviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Material(
       color: scheme.primary,
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
       clipBehavior: Clip.antiAlias,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: () => state._showQuickCommitDialog(context, ctrl),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
-              child: Text(
-                'Commit',
-                style: textTheme.labelSmall?.copyWith(
-                  color: scheme.onPrimary,
-                  fontWeight: FontWeight.w600,
+      child: IntrinsicHeight(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: () => state._showQuickCommitDialog(context, ctrl),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 34),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  child: Align(
+                    widthFactor: 1,
+                    child: Text(
+                      'Commit',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-          Container(
-            width: 1,
-            height: 16,
-            color: scheme.onPrimary.withValues(alpha: 0.25),
-          ),
-          PopupMenuButton<String>(
-            tooltip: 'Commit & Git options',
-            padding: EdgeInsets.zero,
-            onSelected: (action) {
-              if (action == 'commit') {
-                state._showQuickCommitDialog(context, ctrl);
-              } else if (action == 'git') {
-                state.widget.onTabChanged(InspectorTab.git);
-              } else if (action == 'refresh') {
-                ctrl.refreshActiveDiffs();
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
-              PopupMenuItem(value: 'git', child: Text('Open Git panel')),
-              PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(5, 5, 7, 5),
-              child: Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 14,
-                color: scheme.onPrimary,
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              indent: 6,
+              endIndent: 6,
+              color: scheme.onPrimary.withValues(alpha: 0.25),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Commit & Git options',
+              padding: EdgeInsets.zero,
+              position: PopupMenuPosition.under,
+              onSelected: (action) {
+                if (action == 'commit') {
+                  state._showQuickCommitDialog(context, ctrl);
+                } else if (action == 'git') {
+                  state.widget.onTabChanged(InspectorTab.git);
+                } else if (action == 'refresh') {
+                  ctrl.refreshActiveDiffs();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
+                PopupMenuItem(value: 'git', child: Text('Open Git panel')),
+                PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
+              ],
+              child: SizedBox(
+                width: 32,
+                child: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: scheme.onPrimary,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -523,7 +532,7 @@ class _InspectorReviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Container(
       width: 196,
-      padding: const EdgeInsets.fromLTRB(4, 2, 10, 12),
+      padding: const EdgeInsets.fromLTRB(4, 2, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -531,7 +540,7 @@ class _InspectorReviewTab extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
             child: Text(
               'Agent Edits',
-              style: textTheme.labelSmall?.copyWith(
+              style: textTheme.labelMedium?.copyWith(
                 color: scheme.onSurfaceVariant,
                 fontWeight: FontWeight.w600,
               ),
@@ -543,16 +552,13 @@ class _InspectorReviewTab extends StatelessWidget {
               itemBuilder: (context, i) {
                 final d = diffs[i];
                 final isSelected = d.uri == activeUri;
-                final badge = fileTypeBadge(d.uri, scheme);
                 final relDir = state._relativeDirFor(d.uri, ctrl);
-                final shortDir = relDir.length > 16
-                    ? '…${relDir.substring(relDir.length - 14)}'
-                    : relDir;
+                final selectedColor = scheme.onSecondaryContainer;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: Material(
                     color: isSelected
-                        ? scheme.secondaryContainer.withValues(alpha: 0.7)
+                        ? scheme.secondaryContainer
                         : Colors.transparent,
                     borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
                     clipBehavior: Clip.antiAlias,
@@ -563,53 +569,52 @@ class _InspectorReviewTab extends StatelessWidget {
                           state._collapsedDiffUris.remove(d.uri);
                         });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
-                          state._scrollToDiffFile(d.uri);
+                          if (state.mounted) state._scrollToDiffFile(d.uri);
                         });
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
-                          vertical: 6,
+                          vertical: 4,
                         ),
                         child: Row(
                           children: [
-                            Icon(badge.icon, size: 13, color: badge.color),
+                            AgyFileIcon(
+                              d.uri,
+                              size: 13,
+                              color: isSelected ? selectedColor : null,
+                            ),
                             const SizedBox(width: 6),
                             Expanded(
-                              child: Row(
-                                children: [
-                                  Flexible(
-                                    flex: 2,
-                                    child: Text(
+                              child: Tooltip(
+                                message: fileUriToPath(d.uri),
+                                excludeFromSemantics: true,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
                                       d.displayName,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: textTheme.labelSmall?.copyWith(
+                                      style: textTheme.labelMedium?.copyWith(
                                         color: isSelected
-                                            ? scheme.onSecondaryContainer
+                                            ? selectedColor
                                             : scheme.onSurface,
-                                        fontWeight: isSelected
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
                                       ),
                                     ),
-                                  ),
-                                  if (shortDir.isNotEmpty) ...[
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        shortDir,
+                                    if (relDir.isNotEmpty)
+                                      Text(
+                                        relDir,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: textTheme.labelSmall?.copyWith(
-                                          fontSize: 10.5,
-                                          color: scheme.onSurfaceVariant
-                                              .withValues(alpha: 0.7),
+                                        style: textTheme.bodySmall?.copyWith(
+                                          color: isSelected
+                                              ? selectedColor
+                                              : scheme.onSurfaceVariant,
                                         ),
                                       ),
-                                    ),
                                   ],
-                                ],
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -622,16 +627,17 @@ class _InspectorReviewTab extends StatelessWidget {
                                 final letter = isNew
                                     ? 'U'
                                     : (isDel ? 'D' : 'M');
-                                final color = isNew
-                                    ? const Color(0xFF4CAF50)
-                                    : (isDel
-                                          ? scheme.error
-                                          : const Color(0xFFE6A23C));
+                                final color = isSelected
+                                    ? selectedColor
+                                    : isNew
+                                    ? diffAddedForeground(scheme.brightness)
+                                    : isDel
+                                    ? diffRemovedForeground(scheme.brightness)
+                                    : scheme.primary;
                                 return Text(
                                   letter,
                                   style: textTheme.labelSmall?.copyWith(
-                                    fontFamily: 'Consolas',
-                                    fontSize: 10.5,
+                                    fontFamily: kCodeFontFamily,
                                     fontWeight: FontWeight.w700,
                                     color: color,
                                   ),

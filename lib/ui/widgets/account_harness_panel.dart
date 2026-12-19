@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/account_harness.dart';
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import 'markdown_view.dart';
 
 /// Multi-account parallel compute harness panel ("Repultion Cluster").
@@ -72,8 +73,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       };
 
   Color _workerStatusColor(ServerStatus st, ColorScheme scheme) {
-    if (st.isRunning) return const Color(0xFF4CAF50);
-    if (st.isStarting) return const Color(0xFFE6A23C);
+    if (st.isRunning) return scheme.primary;
+    if (st.isStarting) return scheme.tertiary;
     if (st.isError) return scheme.error;
     return scheme.onSurfaceVariant.withValues(alpha: 0.45);
   }
@@ -168,156 +169,105 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
             .any((s) => s.isRunning || s.isStarting);
 
         return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 1. Cluster status header + auto-sleep control
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Icon(
-                            Icons.memory_rounded,
-                            size: 16,
-                            color: scheme.onPrimaryContainer,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Repultion Cluster',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              Text(
-                                '$onlineCount / $selectedCount selected nodes online',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        PopupMenuButton<int>(
-                          tooltip: 'Auto-sleep idle pool workers',
-                          initialValue: _harness.autoSleepMinutes,
-                          onSelected: _harness.setAutoSleepMinutes,
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(value: 0, child: Text('Auto-sleep: Off')),
-                            PopupMenuItem(
-                              value: -1,
-                              child: Text('Auto-sleep: Immediately after run'),
-                            ),
-                            PopupMenuItem(value: 5, child: Text('Auto-sleep: 5 min idle')),
-                            PopupMenuItem(value: 15, child: Text('Auto-sleep: 15 min idle')),
-                          ],
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.bedtime_outlined,
-                                  size: 13,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _autoSleepLabel(_harness.autoSleepMinutes),
-                                  style: textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: selectedCount == 0 || _harness.isRunning
-                              ? null
-                              : _harness.powerOnSelectedNodes,
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                          ),
-                          icon: const Icon(Icons.power_settings_new_rounded, size: 15),
-                          label: const Text('Power On All'),
-                        ),
-                        if (hasPoolWorkers)
-                          OutlinedButton.icon(
-                            onPressed: _harness.isRunning
-                                ? null
-                                : _harness.powerOffAllPoolNodes,
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                            ),
-                            icon: const Icon(Icons.stop_circle_outlined, size: 15),
-                            label: const Text('Stop Workers'),
-                          ),
-                        if (selectedCount < accounts.length)
-                          TextButton(
-                            onPressed: _harness.isRunning
-                                ? null
-                                : _harness.selectAllProfiles,
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            child: Text('Select all (${accounts.length})'),
-                          ),
-                      ],
-                    ),
-                  ],
+              Text(
+                'Repultion Cluster',
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-
-              const SizedBox(height: 12),
+              const SizedBox(height: 2),
+              Text(
+                '$onlineCount / $selectedCount selected nodes online',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: selectedCount == 0 || _harness.isRunning
+                        ? null
+                        : _harness.powerOnSelectedNodes,
+                    icon: const Icon(
+                      Icons.power_settings_new_rounded,
+                      size: 15,
+                    ),
+                    label: const Text('Power On All'),
+                  ),
+                  if (hasPoolWorkers)
+                    OutlinedButton.icon(
+                      onPressed: _harness.isRunning
+                          ? null
+                          : _harness.powerOffAllPoolNodes,
+                      icon: const Icon(Icons.stop_circle_outlined, size: 15),
+                      label: const Text('Stop Workers'),
+                    ),
+                  if (selectedCount < accounts.length)
+                    TextButton(
+                      onPressed: _harness.isRunning
+                          ? null
+                          : _harness.selectAllProfiles,
+                      child: Text('Select all (${accounts.length})'),
+                    ),
+                  PopupMenuButton<int>(
+                    tooltip: 'Auto-sleep idle pool workers',
+                    initialValue: _harness.autoSleepMinutes,
+                    onSelected: _harness.setAutoSleepMinutes,
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 0, child: Text('Auto-sleep: Off')),
+                      PopupMenuItem(
+                        value: -1,
+                        child: Text('Auto-sleep: Immediately after run'),
+                      ),
+                      PopupMenuItem(
+                        value: 5,
+                        child: Text('Auto-sleep: 5 min idle'),
+                      ),
+                      PopupMenuItem(
+                        value: 15,
+                        child: Text('Auto-sleep: 15 min idle'),
+                      ),
+                    ],
+                    borderRadius: BorderRadius.circular(7),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 34),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.bedtime_outlined,
+                              size: 15,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                _autoSleepLabel(_harness.autoSleepMinutes),
+                                style: textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const Divider(height: 17),
 
               // 2. Account Compute Nodes
               Row(
@@ -340,171 +290,174 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 ],
               ),
               const SizedBox(height: 6),
-              for (final acc in accounts) ...[
-                _buildAccountNodeCard(context, acc, selectedIds.contains(acc.id)),
-                const SizedBox(height: 6),
+              for (final (index, account) in accounts.indexed) ...[
+                if (index > 0) const Divider(height: 5),
+                _buildAccountNodeCard(
+                  context,
+                  account,
+                  selectedIds.contains(account.id),
+                ),
               ],
-
-              const SizedBox(height: 8),
+              const Divider(height: 17),
 
               // 3. Mode + Workspace Isolation + Unified Prompt Composer
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              _buildSelector<HarnessMode>(
+                context,
+                label: 'Execution mode',
+                options: const [
+                  (
+                    HarnessMode.autoSplit,
+                    Icons.call_split_rounded,
+                    'Auto-Split',
+                  ),
+                  (HarnessMode.customSlices, Icons.tune_rounded, 'Custom'),
+                  (
+                    HarnessMode.broadcast,
+                    Icons.dynamic_feed_rounded,
+                    'Broadcast',
+                  ),
+                ],
+                selected: _harness.mode,
+                onSelected: _harness.setMode,
+                accent: ExpressiveAccent.secondary,
+              ),
+              const SizedBox(height: 8),
+              _buildSelector<HarnessWorkspaceMode>(
+                context,
+                label: 'Workspace isolation',
+                options: const [
+                  (
+                    HarnessWorkspaceMode.readOnly,
+                    Icons.visibility_outlined,
+                    'Read-Only',
+                  ),
+                  (
+                    HarnessWorkspaceMode.gitWorktree,
+                    Icons.fork_right_rounded,
+                    'Worktrees',
+                  ),
+                  (
+                    HarnessWorkspaceMode.sharedWorkspace,
+                    Icons.folder_shared_outlined,
+                    'Shared',
+                  ),
+                ],
+                selected: _harness.workspaceMode,
+                onSelected: _harness.setWorkspaceMode,
+                accent: ExpressiveAccent.primary,
+              ),
+              const SizedBox(height: 10),
+              if (_harness.mode != HarnessMode.customSlices) ...[
+                TextField(
+                  controller: _promptCtrl,
+                  enabled: !_harness.isRunning,
+                  minLines: 2,
+                  maxLines: 5,
+                  style: textTheme.bodyMedium,
+                  decoration: agyFieldDecoration(
+                    context,
+                    hintText: _harness.mode == HarnessMode.autoSplit
+                        ? 'Enter one request — Repultion splits it across $selectedCount accounts and merges the result…'
+                        : 'Enter one prompt to run in parallel across all $selectedCount selected accounts…',
+                  ).copyWith(hintMaxLines: 4),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildModeSelector(context, scheme, textTheme),
-                    const SizedBox(height: 8),
-                    _buildWorkspaceIsolationSelector(context, scheme, textTheme),
-                    const SizedBox(height: 10),
-                    if (_harness.mode != HarnessMode.customSlices) ...[
-                      TextField(
-                        controller: _promptCtrl,
-                        enabled: !_harness.isRunning,
-                        minLines: 2,
-                        maxLines: 5,
-                        style: textTheme.bodySmall,
-                        decoration: InputDecoration(
-                          hintText: _harness.mode == HarnessMode.autoSplit
-                              ? 'Enter one request — Repultion splits it across $selectedCount accounts and merges the result…'
-                              : 'Enter one prompt to run in parallel across all $selectedCount selected accounts…',
-                          hintStyle: textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                          filled: true,
-                          fillColor: scheme.surfaceContainerLowest.withValues(
-                            alpha: 0.65,
-                          ),
-                          contentPadding: const EdgeInsets.all(10),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(
-                              color: scheme.outlineVariant.withValues(alpha: 0.4),
-                            ),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide(
-                              color: scheme.outlineVariant.withValues(alpha: 0.4),
-                            ),
-                          ),
+                const SizedBox(height: 8),
+              ],
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_harness.mode == HarnessMode.autoSplit)
+                    FilterChip(
+                      label: const Text('Review plan'),
+                      selected: _harness.reviewPlanBeforeRun,
+                      onSelected: _harness.isRunning
+                          ? null
+                          : _harness.setReviewPlanBeforeRun,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  FilterChip(
+                    label: const Text('Workspace'),
+                    selected: _harness.includeWorkspaceContext,
+                    onSelected: _harness.isRunning
+                        ? null
+                        : _harness.setIncludeWorkspaceContext,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  FilterChip(
+                    label: const Text('Auto-failover'),
+                    selected: _harness.autoFailover,
+                    onSelected: _harness.isRunning
+                        ? null
+                        : _harness.setAutoFailover,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (_harness.isRunning)
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _harness.cancelRun,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: scheme.errorContainer,
+                          foregroundColor: scheme.onErrorContainer,
+                        ),
+                        icon: const Icon(Icons.stop_rounded, size: 16),
+                        label: const Text('Stop Cluster'),
+                      ),
+                    )
+                  else if (_harness.phase ==
+                      HarnessPhase.awaitingPlanApproval) ...[
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _harness.approvePlanAndExecute,
+                        icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                        label: Text('Launch ${_harness.slices.length} Nodes'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _harness.resetRun,
+                      child: const Text('Cancel'),
+                    ),
+                  ] else ...[
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: selectedCount == 0
+                            ? null
+                            : () => _harness.startRun(_promptCtrl.text),
+                        icon: const Icon(Icons.bolt_rounded, size: 16),
+                        label: Text(
+                          selectedCount > 1
+                              ? 'Run Cluster (${selectedCount}x)'
+                              : 'Run on 1 Account',
                         ),
                       ),
-                      const SizedBox(height: 8),
+                    ),
+                    if (_harness.slices.isNotEmpty ||
+                        _harness.synthesizedOutput.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      IconButton(
+                        onPressed: _harness.resetRun,
+                        tooltip: 'Clear run',
+                        icon: Icon(
+                          Icons.delete_sweep_outlined,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
                     ],
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (_harness.mode == HarnessMode.autoSplit)
-                          FilterChip(
-                            label: const Text('Review plan'),
-                            selected: _harness.reviewPlanBeforeRun,
-                            onSelected: _harness.isRunning
-                                ? null
-                                : _harness.setReviewPlanBeforeRun,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        FilterChip(
-                          label: const Text('Workspace'),
-                          selected: _harness.includeWorkspaceContext,
-                          onSelected: _harness.isRunning
-                              ? null
-                              : _harness.setIncludeWorkspaceContext,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        FilterChip(
-                          label: const Text('Auto-failover'),
-                          selected: _harness.autoFailover,
-                          onSelected: _harness.isRunning
-                              ? null
-                              : _harness.setAutoFailover,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        if (_harness.isRunning)
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: _harness.cancelRun,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: scheme.errorContainer,
-                                foregroundColor: scheme.onErrorContainer,
-                                shape: const StadiumBorder(),
-                              ),
-                              icon: const Icon(Icons.stop_rounded, size: 16),
-                              label: const Text('Stop Cluster'),
-                            ),
-                          )
-                        else if (_harness.phase ==
-                            HarnessPhase.awaitingPlanApproval) ...[
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: _harness.approvePlanAndExecute,
-                              style: FilledButton.styleFrom(
-                                shape: const StadiumBorder(),
-                              ),
-                              icon: const Icon(Icons.play_arrow_rounded, size: 16),
-                              label: Text('Launch ${_harness.slices.length} Nodes'),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton(
-                            onPressed: _harness.resetRun,
-                            style: OutlinedButton.styleFrom(
-                              shape: const StadiumBorder(),
-                            ),
-                            child: const Text('Cancel'),
-                          ),
-                        ] else ...[
-                          Expanded(
-                            child: FilledButton.icon(
-                              onPressed: selectedCount == 0
-                                  ? null
-                                  : () => _harness.startRun(_promptCtrl.text),
-                              style: FilledButton.styleFrom(
-                                shape: const StadiumBorder(),
-                              ),
-                              icon: const Icon(Icons.bolt_rounded, size: 16),
-                              label: Text(
-                                selectedCount > 1
-                                    ? 'Run Cluster (${selectedCount}x)'
-                                    : 'Run on 1 Account',
-                              ),
-                            ),
-                          ),
-                          if (_harness.slices.isNotEmpty ||
-                              _harness.synthesizedOutput.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            IconButton(
-                              onPressed: _harness.resetRun,
-                              tooltip: 'Clear run',
-                              visualDensity: VisualDensity.compact,
-                              icon: Icon(
-                                Icons.delete_sweep_outlined,
-                                size: 18,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ],
-                    ),
                   ],
-                ),
+                ],
               ),
 
               // 4. Phase progress, pre-flight notes & errors
               if (_harness.phase != HarnessPhase.idle) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 _buildPhaseBanner(context, scheme, textTheme),
               ],
 
@@ -514,7 +467,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: scheme.secondaryContainer.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -553,7 +506,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: scheme.errorContainer.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -596,9 +549,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     if (_harness.hasActiveWorktrees && !_harness.isRunning)
                       TextButton.icon(
                         onPressed: _harness.cleanupWorktrees,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
                         icon: const Icon(Icons.cleaning_services_outlined, size: 14),
                         label: const Text('Clean worktrees'),
                       ),
@@ -606,8 +556,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 ),
                 const SizedBox(height: 6),
                 for (var i = 0; i < _harness.slices.length; i++) ...[
+                  if (i > 0) const Divider(height: 5),
                   _buildSliceCard(context, i, _harness.slices[i]),
-                  const SizedBox(height: 8),
                 ],
               ],
 
@@ -640,22 +590,25 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final isPrimary = acc.id == ctrl.activeAccount.id;
     final status = ctrl.poolWorkerStatusFor(acc.id);
     final statusColor = _workerStatusColor(status, scheme);
+    final planBadge = acc.planBadge;
     final models = ctrl.models;
     final selectedModel = _harness.modelOverrideFor(acc.id);
 
-    return AnimatedContainer(
-      duration: ExpressiveMotion.durationFast,
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(
+        end: selected ? scheme.surfaceContainerHigh : Colors.transparent,
+      ),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : ExpressiveMotion.durationFast,
       curve: ExpressiveMotion.emphasizedDecelerate,
-      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-      decoration: BoxDecoration(
-        color: selected
-            ? scheme.surfaceContainerHigh
-            : scheme.surfaceContainerLow.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: selected
-              ? scheme.primary.withValues(alpha: 0.45)
-              : scheme.outlineVariant.withValues(alpha: 0.25),
+      builder: (context, color, child) => Material(
+        color: color,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: child,
         ),
       ),
       child: Column(
@@ -664,8 +617,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           Row(
             children: [
               SizedBox(
-                width: 24,
-                height: 24,
+                width: 32,
+                height: 32,
                 child: Checkbox(
                   value: selected,
                   onChanged: _harness.isRunning
@@ -688,20 +641,20 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Flexible(
-                          child: Text(
-                            acc.displayTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodySmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                        Text(
+                          acc.displayTitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (acc.isPro || acc.planName.isNotEmpty) ...[
-                          const SizedBox(width: 6),
+                        if (planBadge.isNotEmpty)
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -709,20 +662,16 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                             ),
                             decoration: BoxDecoration(
                               color: scheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(999),
+                              borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              acc.planName.toUpperCase().contains('ULTRA')
-                                  ? 'ULTRA'
-                                  : 'PRO',
+                              planBadge,
                               style: textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
                                 fontWeight: FontWeight.w700,
                                 color: scheme.onSecondaryContainer,
                               ),
                             ),
                           ),
-                        ],
                       ],
                     ),
                     Text(
@@ -730,7 +679,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.labelSmall?.copyWith(
-                        fontSize: 11,
                         color: status.isError
                             ? scheme.error
                             : scheme.onSurfaceVariant,
@@ -752,7 +700,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                           }
                         },
                   tooltip: status.isRunning ? 'Stop worker' : 'Start worker',
-                  visualDensity: VisualDensity.compact,
                   iconSize: 16,
                   icon: status.isStarting
                       ? SizedBox(
@@ -777,12 +724,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           if (selected && models.isNotEmpty) ...[
             const SizedBox(height: 6),
             DropdownButtonHideUnderline(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(10),
-                ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: DropdownButton<String>(
                   isExpanded: true,
                   isDense: true,
@@ -828,19 +771,9 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               maxLines: 3,
               onChanged: (v) => _harness.setCustomPrompt(acc.id, v),
               style: textTheme.bodySmall,
-              decoration: InputDecoration(
+              decoration: agyFieldDecoration(
+                context,
                 hintText: 'Assigned sub-task for ${acc.displayTitle}…',
-                isDense: true,
-                filled: true,
-                fillColor: scheme.surfaceContainerLowest.withValues(alpha: 0.6),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
               ),
             ),
           ],
@@ -849,146 +782,81 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     );
   }
 
-  Widget _buildModeSelector(
-    BuildContext context,
-    ColorScheme scheme,
-    TextTheme textTheme,
-  ) {
-    Widget chip(HarnessMode mode, IconData icon, String label) {
-      final active = _harness.mode == mode;
-      return Expanded(
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: _harness.isRunning ? null : () => _harness.setMode(mode),
-            child: AnimatedContainer(
-              duration: ExpressiveMotion.durationFast,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
-              decoration: BoxDecoration(
-                color: active ? scheme.secondaryContainer : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 14,
-                    color: active
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: active
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurfaceVariant,
+  Widget _buildSelector<T>(
+    BuildContext context, {
+    required String label,
+    required List<(T, IconData, String)> options,
+    required T selected,
+    required ValueChanged<T> onSelected,
+    required ExpressiveAccent accent,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const shape = BorderRadius.all(Radius.circular(7));
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationFast;
+
+    return Semantics(
+      container: true,
+      label: label,
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final (value, icon, title) in options)
+            Semantics(
+              selected: selected == value,
+              child: AnimatedContainer(
+                duration: duration,
+                curve: ExpressiveMotion.emphasizedDecelerate,
+                decoration: BoxDecoration(
+                  color: selected == value
+                      ? accent.container(scheme)
+                      : Colors.transparent,
+                  borderRadius: shape,
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: shape,
+                    onTap: _harness.isRunning ? null : () => onSelected(value),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 32),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              icon,
+                              size: 16,
+                              color: selected == value
+                                  ? accent.onContainer(scheme)
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                title,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: selected == value
+                                      ? accent.onContainer(scheme)
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        children: [
-          chip(HarnessMode.autoSplit, Icons.call_split_rounded, 'Auto-Split'),
-          chip(HarnessMode.customSlices, Icons.tune_rounded, 'Custom'),
-          chip(HarnessMode.broadcast, Icons.dynamic_feed_rounded, 'Broadcast'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildWorkspaceIsolationSelector(
-    BuildContext context,
-    ColorScheme scheme,
-    TextTheme textTheme,
-  ) {
-    Widget option(HarnessWorkspaceMode mode, IconData icon, String label) {
-      final active = _harness.workspaceMode == mode;
-      return Expanded(
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: _harness.isRunning
-                ? null
-                : () => _harness.setWorkspaceMode(mode),
-            child: AnimatedContainer(
-              duration: ExpressiveMotion.durationFast,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-              decoration: BoxDecoration(
-                color: active
-                    ? scheme.primaryContainer.withValues(alpha: 0.65)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 13,
-                    color: active
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontSize: 11,
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: active
-                            ? scheme.onPrimaryContainer
-                            : scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLowest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          option(HarnessWorkspaceMode.readOnly, Icons.visibility_outlined, 'Read-Only'),
-          option(HarnessWorkspaceMode.gitWorktree, Icons.fork_right_rounded, 'Worktrees'),
-          option(HarnessWorkspaceMode.sharedWorkspace, Icons.folder_shared_outlined, 'Shared'),
         ],
       ),
     );
@@ -1057,7 +925,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1078,9 +946,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   _harness.slices.length > 1)
                 TextButton(
                   onPressed: () => _harness.synthesizeNow(),
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                  ),
                   child: const Text('Re-merge'),
                 ),
             ],
@@ -1089,7 +954,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
             const SizedBox(height: 8),
             LinearProgressIndicator(
               minHeight: 3,
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(6),
             ),
           ],
         ],
@@ -1108,7 +973,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
 
     final (statusColor, statusIcon) = switch (slice.status) {
       HarnessNodeRunStatus.completed => (
-        const Color(0xFF4CAF50),
+        scheme.tertiary,
         Icons.check_circle_rounded,
       ),
       HarnessNodeRunStatus.failed => (scheme.error, Icons.error_rounded),
@@ -1117,24 +982,15 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         Icons.cancel_outlined,
       ),
       HarnessNodeRunStatus.waiting => (
-        const Color(0xFFE6A23C),
+        scheme.secondary,
         Icons.pan_tool_alt_outlined,
       ),
       HarnessNodeRunStatus.running => (scheme.primary, Icons.bolt_rounded),
       _ => (scheme.onSurfaceVariant, Icons.schedule_rounded),
     };
 
-    return Container(
+    final content = Padding(
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: isWaiting
-            ? scheme.primaryContainer.withValues(alpha: 0.35)
-            : scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        border: isWaiting
-            ? Border.all(color: scheme.primary.withValues(alpha: 0.55))
-            : null,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1192,7 +1048,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     onPressed: () =>
                         widget.controller.openSplitConversation(slice.cascadeId!),
                     tooltip: 'Open worker in Split View',
-                    visualDensity: VisualDensity.compact,
                     iconSize: 15,
                     icon: Icon(
                       Icons.vertical_split_outlined,
@@ -1204,7 +1059,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                   IconButton(
                     onPressed: () => _harness.retryNode(slice.profileId),
                     tooltip: 'Retry node',
-                    visualDensity: VisualDensity.compact,
                     iconSize: 16,
                     icon: Icon(Icons.refresh_rounded, color: scheme.primary),
                   ),
@@ -1216,7 +1070,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       slice.accountLabel,
                     ),
                     tooltip: 'Copy output',
-                    visualDensity: VisualDensity.compact,
                     iconSize: 15,
                     icon: Icon(
                       Icons.copy_rounded,
@@ -1267,33 +1120,28 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.labelSmall?.copyWith(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
                   ],
                   const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  OverflowBar(
+                    alignment: MainAxisAlignment.end,
+                    overflowAlignment: OverflowBarAlignment.end,
+                    spacing: 6,
                     children: [
                       TextButton(
                         onPressed: () => _harness.respondToNodeInteraction(
                           slice.profileId,
                           allow: false,
                         ),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
                         child: const Text('Deny'),
                       ),
-                      const SizedBox(width: 6),
                       FilledButton(
                         onPressed: () => _harness.respondToNodeInteraction(
                           slice.profileId,
                           allow: true,
-                        ),
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
                         ),
                         child: const Text('Allow'),
                       ),
@@ -1307,12 +1155,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           // Git worktree branch & merge bar
           if (slice.worktreeBranch != null) ...[
             const SizedBox(height: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(10),
-              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
               child: Row(
                 children: [
                   Icon(
@@ -1327,7 +1171,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.labelSmall?.copyWith(
-                        fontFamily: 'Consolas',
+                        fontFamily: kCodeFontFamily,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -1336,7 +1180,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                     Text(
                       'Merged',
                       style: textTheme.labelSmall?.copyWith(
-                        color: const Color(0xFF4CAF50),
+                        color: scheme.tertiary,
                         fontWeight: FontWeight.w600,
                       ),
                     )
@@ -1345,13 +1189,6 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                       slice.worktreeDiffStat!.isNotEmpty)
                     FilledButton.tonal(
                       onPressed: () => _mergeWorktree(context, slice.profileId),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                      ),
                       child: const Text('Merge'),
                     ),
                 ],
@@ -1387,17 +1224,18 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                               : scheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 4),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 160),
-                          child: Text(
-                            tool.subtitle.isNotEmpty
-                                ? '${tool.title}: ${tool.subtitle}'
-                                : tool.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelSmall?.copyWith(
-                              fontSize: 10.5,
-                              color: scheme.onSurfaceVariant,
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 160),
+                            child: Text(
+                              tool.subtitle.isNotEmpty
+                                  ? '${tool.title}: ${tool.subtitle}'
+                                  : tool.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ),
@@ -1417,16 +1255,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               maxLines: 4,
               onChanged: (v) => _harness.updatePlannedSlice(index, prompt: v),
               style: textTheme.bodySmall,
-              decoration: InputDecoration(
-                isDense: true,
-                filled: true,
-                fillColor: scheme.surfaceContainerLowest.withValues(alpha: 0.6),
-                contentPadding: const EdgeInsets.all(8),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
-                ),
-              ),
+              decoration: agyFieldDecoration(context),
             ),
           ] else if (slice.error != null) ...[
             const SizedBox(height: 6),
@@ -1435,15 +1264,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
               style: textTheme.labelSmall?.copyWith(color: scheme.error),
             ),
           ] else if (expanded && slice.outputText.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: AgyMarkdownView(data: slice.outputText),
-            ),
+            const Divider(height: 13),
+            AgyMarkdownView(data: slice.outputText),
           ] else if (expanded && slice.thinkingText.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
@@ -1459,6 +1281,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
         ],
       ),
     );
+    return Material(
+      color: isWaiting ? scheme.surfaceContainerLow : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: content,
+    );
   }
 
   Widget _buildSynthesizedResultCard(
@@ -1466,76 +1294,54 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHigh,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-        border: Border.all(color: scheme.primary.withValues(alpha: 0.35)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.auto_awesome_rounded, size: 16, color: scheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Synthesized Result',
-                  style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 9),
+        Row(
+          children: [
+            Icon(Icons.auto_awesome_rounded, size: 16, color: scheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Synthesized Result',
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              IconButton(
-                onPressed: () => _copyText(
-                  context,
-                  _harness.synthesizedOutput,
-                  'Synthesized result',
-                ),
-                tooltip: 'Copy result',
-                visualDensity: VisualDensity.compact,
-                iconSize: 16,
-                icon: Icon(Icons.copy_rounded, color: scheme.onSurfaceVariant),
+            ),
+            IconButton(
+              onPressed: () => _copyText(
+                context,
+                _harness.synthesizedOutput,
+                'Synthesized result',
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: () => _continueInChat(context),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                ),
-                icon: const Icon(Icons.chat_bubble_outline_rounded, size: 14),
-                label: const Text('Continue in Chat'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _addResultToChatContext(context),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                ),
-                icon: const Icon(Icons.add_comment_outlined, size: 14),
-                label: const Text('Add to Context'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          AgyMarkdownView(data: _harness.synthesizedOutput),
-        ],
-      ),
+              tooltip: 'Copy result',
+              iconSize: 16,
+              icon: Icon(Icons.copy_rounded, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () => _continueInChat(context),
+              icon: const Icon(Icons.chat_bubble_outline_rounded, size: 14),
+              label: const Text('Continue in Chat'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _addResultToChatContext(context),
+              icon: const Icon(Icons.add_comment_outlined, size: 14),
+              label: const Text('Add to Context'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        AgyMarkdownView(data: _harness.synthesizedOutput),
+      ],
     );
   }
 
@@ -1545,112 +1351,105 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     TextTheme textTheme,
   ) {
     final history = _harness.runHistory;
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => setState(() => _historyExpanded = !_historyExpanded),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.history_rounded,
-                  size: 15,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Recent Runs (${history.length})',
-                    style: textTheme.labelMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: scheme.onSurfaceVariant,
-                    ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Divider(height: 9),
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _historyExpanded = !_historyExpanded),
+          child: Row(
+            children: [
+              Icon(
+                Icons.history_rounded,
+                size: 15,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Recent Runs (${history.length})',
+                  style: textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                if (_historyExpanded)
-                  TextButton(
-                    onPressed: _harness.isRunning ? null : _harness.clearRunHistory,
-                    style: TextButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    child: const Text('Clear'),
-                  ),
-                Icon(
-                  _historyExpanded
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
-                  size: 18,
-                  color: scheme.onSurfaceVariant,
+              ),
+              if (_historyExpanded)
+                TextButton(
+                  onPressed: _harness.isRunning
+                      ? null
+                      : _harness.clearRunHistory,
+                  child: const Text('Clear'),
                 ),
-              ],
-            ),
+              Icon(
+                _historyExpanded
+                    ? Icons.expand_less_rounded
+                    : Icons.expand_more_rounded,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
           ),
-          if (_historyExpanded) ...[
-            const SizedBox(height: 6),
-            for (final rec in history)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Material(
-                  color: scheme.surfaceContainerLowest.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(10),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: _harness.isRunning
-                        ? null
-                        : () => _harness.loadHistoryRun(rec),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  rec.prompt.isNotEmpty
-                                      ? rec.prompt
-                                      : '(Custom slices)',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: textTheme.bodySmall?.copyWith(
-                                    fontWeight: FontWeight.w500,
-                                  ),
+        ),
+        if (_historyExpanded) ...[
+          const SizedBox(height: 6),
+          for (final rec in history)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(7),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: _harness.isRunning
+                      ? null
+                      : () => _harness.loadHistoryRun(rec),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                rec.prompt.isNotEmpty
+                                    ? rec.prompt
+                                    : '(Custom slices)',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodySmall?.copyWith(
+                                  fontWeight: FontWeight.w500,
                                 ),
-                                Text(
-                                  '${_formatTimestamp(rec.timestamp)} · ${rec.slices.length} nodes · ${rec.phase.name}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
+                              ),
+                              Text(
+                                '${_formatTimestamp(rec.timestamp)} · ${rec.slices.length} nodes · ${rec.phase.name}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 16,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ],
-                      ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 16,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
-          ],
+            ),
         ],
-      ),
+      ],
     );
   }
 }

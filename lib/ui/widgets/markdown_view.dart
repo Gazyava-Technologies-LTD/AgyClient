@@ -6,7 +6,9 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart' show launchSafeExternalUri;
+import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
+import 'file_icon.dart';
 import 'rich_renderers.dart';
 
 final LinkedHashMap<String, List<_MdBlock>> _mdBlockCache =
@@ -34,7 +36,7 @@ List<_MdBlock> _parseBlocksCached(String data) {
 /// - Clickable file chips with language-colored icons for `[name](file:///...)`
 /// - Clickable web links for `[text](https://...)`
 /// - Recursive inline parser (nested `` `code` `` and links inside `**bold**` / `*italic*`)
-/// - Compact rounded inline code pills (no ragged padding spaces)
+/// - Selectable inline code with a tonal background
 /// - Nested bullet & numbered lists with real indentation, tables, dividers, and code cards
 class AgyMarkdownView extends StatelessWidget {
   const AgyMarkdownView({
@@ -362,31 +364,21 @@ class AgyMarkdownView extends StatelessWidget {
     return spans;
   }
 
-  InlineSpan _inlineCodeSpan(
+  TextSpan _inlineCodeSpan(
     BuildContext context,
     String code,
     TextStyle? base,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 1.5),
-        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Text(
-          code,
-          style: TextStyle(
-            fontFamily: 'Consolas',
-            fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
-            height: 1.3,
-            fontWeight: base?.fontWeight ?? FontWeight.w500,
-            color: scheme.primary,
-          ),
-        ),
+    return TextSpan(
+      text: code,
+      style: (base ?? const TextStyle()).copyWith(
+        fontFamily: kCodeFontFamily,
+        fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
+        height: 1.3,
+        fontWeight: base?.fontWeight ?? FontWeight.w500,
+        color: scheme.primary,
+        backgroundColor: scheme.surfaceContainerHigh,
       ),
     );
   }
@@ -399,7 +391,6 @@ class AgyMarkdownView extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final isFile = target.startsWith('file://');
-    final fileBadge = isFile ? _fileIconFor(label, target) : null;
 
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
@@ -415,25 +406,24 @@ class AgyMarkdownView extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (fileBadge != null) ...[
-                    Icon(
-                      fileBadge.$1,
-                      size: 13.5,
-                      color: fileBadge.$2,
-                    ),
+                  if (isFile) ...[
+                    AgyFileIcon(target, size: 13.5),
                     const SizedBox(width: 3.5),
                   ],
-                  Text(
-                    label,
-                    style: (base ?? const TextStyle()).copyWith(
-                      color: scheme.primary,
-                      fontWeight: isFile
-                          ? FontWeight.w500
-                          : (base?.fontWeight ?? FontWeight.w500),
-                      decoration: isFile
-                          ? TextDecoration.none
-                          : TextDecoration.underline,
-                      decorationColor: scheme.primary.withValues(alpha: 0.5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      textScaler: TextScaler.noScaling,
+                      style: (base ?? const TextStyle()).copyWith(
+                        color: scheme.primary,
+                        fontWeight: isFile
+                            ? FontWeight.w500
+                            : (base?.fontWeight ?? FontWeight.w500),
+                        decoration: isFile
+                            ? TextDecoration.none
+                            : TextDecoration.underline,
+                        decorationColor: scheme.primary.withValues(alpha: 0.5),
+                      ),
                     ),
                   ),
                 ],
@@ -448,34 +438,6 @@ class AgyMarkdownView extends StatelessWidget {
   Future<void> _handleLinkTap(String target) =>
       launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
 
-  (IconData, Color) _fileIconFor(String label, String target) {
-    final lower = '${label.toLowerCase()} ${target.toLowerCase()}';
-    if (lower.contains('.rs')) {
-      return (Icons.settings_suggest_rounded, const Color(0xFFDEA584));
-    }
-    if (lower.contains('.dart')) {
-      return (Icons.flutter_dash_rounded, const Color(0xFF40C4FF));
-    }
-    if (lower.contains('.py')) {
-      return (Icons.code_rounded, const Color(0xFF81C784));
-    }
-    if (lower.contains('.ts') || lower.contains('.tsx')) {
-      return (Icons.code_rounded, const Color(0xFF64B5F6));
-    }
-    if (lower.contains('.js') || lower.contains('.jsx')) {
-      return (Icons.code_rounded, const Color(0xFFFFD54F));
-    }
-    if (lower.contains('.json') || lower.contains('.yaml') || lower.contains('.yml') || lower.contains('.toml')) {
-      return (Icons.data_object_rounded, const Color(0xFFFFB74D));
-    }
-    if (lower.contains('.md')) {
-      return (Icons.article_outlined, const Color(0xFFCE93D8));
-    }
-    if (lower.contains('.exe') || lower.contains('.dll') || lower.contains('.so')) {
-      return (Icons.memory_rounded, const Color(0xFF90A4AE));
-    }
-    return (Icons.description_outlined, const Color(0xFF90CAF9));
-  }
 }
 
 enum _MdKind { paragraph, heading, code, math, image, listItem, quote, divider, table }
@@ -774,7 +736,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
 
     return Material(
       color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -790,7 +752,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
                   'mermaid',
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -817,7 +779,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
               child: SelectableText(
                 widget.source,
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: widget.codeFontSize,
                   height: 1.5,
                   color: scheme.onSurface,
@@ -902,6 +864,9 @@ class _MarkdownImageCard extends StatelessWidget {
             onTap: (isRemote || exists)
                 ? () => showDialog<void>(
                       context: context,
+                      animationStyle: MediaQuery.disableAnimationsOf(context)
+                          ? AnimationStyle.noAnimation
+                          : null,
                       builder: (_) => Dialog(
                         backgroundColor: scheme.surface,
                         child: Column(
@@ -1111,7 +1076,7 @@ class _MarkdownCodeBlock extends StatelessWidget {
     }
     return Material(
       color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1125,7 +1090,7 @@ class _MarkdownCodeBlock extends StatelessWidget {
                   block.language.isEmpty ? 'code' : block.language,
                   style: textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1143,7 +1108,7 @@ class _MarkdownCodeBlock extends StatelessWidget {
                 brightness: Theme.of(context).brightness,
                 language: block.language.toLowerCase(),
                 baseStyle: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: codeFontSize,
                   height: 1.5,
                   color: scheme.onSurface,

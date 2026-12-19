@@ -11,6 +11,9 @@ Future<T?> showManagedDialog<T>({
   final route = DialogRoute<T>(
     context: context,
     builder: builder,
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     barrierDismissible: barrierDismissible,
     themes: InheritedTheme.capture(from: context, to: navigator.context),
   );

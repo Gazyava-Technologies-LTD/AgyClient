@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../core/diag_reporter.dart';
+import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
 
 // =============================================================================
@@ -217,8 +218,8 @@ class CodeEditingController extends TextEditingController {
     required bool withComposing,
   }) {
     final brightness = Theme.of(context).brightness;
-    final baseStyle = (style ?? const TextStyle(fontFamily: 'Consolas')).copyWith(
-      fontFamily: 'Consolas',
+    final baseStyle = (style ?? const TextStyle(fontFamily: kCodeFontFamily)).copyWith(
+      fontFamily: kCodeFontFamily,
     );
     final pattern = searchPattern;
     final matchBg = Theme.of(context).colorScheme.primary.withValues(alpha: 0.32);

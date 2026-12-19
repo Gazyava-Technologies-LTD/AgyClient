@@ -11,15 +11,20 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/account_harness_panel.dart';
+import '../widgets/agy_animated_size.dart';
+import '../widgets/agy_search_field.dart';
 import '../widgets/ansi_terminal_view.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/code_syntax.dart';
 import '../widgets/dialog_lifecycle.dart';
 import '../widgets/editor_tools.dart';
+import '../widgets/file_icon.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
+import 'git_action_feedback.dart';
 
 part 'inspector_wp10_overview.dart';
 part 'inspector_wp10_files.dart';
@@ -76,6 +81,21 @@ class _ReviewDiffCacheEntry {
   ComputedDiff? diff;
 }
 
+class _GitScope {
+  _GitScope(this.controller)
+    : generation = controller.workspaceGeneration,
+      workspace = controller.settings.activeWorkspaceUri;
+
+  final AgyController controller;
+  final int generation;
+  final String? workspace;
+
+  bool matches(AgyController ctrl) =>
+      identical(controller, ctrl) &&
+      generation == ctrl.workspaceGeneration &&
+      workspace == ctrl.settings.activeWorkspaceUri;
+}
+
 /// Computes the replacement content for reverting [hunkIdx] in [target],
 /// returning `null` when reverting the sole hunk of a newly created file so
 /// [AgyController.revertFileDiff] deletes the file rather than leaving a stub.
@@ -105,6 +125,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final CodeEditingController _editorCtrl = CodeEditingController();
   final FocusNode _editorFocusNode = FocusNode();
   final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   final TextEditingController _findCtrl = TextEditingController();
   final FocusNode _findFocusNode = FocusNode();
   final TextEditingController _replaceCtrl = TextEditingController();
@@ -155,13 +176,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
   String _gitInlineDiffMod = '';
   String? _gitInlineDiffMessage;
   int _gitInlineDiffRequest = 0;
-  (AgyController, int, String?)? _gitScope;
-  bool _gitBusy = false;
+  _GitScope? _gitScope;
+  Object? _gitActionRequest;
+  bool get _gitBusy => _gitActionRequest != null;
 
   @override
   void initState() {
     super.initState();
     widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
+    widget.controller.settingsChanges.addListener(_syncScopes);
     widget.controller.conversationChanges.addListener(_syncReviewScope);
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
@@ -179,8 +202,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
     super.didUpdateWidget(oldWidget);
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
+      oldWidget.controller.settingsChanges.removeListener(_syncScopes);
       oldWidget.controller.conversationChanges.removeListener(_syncReviewScope);
       widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
+      widget.controller.settingsChanges.addListener(_syncScopes);
       widget.controller.conversationChanges.addListener(_syncReviewScope);
     }
     _syncScopes();
@@ -209,10 +234,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
   @override
   void dispose() {
     widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
+    widget.controller.settingsChanges.removeListener(_syncScopes);
     widget.controller.conversationChanges.removeListener(_syncReviewScope);
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
     _searchCtrl.dispose();
+    _searchFocusNode.dispose();
     _findCtrl.dispose();
     _findFocusNode.dispose();
     _replaceCtrl.dispose();
@@ -231,13 +258,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _syncScopes() {
     final ctrl = widget.controller;
-    final gitScope = (
-      ctrl,
-      ctrl.workspaceGeneration,
-      ctrl.settings.activeWorkspaceUri,
-    );
-    if (_gitScope != gitScope) {
-      _gitScope = gitScope;
+    if (_gitScope?.matches(ctrl) != true) {
+      _gitScope = _GitScope(ctrl);
+      _gitActionRequest = null;
       _gitInlineDiffRequest++;
       _gitInlineDiffPath = null;
       _gitCommits = const [];
@@ -256,6 +279,25 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _resetWorkspaceSearch();
     }
     _syncReviewScope();
+  }
+
+  bool _isGitScopeCurrent(_GitScope scope) =>
+      mounted && identical(_gitScope, scope) && scope.matches(widget.controller);
+
+  Future<void> _withGitAction(
+    _GitScope scope,
+    Future<void> Function(bool Function() isCurrent) action,
+  ) async {
+    if (!_isGitScopeCurrent(scope) || _gitBusy) return;
+    final request = Object();
+    setState(() => _gitActionRequest = request);
+    bool isCurrent() =>
+        identical(_gitActionRequest, request) && _isGitScopeCurrent(scope);
+    try {
+      await action(isCurrent);
+    } finally {
+      if (isCurrent()) setState(() => _gitActionRequest = null);
+    }
   }
 
   void _syncReviewScope() {
@@ -339,10 +381,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   Future<void> _showFileContextMenu(
     BuildContext context,
-    AgyController ctrl,
     WorkspaceEntry entry,
-    Offset globalPos,
-  ) async {
+    Offset globalPos, {
+    required bool expanded,
+    required VoidCallback onOpen,
+  }) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
     final position = RelativeRect.fromRect(
@@ -358,14 +401,20 @@ class _InspectorPanelState extends State<InspectorPanel> {
           value: 'open',
           child: Row(
             children: [
-              Icon(
-                entry.isDirectory
-                    ? Icons.folder_open_rounded
-                    : Icons.description_outlined,
+              AgyFileIcon(
+                entry.uri,
+                isDirectory: entry.isDirectory,
+                expanded: true,
                 size: 15,
               ),
               const SizedBox(width: 8),
-              const Text('Open'),
+              Text(
+                !entry.isDirectory
+                    ? 'Open'
+                    : expanded
+                    ? 'Collapse folder'
+                    : 'Expand folder',
+              ),
             ],
           ),
         ),
@@ -391,12 +440,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
         ),
       ],
     );
+    if (!context.mounted) return;
     if (action == 'open') {
-      if (entry.isDirectory) {
-        await ctrl.loadDirectory(entry.uri);
-      } else {
-        await ctrl.openFile(entry.uri);
-      }
+      onOpen();
     } else if (action == 'copy_path') {
       await Clipboard.setData(ClipboardData(text: fsPath));
       if (context.mounted) {
@@ -439,8 +485,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+      color: scheme.surface,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -448,7 +494,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
           _buildHeader(context, ctrl),
           Expanded(
             child: AnimatedSwitcher(
-              duration: ExpressiveMotion.durationFast,
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : ExpressiveMotion.durationFast,
               switchInCurve: ExpressiveMotion.emphasizedDecelerate,
               switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
               transitionBuilder: (child, anim) {
@@ -492,48 +540,47 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
     Widget subPill(int index, IconData icon, String label) {
       final active = _swarmSubTab == index;
+      final foreground = active
+          ? scheme.onSecondaryContainer
+          : scheme.onSurfaceVariant;
+      final radius = ExpressiveShape.radius(ExpressiveShape.small);
       return Expanded(
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => setState(() => _swarmSubTab = index),
-            child: AnimatedContainer(
-              duration: ExpressiveMotion.durationFast,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: active
-                    ? scheme.secondaryContainer
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 14,
-                    color: active
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
+        child: Semantics(
+          selected: active,
+          child: Material(
+            color: active ? scheme.secondaryContainer : Colors.transparent,
+            borderRadius: radius,
+            animationDuration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : ExpressiveMotion.durationFast,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => setState(() => _swarmSubTab = index),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 30),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
                   ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: active
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurfaceVariant,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon, size: 16, color: foreground),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          style: textTheme.labelMedium?.copyWith(
+                            color: foreground,
+                            fontWeight: active ? FontWeight.w600 : null,
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -545,19 +592,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLowest.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Row(
-              children: [
-                subPill(0, Icons.memory_rounded, 'Account Cluster'),
-                subPill(1, Icons.hub_outlined, 'Swarm Board'),
-              ],
-            ),
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+          child: Row(
+            spacing: 4,
+            children: [
+              subPill(0, Icons.memory_rounded, 'Account Cluster'),
+              subPill(1, Icons.hub_outlined, 'Swarm Board'),
+            ],
           ),
         ),
         Expanded(
@@ -581,89 +622,69 @@ class _InspectorPanelState extends State<InspectorPanel> {
       InspectorTab.sidecars => (Icons.devices_other_rounded, 'Sidecars'),
     };
 
+    final isFileOrReview =
+        widget.activeTab == InspectorTab.files ||
+        widget.activeTab == InspectorTab.diffs;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+      padding: const EdgeInsets.fromLTRB(8, 3, 5, 3),
       child: Row(
+        spacing: 4,
         children: [
           Expanded(
-            child: Row(
-              children: [
-                if (widget.activeTab == InspectorTab.files ||
-                    widget.activeTab == InspectorTab.diffs) ...[
-                  Flexible(
-                    child: ListenableBuilder(
-                      listenable: ctrl.workspaceChanges,
-                      builder: (context, _) => _headerTabPill(
-                        context,
-                        icon: Icons.description_outlined,
-                        label: ctrl.openedFileUri != null
-                            ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                            : 'Open File',
-                        selected: widget.activeTab == InspectorTab.files,
-                        onTap: () => widget.onTabChanged(InspectorTab.files),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: _headerTabPill(
-                      context,
-                      icon: Icons.difference_outlined,
-                      label: 'Review',
-                      selected: widget.activeTab == InspectorTab.diffs,
-                      onTap: () {
-                        ctrl.refreshActiveDiffs();
-                        widget.onTabChanged(InspectorTab.diffs);
-                      },
-                    ),
-                  ),
-                ] else
-                  Flexible(
-                    child: Material(
-                      color: scheme.surfaceContainerHigh,
-                      borderRadius: ExpressiveShape.radius(
-                        ExpressiveShape.medium,
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(tabIcon, size: 14, color: scheme.onSurface),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                tabLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelMedium
-                                    ?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: scheme.onSurface,
-                                    ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: _closeInspector,
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 13,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
+            child: isFileOrReview
+                ? Row(
+                    spacing: 4,
+                    children: [
+                      Flexible(
+                        child: ListenableBuilder(
+                          listenable: ctrl.workspaceChanges,
+                          builder: (context, _) => _headerTabPill(
+                            context,
+                            icon: Icons.folder_outlined,
+                            filePath: ctrl.openedFileUri,
+                            label: ctrl.openedFileUri != null
+                                ? p.basename(fileUriToPath(ctrl.openedFileUri!))
+                                : 'Files',
+                            selected: widget.activeTab == InspectorTab.files,
+                            onTap: () =>
+                                widget.onTabChanged(InspectorTab.files),
+                          ),
                         ),
                       ),
-                    ),
+                      Flexible(
+                        child: _headerTabPill(
+                          context,
+                          icon: Icons.difference_outlined,
+                          label: 'Review',
+                          selected: widget.activeTab == InspectorTab.diffs,
+                          onTap: () {
+                            ctrl.refreshActiveDiffs();
+                            widget.onTabChanged(InspectorTab.diffs);
+                          },
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Icon(
+                        tabIcon,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tabLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(color: scheme.onSurface),
+                        ),
+                      ),
+                    ],
                   ),
-              ],
-            ),
           ),
           if (widget.onToggleExpandWidth != null)
             IconButton(
@@ -676,7 +697,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 widget.isExpandedWidth
                     ? Icons.close_fullscreen_rounded
                     : Icons.open_in_full_rounded,
-                size: 16,
+                size: 18,
                 color: scheme.onSurfaceVariant,
               ),
             ),
@@ -686,7 +707,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
             onPressed: _closeInspector,
             icon: Icon(
               Icons.close_rounded,
-              size: 17,
+              size: 18,
               color: scheme.onSurfaceVariant,
             ),
           ),
@@ -701,42 +722,53 @@ class _InspectorPanelState extends State<InspectorPanel> {
     required String label,
     required bool selected,
     required VoidCallback onTap,
+    String? filePath,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: selected ? scheme.surfaceContainerHigh : Colors.transparent,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 14,
-                color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 140),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                          color: selected
-                              ? scheme.onSurface
-                              : scheme.onSurfaceVariant,
+    final foreground = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
+    return Semantics(
+      selected: selected,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Material(
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+          animationDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : ExpressiveMotion.durationFast,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 30),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 6,
+                  children: [
+                    if (filePath != null)
+                      AgyFileIcon(filePath, size: 15)
+                    else
+                      Icon(icon, size: 15, color: foreground),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: foreground,
+                          fontWeight: selected ? FontWeight.w600 : null,
                         ),
-                  ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -818,7 +850,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
             controller: symCtrl,
             autofocus: true,
             onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
-            decoration: const InputDecoration(hintText: 'Symbol name…'),
+            decoration: agyFieldDecoration(dCtx, hintText: 'Symbol name…'),
           ),
           actions: [
             TextButton(
@@ -953,20 +985,40 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ? resultPath
             : p.join(workspacePath, resultPath);
         final uri = pathToFileUri(path);
-        return ListTile(
-          dense: true,
-          leading: const Icon(Icons.description_outlined, size: 17),
-          title: Text(
-            p.basename(path),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            p.relative(path, from: workspacePath),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+        final theme = Theme.of(context);
+        return InkWell(
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
           onTap: () => ctrl.openFile(uri),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            child: Row(
+              spacing: 8,
+              children: [
+                AgyFileIcon(path, size: 15),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        p.basename(path),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      Text(
+                        p.relative(path, from: workspacePath),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -1352,12 +1404,82 @@ class _InspectorPanelState extends State<InspectorPanel> {
     return turns;
   }
 
-  Future<void> _showQuickCommitDialog(BuildContext context, AgyController ctrl) async {
-    final msgCtrl = TextEditingController(text: _commitCtrl.text);
+  Future<void> _showQuickCommitDialog(
+    BuildContext context,
+    AgyController ctrl,
+  ) async {
+    final scope = _gitScope!;
+    if (!scope.matches(ctrl) || !_isGitScopeCurrent(scope) || _gitBusy) return;
+    final initialDraft = _commitCtrl.text;
+    final msgCtrl = TextEditingController(text: initialDraft);
     var generating = false;
     var committing = false;
     String? commitError;
-    final generation = ctrl.workspaceGeneration;
+
+    Future<void> generate(BuildContext dialog, StateSetter update) async {
+      if (!ctrl.serverStatus.isRunning) return;
+      await _withGitAction(scope, (isCurrent) async {
+        final draft = msgCtrl.text;
+        update(() {
+          generating = true;
+          commitError = null;
+        });
+        try {
+          final generated = await ctrl.generateCommitMessage();
+          if (isCurrent() &&
+              dialog.mounted &&
+              msgCtrl.text == draft &&
+              generated != null &&
+              generated.isNotEmpty) {
+            msgCtrl.text = generated;
+          }
+        } catch (error) {
+          reportCaughtError('GEN_COMMIT_MSG', error);
+          if (isCurrent() && dialog.mounted) {
+            commitError = 'Could not generate commit message: $error';
+          }
+        } finally {
+          if (dialog.mounted) update(() => generating = false);
+        }
+      });
+    }
+
+    Future<void> commit(BuildContext dialog, StateSetter update) async {
+      if (!_isGitScopeCurrent(scope)) {
+        Navigator.of(dialog).pop();
+        return;
+      }
+      final message = msgCtrl.text.trim();
+      if (message.isEmpty || !ctrl.serverStatus.isRunning) return;
+      await _withGitAction(scope, (isCurrent) async {
+        update(() {
+          committing = true;
+          commitError = null;
+        });
+        try {
+          final error = await runGitActionForFeedback(
+            ctrl,
+            'Commit',
+            () => ctrl.gitCommit(message),
+          );
+          if (!isCurrent() || !dialog.mounted) return;
+          if (error != null) {
+            commitError = error;
+            return;
+          }
+          if (_commitCtrl.text == initialDraft) _commitCtrl.clear();
+          Navigator.of(dialog).pop();
+          try {
+            await ctrl.refreshActiveDiffs();
+          } catch (error) {
+            reportCaughtError('DIFFS', error);
+          }
+        } finally {
+          if (dialog.mounted) update(() => committing = false);
+        }
+      });
+    }
+
     await showManagedDialog<void>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
@@ -1376,14 +1498,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     autofocus: true,
                     maxLines: 3,
                     minLines: 2,
-                    decoration: InputDecoration(
+                    decoration: agyFieldDecoration(
+                      dialogCtx,
                       hintText: 'Enter commit message…',
-                      filled: true,
-                      fillColor: scheme.surfaceContainerHigh,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1392,36 +1509,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     child: TextButton.icon(
                       onPressed: generating || committing
                           ? null
-                          : () async {
-                              setDialogState(() {
-                                generating = true;
-                                commitError = null;
-                              });
-                              String? generated;
-                              String? genError;
-                              try {
-                                generated = await ctrl.generateCommitMessage();
-                              } catch (e) {
-                                reportCaughtError('GEN_COMMIT_MSG', e);
-                                genError = 'Could not generate commit message: $e';
-                              } finally {
-                                if (dialogCtx.mounted) {
-                                  setDialogState(() {
-                                    generating = false;
-                                    if (genError != null) {
-                                      commitError = genError;
-                                    } else if (generated != null &&
-                                        generated.isNotEmpty) {
-                                      msgCtrl.text = generated;
-                                    }
-                                  });
-                                }
-                              }
-                            },
+                          : () => generate(dialogCtx, setDialogState),
                       icon: generating
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
+                          ? const SizedBox.square(
+                              dimension: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.auto_awesome_outlined, size: 16),
@@ -1443,53 +1534,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ),
             actions: [
               TextButton(
-                onPressed: committing ? null : () => Navigator.of(dialogCtx).pop(),
+                onPressed: committing
+                    ? null
+                    : () => Navigator.of(dialogCtx).pop(),
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: committing
+                onPressed: generating || committing
                     ? null
-                    : () async {
-                        if (generation != ctrl.workspaceGeneration) {
-                          Navigator.of(dialogCtx).pop();
-                          return;
-                        }
-                        final text = msgCtrl.text.trim();
-                        if (text.isEmpty) return;
-                        setDialogState(() {
-                          committing = true;
-                          commitError = null;
-                        });
-                        var ok = false;
-                        String? err;
-                        try {
-                          ok = await ctrl.gitCommit(text);
-                          if (!ok) {
-                            err = ctrl.lastError ?? 'Commit failed';
-                          }
-                        } catch (e) {
-                          err = e.toString();
-                        } finally {
-                          if (dialogCtx.mounted) {
-                            setDialogState(() {
-                              committing = false;
-                              commitError = ok ? null : err;
-                            });
-                          }
-                        }
-                        if (!ok || !mounted || !dialogCtx.mounted) return;
-                        _commitCtrl.clear();
-                        Navigator.of(dialogCtx).pop();
-                        try {
-                          await ctrl.refreshActiveDiffs();
-                        } catch (e) {
-                          reportCaughtError('DIFFS', e);
-                        }
-                      },
+                    : () => commit(dialogCtx, setDialogState),
                 child: committing
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
+                    ? const SizedBox.square(
+                        dimension: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Text('Commit'),
@@ -1502,9 +1558,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
     msgCtrl.dispose();
   }
 
-  Future<void> _loadGitWorktrees(String repoPath, {bool force = false}) async {
-    if (repoPath.isEmpty || _loadingWorktrees) return;
-    if (!force && _worktreesRepoPath == repoPath) return;
+  Future<void> _loadGitWorktrees(
+    _GitScope scope,
+    String repoPath, {
+    bool force = false,
+  }) async {
+    if (!_isGitScopeCurrent(scope) ||
+        repoPath.isEmpty ||
+        repoPath != scope.controller.vcsState.repoPath ||
+        (!force && (_loadingWorktrees || _worktreesRepoPath == repoPath))) {
+      return;
+    }
     final request = ++_worktreesRequest;
     _worktreesRepoPath = repoPath;
     _loadingWorktrees = true;
@@ -1514,7 +1578,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
         ['worktree', 'list', '--porcelain'],
         workingDirectory: fileUriToPath(repoPath),
       );
-      if (res.exitCode != 0 || !mounted || request != _worktreesRequest) return;
+      if (res.exitCode != 0 ||
+          !_isGitScopeCurrent(scope) ||
+          request != _worktreesRequest ||
+          repoPath != scope.controller.vcsState.repoPath) {
+        return;
+      }
       final parsed = <({String path, String branch})>[];
       String? curPath;
       String curBranch = '';
@@ -1538,9 +1607,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
       if (curPath != null) {
         parsed.add((path: curPath, branch: curBranch));
       }
-      if (mounted) {
-        setState(() => _worktrees = parsed);
-      }
+      setState(() => _worktrees = parsed);
     } catch (e) {
       reportCaughtError('GIT_WORKTREES', e, null, 'DEBUG');
     } finally {
@@ -1550,11 +1617,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   Future<void> _createWorktreeDialog(
     BuildContext context,
-    AgyController ctrl,
+    _GitScope scope,
     String repoPath,
   ) async {
+    final ctrl = scope.controller;
+    if (!_isGitScopeCurrent(scope) ||
+        _gitBusy ||
+        ctrl.vcsState.repoPath != repoPath) {
+      return;
+    }
     final branchCtrl = TextEditingController();
-    final generation = ctrl.workspaceGeneration;
     final branch = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1562,7 +1634,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
         content: TextField(
           controller: branchCtrl,
           autofocus: true,
-          decoration: const InputDecoration(
+          decoration: agyFieldDecoration(
+            ctx,
             labelText: 'New branch name',
             hintText: 'feat/my-task',
           ),
@@ -1581,108 +1654,111 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
     );
     branchCtrl.dispose();
-    if (!mounted || generation != ctrl.workspaceGeneration || branch == null || branch.isEmpty) {
+    if (!context.mounted ||
+        !_isGitScopeCurrent(scope) ||
+        branch == null ||
+        branch.isEmpty ||
+        ctrl.vcsState.repoPath != repoPath) {
       return;
     }
     final root = fileUriToPath(repoPath);
     final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final targetDir = p.join(
-      p.dirname(root),
-      '${p.basename(root)}-$safeDir',
-    );
-    try {
-      final res = await Process.run(
-        'git',
-        ['worktree', 'add', '-b', branch, targetDir],
-        workingDirectory: root,
-      );
-      if (res.exitCode == 0) {
-        if (!mounted || generation != ctrl.workspaceGeneration) return;
-        await _loadGitWorktrees(repoPath, force: true);
-        if (mounted && generation == ctrl.workspaceGeneration) {
-          await ctrl.openWorkspace(targetDir);
+    final targetDir = p.join(p.dirname(root), '${p.basename(root)}-$safeDir');
+    await _withGitAction(scope, (isCurrent) async {
+      bool isCurrentRepo() =>
+          isCurrent() && ctrl.vcsState.repoPath == repoPath;
+      String error;
+      try {
+        final result = await Process.run(
+          'git',
+          ['worktree', 'add', '-b', branch, targetDir],
+          workingDirectory: root,
+        );
+        if (!isCurrentRepo()) return;
+        if (result.exitCode == 0) {
+          await _loadGitWorktrees(scope, repoPath, force: true);
+          if (isCurrentRepo()) await ctrl.openWorkspace(targetDir);
+          return;
         }
-      } else if (context.mounted) {
+        error = result.stderr.toString().trim();
+      } catch (exception) {
+        error = exception.toString();
+      }
+      if (isCurrentRepo() && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('git worktree failed: ${res.stderr}')),
+          SnackBar(content: Text('git worktree failed: $error')),
         );
       }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('git worktree failed: $e')),
-        );
-      }
-    }
+    });
   }
 
-  Future<void> _refreshGitMeta(AgyController ctrl) async {
-    final generation = ctrl.workspaceGeneration;
+  Future<void> _refreshGitMeta(_GitScope scope) async {
+    if (!_isGitScopeCurrent(scope)) return;
+    _gitMetaRequested = true;
     final request = ++_gitMetaRequest;
-    final branches = await ctrl.gitListBranches();
-    if (!mounted || ctrl != widget.controller || generation != ctrl.workspaceGeneration ||
-        request != _gitMetaRequest) {
-      return;
+    final ctrl = scope.controller;
+
+    bool isCurrent() =>
+        _isGitScopeCurrent(scope) && request == _gitMetaRequest;
+    try {
+      final branches = await ctrl.gitListBranches();
+      if (!isCurrent()) return;
+      final commits = await ctrl.gitLog(limit: 12);
+      if (!isCurrent()) return;
+      setState(() {
+        _gitBranches = branches;
+        _gitCommits = commits;
+      });
+    } catch (error) {
+      reportCaughtError('GIT_META', error, null, 'DEBUG');
     }
-    final commits = await ctrl.gitLog(limit: 12);
-    if (!mounted || ctrl != widget.controller || generation != ctrl.workspaceGeneration ||
-        request != _gitMetaRequest) {
-      return;
-    }
-    setState(() {
-      _gitBranches = branches;
-      _gitCommits = commits;
-    });
   }
 
   Future<void> _runGitAction(
     BuildContext context,
-    AgyController ctrl,
+    _GitScope scope,
     String label,
-    Future<({bool ok, String output})> Function() fn,
-  ) async {
-    if (_gitBusy) return;
-    final generation = ctrl.workspaceGeneration;
-    setState(() => _gitBusy = true);
-    ({bool ok, String output}) res;
+    Future<({bool ok, String output})> Function(bool Function() isCurrent) run,
+  ) => _withGitAction(scope, (isCurrent) async {
+    ({bool ok, String output}) result;
     try {
-      res = await fn();
-    } catch (e) {
-      res = (ok: false, output: e.toString());
+      result = await run(isCurrent);
+    } catch (error) {
+      result = (ok: false, output: error.toString());
     }
-    if (!mounted) return;
-    setState(() => _gitBusy = false);
-    if (generation != ctrl.workspaceGeneration) return;
-    await _refreshGitMeta(ctrl);
-    if (context.mounted) {
+    if (!isCurrent()) return;
+    await _refreshGitMeta(scope);
+    if (isCurrent() && context.mounted) {
+      final firstLine = const LineSplitter().convert(result.output).firstOrNull;
+      final details = firstLine == null ? '' : ': $firstLine';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            res.ok
-                ? '$label succeeded${res.output.isNotEmpty ? ': ${res.output.split('\n').first}' : ''}'
-                : '$label failed: ${res.output}',
+            result.ok
+                ? '$label succeeded$details'
+                : '$label failed: ${result.output}',
           ),
           duration: const Duration(seconds: 3),
         ),
       );
     }
-  }
+  });
 
   Future<void> _openGitInlineDiff(
-    AgyController ctrl,
+    _GitScope scope,
     VcsState snapshot,
     VcsChangeItem change,
   ) async {
+    if (!_isGitScopeCurrent(scope)) return;
     final request = ++_gitInlineDiffRequest;
-    final generation = ctrl.workspaceGeneration;
+    final ctrl = scope.controller;
     ({List<int>? original, List<int>? modified})? contents;
     try {
       contents = await ctrl.gitChangeDiff(snapshot, change);
     } on FileSystemException {
       // The working file may have moved or been deleted after reading Git.
     }
-    if (!mounted || request != _gitInlineDiffRequest ||
-        generation != ctrl.workspaceGeneration || widget.controller != ctrl) {
+    if (!_isGitScopeCurrent(scope) || request != _gitInlineDiffRequest) {
       return;
     }
     final before = contents?.original;
@@ -1711,10 +1787,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   Future<void> _showCreateBranchDialog(
     BuildContext context,
-    AgyController ctrl,
+    _GitScope scope,
   ) async {
+    if (!_isGitScopeCurrent(scope) || _gitBusy) return;
     final nameCtrl = TextEditingController();
-    final generation = ctrl.workspaceGeneration;
     final name = await showManagedDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
@@ -1722,7 +1798,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
         content: TextField(
           controller: nameCtrl,
           autofocus: true,
-          decoration: const InputDecoration(hintText: 'feature/my-branch'),
+          decoration: agyFieldDecoration(dCtx, hintText: 'feature/my-branch'),
           onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
         ),
         actions: [
@@ -1738,8 +1814,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
     );
     nameCtrl.dispose();
-    if (name != null && name.isNotEmpty && context.mounted && generation == ctrl.workspaceGeneration) {
-      await _runGitAction(context, ctrl, 'Create branch $name', () => ctrl.gitCreateBranch(name));
+    if (name != null && name.isNotEmpty && context.mounted) {
+      await _runGitAction(
+        context,
+        scope,
+        'Create branch $name',
+        (_) => scope.controller.gitCreateBranch(name),
+      );
     }
   }
 }
@@ -1808,10 +1889,14 @@ class _InspectorTerminalTab extends StatelessWidget {
                     color: scheme.surfaceContainerLowest,
                     borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                     child: Center(
-                      child: Text(
-                        'Tap New to open an interactive ANSI PTY terminal',
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          'Tap New to open an interactive ANSI PTY terminal',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
                       ),
                     ),
                   )
@@ -1867,7 +1952,12 @@ class _InspectorTerminalTab extends StatelessWidget {
     bool Function(String) canSend,
     void Function(String, String) send,
   ) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final labelStyle = theme.textTheme.labelMedium;
+    final lineHeight = MediaQuery.textScalerOf(context)
+        .scale(labelStyle?.fontSize ?? 12) *
+        (labelStyle?.height ?? 1.33);
     return Row(
       children: [
         FilledButton.tonalIcon(
@@ -1879,7 +1969,7 @@ class _InspectorTerminalTab extends StatelessWidget {
         const SizedBox(width: 8),
         Expanded(
           child: SizedBox(
-            height: 32,
+            height: lineHeight + 20,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: terms.length,
@@ -1889,7 +1979,16 @@ class _InspectorTerminalTab extends StatelessWidget {
                 return InputChip(
                   visualDensity: VisualDensity.compact,
                   selected: t.terminalId == active?.terminalId,
-                  label: Text(t.title),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 180),
+                    child: Text(
+                      t.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: labelStyle,
+                    ),
+                  ),
+                  tooltip: t.title,
                   onSelected: (_) {
                     if (t.terminalId != active?.terminalId) {
                       state._update(() {
@@ -1990,7 +2089,7 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
             Text(
               '>',
               style: TextStyle(
-                fontFamily: 'Consolas',
+                fontFamily: kCodeFontFamily,
                 fontWeight: FontWeight.w700,
                 color: scheme.primary,
               ),
@@ -2007,7 +2106,7 @@ class _TerminalCommandFieldState extends State<_TerminalCommandField> {
                 },
                 onSubmitted: (_) => _send(),
                 style: TextStyle(
-                  fontFamily: 'Consolas',
+                  fontFamily: kCodeFontFamily,
                   fontSize: widget.controller.settings.codeFontSize - 0.5,
                 ),
                 decoration: const InputDecoration(

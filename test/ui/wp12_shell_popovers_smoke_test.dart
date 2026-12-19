@@ -1,6 +1,9 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/app_shell.dart';
+import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/theme.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
 import 'package:agy_client/ui/widgets/conversation_delete_dialog.dart';
@@ -90,6 +93,7 @@ Future<void> _pump(
   WidgetTester tester,
   Widget home, {
   double textScale = 2,
+  Brightness brightness = Brightness.light,
 }) async {
   tester.view.physicalSize = const Size(920, 620);
   tester.view.devicePixelRatio = 1;
@@ -98,7 +102,7 @@ Future<void> _pump(
   await tester.pumpWidget(
     MaterialApp(
       theme: buildAgyTheme(
-        brightness: Brightness.light,
+        brightness: brightness,
         seedColor: const Color(kAgyDefaultSeedArgb),
       ),
       builder: (context, child) => MediaQuery(
@@ -115,6 +119,13 @@ Future<void> _pump(
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   expect(finder.hitTestable(), findsOneWidget);
   await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _pressControl(WidgetTester tester, LogicalKeyboardKey key) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(key);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
   await tester.pumpAndSettle();
 }
 
@@ -182,6 +193,165 @@ void main() {
     await _tap(tester, find.text('New Conversation'));
     expect(ctrl.activeCascadeId, isNull);
     expect(find.text("Good to see you. What's next?"), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('sidebar rows use compact desktop heights at default scale', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl), textScale: 1);
+    for (final label in ['New Conversation', 'Smoke project']) {
+      final row = find.widgetWithText(InkWell, label).first;
+      expect(tester.getSize(row).height, lessThan(40), reason: label);
+      expect(row.hitTestable(), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'sidebar and Windows search sit above the canvas in ${brightness.name}',
+      (tester) async {
+        await _pump(
+          tester,
+          AgyAppShell(controller: ctrl),
+          textScale: 1,
+          brightness: brightness,
+        );
+        final project = find.text('Smoke project');
+        final conversation = find.text('Unassigned chat');
+        final account = find.byType(AccountSwitcherPill);
+        final lifted = Theme.of(
+          tester.element(account),
+        ).colorScheme.surfaceContainer;
+        final canvas = tester.widget<Scaffold>(find.byType(Scaffold).first);
+
+        Color? surfaceOf(Finder finder) => tester
+            .element(finder)
+            .findAncestorWidgetOfExactType<Material>()
+            ?.color;
+
+        expect(lifted, isNot(canvas.backgroundColor));
+        expect(surfaceOf(find.text('New Conversation')), lifted);
+        expect(surfaceOf(find.text('Search  Ctrl+K')), lifted);
+
+        final avatar = find.descendant(
+          of: account,
+          matching: find.byType(CircleAvatar),
+        );
+        final accountSurface = surfaceOf(avatar);
+        expect(accountSurface, lifted);
+        final statusDot = find.descendant(
+          of: account,
+          matching: find.byWidgetPredicate((widget) {
+            if (widget is! Container) return false;
+            final decoration = widget.decoration;
+            return decoration is BoxDecoration &&
+                decoration.shape == BoxShape.circle &&
+                decoration.border is Border;
+          }),
+        );
+        final decoration =
+            tester.widget<Container>(statusDot).decoration! as BoxDecoration;
+        expect((decoration.border! as Border).top.color, accountSurface);
+
+        expect(surfaceOf(project), Colors.transparent);
+        expect(surfaceOf(conversation), Colors.transparent);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        await mouse.moveTo(tester.getCenter(project));
+        await tester.pumpAndSettle();
+        expect(surfaceOf(project), lifted);
+        await mouse.moveTo(tester.getCenter(conversation));
+        await tester.pumpAndSettle();
+        expect(surfaceOf(project), Colors.transparent);
+        expect(surfaceOf(conversation), lifted);
+        expect(tester.takeException(), isNull);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.windows}),
+    );
+  }
+
+  testWidgets('blocked Chat sidebar shortcuts preserve an explicit choice', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    final collapse = find.byTooltip('Collapse sidebar (Ctrl+B)');
+    final expand = find.byTooltip('Expand sidebar (Ctrl+B)');
+    await _tap(tester, collapse);
+    expect(expand.hitTestable(), findsOneWidget);
+
+    tester.view.physicalSize = const Size(540, 620);
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    await _pressControl(tester, LogicalKeyboardKey.keyB);
+    await _pressControl(tester, LogicalKeyboardKey.keyK);
+    await _tap(tester, find.text('Toggle Sidebar'));
+    expect(collapse, findsNothing);
+
+    tester.view.physicalSize = const Size(920, 620);
+    await tester.pumpAndSettle();
+    expect(collapse, findsNothing);
+    await _tap(tester, expand);
+    expect(collapse.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Extensions restores the automatic sidebar as room returns', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    final collapse = find.byTooltip('Collapse sidebar (Ctrl+B)');
+    final expand = find.byTooltip('Expand sidebar (Ctrl+B)');
+    await _tap(tester, find.text('Plugins'));
+    expect(find.byType(ExtensionsPage), findsOneWidget);
+    expect(collapse.hitTestable(), findsOneWidget);
+
+    tester.view.physicalSize = const Size(540, 620);
+    await tester.pumpAndSettle();
+    expect(expand, findsNothing);
+    await _pressControl(tester, LogicalKeyboardKey.keyB);
+
+    tester.view.physicalSize = const Size(645, 620);
+    await tester.pumpAndSettle();
+    expect(expand.hitTestable(), findsOneWidget);
+    expect(collapse, findsNothing);
+
+    tester.view.physicalSize = const Size(920, 620);
+    await tester.pumpAndSettle();
+    expect(collapse.hitTestable(), findsOneWidget);
+    expect(expand, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a closing sidebar can reopen with its search intact', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    await _tap(tester, find.byTooltip('Search conversations'));
+
+    final search = find.widgetWithText(TextField, 'Search conversations…');
+    final collapse = find.byTooltip('Collapse sidebar (Ctrl+B)');
+    await tester.enterText(search, 'Smoke project');
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+
+    await tester.tap(collapse);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(search, findsOneWidget);
+    expect(search.hitTestable(), findsNothing);
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isFalse);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(search.hitTestable(), findsOneWidget);
+    expect(tester.widget<TextField>(search).controller!.text, 'Smoke project');
+
+    await _tap(tester, collapse);
+    expect(search, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

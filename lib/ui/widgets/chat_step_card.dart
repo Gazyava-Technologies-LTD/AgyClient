@@ -6,6 +6,8 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import '../theme.dart' show kCodeFontFamily;
+import 'agy_animated_size.dart';
 import 'markdown_view.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
@@ -251,7 +253,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
               ),
             ),
           AnimatedOpacity(
-            duration: const Duration(milliseconds: 140),
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 140),
             opacity: _hovered ? 1.0 : 0.0,
             child: Padding(
               padding: const EdgeInsets.only(top: 4, right: 4),
@@ -314,7 +318,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
             child: Material(
               color: scheme.surfaceContainerLow,
               borderRadius: ExpressiveShape.radius(
-                _thinkingExpanded ? ExpressiveShape.large : ExpressiveShape.full,
+                _thinkingExpanded ? 10 : 7,
               ),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
@@ -361,7 +365,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             const SizedBox(width: 6),
                           AnimatedRotation(
                             turns: _thinkingExpanded ? 0.5 : 0.0,
-                            duration: ExpressiveMotion.durationFast,
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : ExpressiveMotion.durationFast,
                             curve: ExpressiveMotion.emphasizedDecelerate,
                             child: Icon(
                               Icons.expand_more_rounded,
@@ -371,7 +377,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           ),
                         ],
                       ),
-                      AnimatedSize(
+                      AgyAnimatedSize(
                         duration: ExpressiveMotion.durationFast,
                         curve: ExpressiveMotion.emphasizedDecelerate,
                         alignment: Alignment.topLeft,
@@ -431,85 +437,78 @@ class _ChatStepCardState extends State<ChatStepCard> {
   }
 
   Widget _buildAssistantActionBar(BuildContext context, ChatStep step) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final captionStyle = theme.textTheme.labelSmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
+    );
+    final timestamp = step.completedAt ?? step.startedAt;
+    final usage = widget.tokenUsage;
+
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          _miniAction(
-            context,
-            icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
-            tooltip: 'Copy response',
-            onTap: () => _copyText(step.text),
+          Wrap(
+            spacing: 2,
+            children: [
+              _miniAction(
+                context,
+                icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+                tooltip: 'Copy response',
+                onTap: () => _copyText(step.text),
+              ),
+              if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
+                _miniAction(
+                  context,
+                  icon: _feedbackGiven == true
+                      ? Icons.thumb_up_rounded
+                      : Icons.thumb_up_outlined,
+                  tooltip: 'Good response',
+                  active: _feedbackGiven == true,
+                  onTap: () {
+                    setState(() => _feedbackGiven = true);
+                    widget.onFeedback!(true);
+                  },
+                ),
+                _miniAction(
+                  context,
+                  icon: _feedbackGiven == false
+                      ? Icons.thumb_down_rounded
+                      : Icons.thumb_down_outlined,
+                  tooltip: 'Bad response',
+                  active: _feedbackGiven == false,
+                  onTap: () {
+                    setState(() => _feedbackGiven = false);
+                    widget.onFeedback!(false);
+                  },
+                ),
+              ],
+              if (widget.onRevertHere != null)
+                _miniAction(
+                  context,
+                  icon: Icons.history_rounded,
+                  tooltip: 'Revert to this step',
+                  onTap: widget.onRevertHere!,
+                ),
+            ],
           ),
-          if (widget.onFeedback != null && step.messageId.isNotEmpty) ...[
-            const SizedBox(width: 2),
-            _miniAction(
-              context,
-              icon: _feedbackGiven == true
-                  ? Icons.thumb_up_rounded
-                  : Icons.thumb_up_outlined,
-              tooltip: 'Good response',
-              active: _feedbackGiven == true,
-              onTap: () {
-                setState(() => _feedbackGiven = true);
-                widget.onFeedback!(true);
-              },
-            ),
-            const SizedBox(width: 2),
-            _miniAction(
-              context,
-              icon: _feedbackGiven == false
-                  ? Icons.thumb_down_rounded
-                  : Icons.thumb_down_outlined,
-              tooltip: 'Bad response',
-              active: _feedbackGiven == false,
-              onTap: () {
-                setState(() => _feedbackGiven = false);
-                widget.onFeedback!(false);
-              },
-            ),
-          ],
-          if (widget.onRevertHere != null) ...[
-            const SizedBox(width: 2),
-            _miniAction(
-              context,
-              icon: Icons.history_rounded,
-              tooltip: 'Revert to this step',
-              onTap: widget.onRevertHere!,
-            ),
-          ],
-          if (step.completedAt != null || step.startedAt != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              _relativeAgeLabel(step.completedAt ?? step.startedAt!),
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                  ),
-            ),
-          ],
-          if (step.modelLabel.isNotEmpty) ...[
-            const SizedBox(width: 10),
-            Text(
-              step.modelLabel,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
-                  ),
-            ),
-          ],
-          if (widget.tokenUsage != null && widget.tokenUsage!.hasData) ...[
-            const SizedBox(width: 10),
+          if (timestamp != null)
+            Text(_relativeAgeLabel(timestamp), style: captionStyle),
+          if (step.modelLabel.isNotEmpty)
+            Text(step.modelLabel, style: captionStyle),
+          if (usage != null && usage.hasData)
             Tooltip(
-              message: widget.tokenUsage!.tooltipText,
+              message: usage.tooltipText,
               child: Text(
-                widget.tokenUsage!.compactLabel,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                usage.compactLabel,
+                style: captionStyle?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
-          ],
         ],
       ),
     );
@@ -550,6 +549,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (bytes == null && !hasFile) return;
     await showDialog<void>(
       context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       barrierColor: Colors.black.withValues(alpha: 0.82),
       builder: (dialogCtx) {
         final scheme = Theme.of(dialogCtx).colorScheme;
@@ -558,7 +560,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
           insetPadding: const EdgeInsets.all(24),
           child: Material(
             color: scheme.surfaceContainerLow,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
             clipBehavior: Clip.antiAlias,
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 780),
@@ -667,7 +669,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     return Material(
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        borderRadius: ExpressiveShape.radius(10),
         side: BorderSide(
           color: scheme.outlineVariant.withValues(alpha: 0.35),
         ),
@@ -757,7 +759,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.large,
+      corner: 10,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -805,7 +807,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
     final scheme = Theme.of(context).colorScheme;
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.large,
+      corner: 10,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
@@ -870,7 +872,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 child: SelectableText(
                   step.codeOrOutput,
                   style: TextStyle(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontSize: widget.codeFontSize - 0.5,
                     height: 1.45,
                     color: scheme.onSurfaceVariant,
@@ -892,7 +894,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
       color: step.waitingForInteraction
           ? scheme.primaryContainer.withValues(alpha: 0.45)
           : scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      borderRadius: ExpressiveShape.radius(10),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -918,7 +920,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                 child: SelectableText(
                   step.codeOrOutput.isNotEmpty ? step.codeOrOutput : step.text,
                   style: TextStyle(
-                    fontFamily: 'Consolas',
+                    fontFamily: kCodeFontFamily,
                     fontSize: widget.codeFontSize - 0.5,
                     height: 1.45,
                     color: scheme.onSurface,
@@ -1051,7 +1053,7 @@ class _AskQuestionCardState extends State<_AskQuestionCard> {
     final qs = _questions;
     return ExpressiveCard(
       color: scheme.surfaceContainer,
-      corner: ExpressiveShape.large,
+      corner: 10,
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1202,7 +1204,7 @@ class _ToolPillHeader extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontFamily: 'Consolas',
+                      fontFamily: kCodeFontFamily,
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
@@ -1235,7 +1237,7 @@ class _ToolPillHeader extends StatelessWidget {
                     ),
                     decoration: BoxDecoration(
                       color: scheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
                       step.subtitle,
@@ -1262,7 +1264,7 @@ class _ToolPillHeader extends StatelessWidget {
                       color: step.exitCode == 0
                           ? scheme.tertiaryContainer
                           : scheme.errorContainer,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
                       'exit ${step.exitCode}',

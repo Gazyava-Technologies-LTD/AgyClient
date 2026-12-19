@@ -1,3 +1,4 @@
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
@@ -8,9 +9,23 @@ Future<void> confirmConversationDeletion(
   String cascadeId,
   String title,
 ) async {
+  final scheme = Theme.of(context).colorScheme;
   final confirmed = await showDialog<bool>(
     context: context,
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : AnimationStyle(
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            reverseCurve: ExpressiveMotion.emphasizedAccelerate.flipped,
+          ),
     builder: (context) => AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.all(16),
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
+      titlePadding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+      contentPadding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       title: const Text('Delete conversation?'),
       content: Text(title),
       actions: [
@@ -20,6 +35,10 @@ Future<void> confirmConversationDeletion(
           child: const Text('Cancel'),
         ),
         FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: scheme.error,
+            foregroundColor: scheme.onError,
+          ),
           onPressed: () => Navigator.of(context).pop(true),
           child: const Text('Delete'),
         ),

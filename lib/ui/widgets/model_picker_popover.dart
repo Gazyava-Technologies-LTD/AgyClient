@@ -5,11 +5,12 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import 'agy_animated_size.dart';
 import 'popover_motion.dart';
 
 /// Antigravity 2.0 grouped model picker bound to its trigger button via
 /// [OverlayPortal] so it stays in the window when the trigger moves.
-/// Hovering or tapping `View Usage >` opens the Usage flyout side-by-side.
+/// Usage opens beside the model list when there is room.
 class ModelPickerButton extends StatefulWidget {
   const ModelPickerButton({
     super.key,
@@ -46,6 +47,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   String? _expandedFamily;
   bool _usageFlyoutOpen = false;
+  bool _usageFlyoutPinned = false;
   bool _hoveringUsageTrigger = false;
   bool _hoveringUsageCard = false;
   Timer? _usageHideTimer;
@@ -83,7 +85,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     _usageHideTimer?.cancel();
     _usageHideTimer = Timer(const Duration(milliseconds: 180), () {
       if (!mounted) return;
-      if (!_hoveringUsageTrigger && !_hoveringUsageCard && _usageFlyoutOpen) {
+      if (!_usageFlyoutPinned &&
+          !_hoveringUsageTrigger &&
+          !_hoveringUsageCard &&
+          _usageFlyoutOpen) {
         setState(() => _usageFlyoutOpen = false);
       }
     });
@@ -91,6 +96,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   void _closeUsageFlyoutNow() {
     _usageHideTimer?.cancel();
+    _usageFlyoutPinned = false;
     _hoveringUsageTrigger = false;
     _hoveringUsageCard = false;
     if (_usageFlyoutOpen) {
@@ -107,6 +113,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       setState(() {
         _expandedFamily = widget.selected?.familyName;
         _usageFlyoutOpen = false;
+        _usageFlyoutPinned = false;
         _hoveringUsageTrigger = false;
         _hoveringUsageCard = false;
       });
@@ -116,6 +123,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
   void _closePopover() {
     _usageHideTimer?.cancel();
+    _usageFlyoutPinned = false;
     _hoveringUsageTrigger = false;
     _hoveringUsageCard = false;
     final wasShowing = _portalCtrl.isShowing;
@@ -144,7 +152,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         color: _portalCtrl.isShowing
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: (widget.models.isEmpty && !_portalCtrl.isShowing)
@@ -173,7 +181,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               : Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
-                    vertical: 6,
+                    vertical: 8,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -194,6 +202,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                         const SizedBox(width: 6),
                       ],
                       Flexible(
+                        flex: 2,
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 160),
                           child: Text(
@@ -210,14 +219,16 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       ),
                       if (variant.isNotEmpty) ...[
                         const SizedBox(width: 5),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 76),
-                          child: Text(
-                            variant,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(color: scheme.onSurfaceVariant),
+                        Flexible(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 76),
+                            child: Text(
+                              variant,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(color: scheme.onSurfaceVariant),
+                            ),
                           ),
                         ),
                       ],
@@ -242,6 +253,14 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     OverlayChildLayoutInfo layoutInfo,
   ) {
     final groups = ModelFamilyGroup.fromModels(widget.models);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final anchor = MatrixUtils.transformRect(
+      layoutInfo.childPaintTransform,
+      Offset.zero & layoutInfo.childSize,
+    );
+    final overlayWidth = layoutInfo.overlaySize.width;
+    final opensLeft = anchor.center.dx > overlayWidth / 2;
+    final menuOrigin = opensLeft ? Alignment.bottomRight : Alignment.bottomLeft;
 
     return Stack(
       children: [
@@ -254,60 +273,118 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         ),
         AnchoredPopover(
           layoutInfo: layoutInfo,
+          alignRight: opensLeft,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              const idealMenuWidth = 294.0;
-              final availableWidth = constraints.maxWidth.isFinite
-                  ? constraints.maxWidth
-                  : 554.0;
-              final menuWidth = _usageFlyoutOpen
-                  ? math.min(idealMenuWidth, availableWidth * 0.52)
-                  : math.min(idealMenuWidth, availableWidth);
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  PopoverMotion(
-                    alignment: Alignment.bottomLeft,
-                    child: _buildModelMenuCard(
-                      context,
-                      groups,
-                      width: menuWidth,
-                    ),
-                  ),
-                  Flexible(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 170),
-                      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
-                      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.95, end: 1.0).animate(anim),
-                          alignment: Alignment.bottomLeft,
-                          child: child,
+              const idealMenuWidth = 296.0;
+              const minMenuWidth = 220.0;
+              const gap = 8.0;
+              final availableWidth = constraints.maxWidth;
+              final inset = (overlayWidth - availableWidth) / 2;
+              final splitWidth = math.min(
+                availableWidth,
+                (opensLeft ? anchor.right : overlayWidth - anchor.left) - inset,
+              );
+              final minUsageWidth =
+                  148 + MediaQuery.textScalerOf(context).scale(64);
+              final split = splitWidth >= minMenuWidth + gap + minUsageWidth;
+              final menuWidth = math.min(
+                idealMenuWidth,
+                split ? splitWidth - gap - minUsageWidth : availableWidth,
+              );
+              final usageWidth = split
+                  ? math.min(
+                      math.max(248.0, minUsageWidth),
+                      splitWidth - gap - menuWidth,
+                    )
+                  : menuWidth;
+              final opensAbove = AnchoredPopover.opensAboveOf(context);
+              final origin = Alignment(menuOrigin.x, opensAbove ? 1 : -1);
+              final modelList = _buildModelMenuCard(
+                context,
+                groups,
+                width: menuWidth,
+                split: split,
+                usageOpensLeft: split && opensLeft,
+              );
+              final usage = _usageFlyoutOpen
+                  ? MouseRegion(
+                      key: const ValueKey('usage_flyout'),
+                      onEnter: (_) {
+                        _hoveringUsageCard = true;
+                        _usageHideTimer?.cancel();
+                      },
+                      onExit: (_) {
+                        _hoveringUsageCard = false;
+                        _scheduleCloseUsageFlyout();
+                      },
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: split && !opensLeft ? gap : 0,
+                          right: split && opensLeft ? gap : 0,
+                        ),
+                        child: _buildUsageFlyoutCard(
+                          context,
+                          groups,
+                          width: usageWidth,
+                          onBack: split ? null : _closeUsageFlyoutNow,
                         ),
                       ),
-                      child: _usageFlyoutOpen
-                          ? MouseRegion(
-                              key: const ValueKey('usage_flyout'),
-                              onEnter: (_) {
-                                _hoveringUsageCard = true;
-                                _openUsageFlyout();
-                              },
-                              onExit: (_) {
-                                _hoveringUsageCard = false;
-                                _scheduleCloseUsageFlyout();
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.only(left: 8),
-                                child: _buildUsageFlyoutCard(context, groups),
-                              ),
-                            )
-                          : const SizedBox.shrink(key: ValueKey('usage_empty')),
-                    ),
+                    )
+                  : null;
+              final transition = AnimatedSwitcher(
+                duration: reduceMotion
+                    ? Duration.zero
+                    : ExpressiveMotion.durationFast,
+                switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: origin,
+                  children: [
+                    for (final child in previous)
+                      ExcludeFocus(
+                        child: ExcludeSemantics(
+                          child: IgnorePointer(child: child),
+                        ),
+                      ),
+                    ?current,
+                  ],
+                ),
+                transitionBuilder: (child, anim) => FadeTransition(
+                  opacity: anim,
+                  child: ScaleTransition(
+                    scale: anim.drive(Tween<double>(begin: 0.96, end: 1)),
+                    alignment: origin,
+                    child: child,
                   ),
-                ],
+                ),
+                child:
+                    usage ??
+                    (split
+                        ? const SizedBox.shrink(key: ValueKey('usage_empty'))
+                        : KeyedSubtree(
+                            key: const ValueKey('model_list'),
+                            child: modelList,
+                          )),
+              );
+              if (!split) {
+                return PopoverMotion(alignment: menuOrigin, child: transition);
+              }
+              final menu = PopoverMotion(
+                key: const ValueKey('model_card'),
+                alignment: menuOrigin,
+                child: modelList,
+              );
+              final flyout = Flexible(
+                key: const ValueKey('usage_card'),
+                child: transition,
+              );
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: opensAbove
+                    ? CrossAxisAlignment.end
+                    : CrossAxisAlignment.start,
+                children: opensLeft ? [flyout, menu] : [menu, flyout],
               );
             },
           ),
@@ -319,9 +396,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   Widget _buildModelMenuCard(
     BuildContext context,
     List<ModelFamilyGroup> groups, {
-    double width = 294.0,
+    required double width,
+    required bool split,
+    required bool usageOpensLeft,
   }) {
     final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -331,93 +411,101 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       ),
       child: Material(
         color: scheme.surfaceContainerHigh,
-        elevation: 10,
-        shadowColor: Colors.black.withValues(alpha: 0.36),
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        elevation: 6,
+        shadowColor: scheme.shadow,
+        borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 10, 4),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final scrollTogether =
+                constraints.maxHeight <
+                90 + MediaQuery.textScalerOf(context).scale(52);
+            final heading = Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 6, 2),
               child: Row(
                 children: [
-                  Flexible(
+                  Expanded(
                     child: Text(
                       'Model',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 11.5,
-                          ),
+                      style: textTheme.titleSmall?.copyWith(
+                        color: scheme.onSurface,
+                      ),
                     ),
                   ),
-                  const Spacer(),
                   if (widget.onRefreshQuota != null)
-                    Tooltip(
-                      message: 'Refresh models & quota',
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: widget.onRefreshQuota,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.refresh_rounded,
-                            size: 14,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
+                    IconButton(
+                      tooltip: 'Refresh models & quota',
+                      onPressed: widget.onRefreshQuota,
+                      iconSize: 16,
+                      icon: const Icon(Icons.refresh_rounded),
                     ),
                 ],
               ),
-            ),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final g in groups) _buildFamilyRow(context, g),
-                  ],
-                ),
+            );
+            final options = Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final group in groups) _buildFamilyRow(context, group),
+                ],
               ),
-            ),
-            _ModelUsageTrigger(
-              open: _usageFlyoutOpen,
-              onEnter: () {
-                _hoveringUsageTrigger = true;
-                _openUsageFlyout(refresh: true);
-              },
-              onExit: () {
-                _hoveringUsageTrigger = false;
-                _scheduleCloseUsageFlyout();
-              },
-              onTap: () {
-                if (_usageFlyoutOpen) {
-                  _closeUsageFlyoutNow();
-                } else {
-                  _openUsageFlyout(refresh: true);
-                }
-              },
-            ),
-            if (widget.planName.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
-                child: Text(
-                  widget.planName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            );
+            final content = Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                heading,
+                if (scrollTogether)
+                  options
+                else
+                  Flexible(child: SingleChildScrollView(child: options)),
+                _ModelUsageTrigger(
+                  open: _usageFlyoutOpen,
+                  opensLeft: usageOpensLeft,
+                  onEnter: split
+                      ? () {
+                          _hoveringUsageTrigger = true;
+                          _openUsageFlyout(refresh: true);
+                        }
+                      : null,
+                  onExit: split
+                      ? () {
+                          _hoveringUsageTrigger = false;
+                          _scheduleCloseUsageFlyout();
+                        }
+                      : null,
+                  onTap: () {
+                    if (_usageFlyoutPinned) {
+                      _closeUsageFlyoutNow();
+                    } else {
+                      _usageFlyoutPinned = true;
+                      _openUsageFlyout(refresh: true);
+                    }
+                  },
+                ),
+                if (widget.planName.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+                    child: Text(
+                      widget.planName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         fontWeight: FontWeight.w600,
                         color: scheme.onSurfaceVariant,
                       ),
-                ),
-              ),
-          ],
+                    ),
+                  ),
+              ],
+            );
+            return scrollTogether
+                ? SingleChildScrollView(child: content)
+                : content;
+          },
         ),
       ),
     );
@@ -431,7 +519,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 
     return MouseRegion(
       onEnter: (_) {
-        if (_usageFlyoutOpen && !_hoveringUsageCard) {
+        if (_usageFlyoutOpen && !_usageFlyoutPinned && !_hoveringUsageCard) {
           _closeUsageFlyoutNow();
         }
       },
@@ -439,9 +527,9 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         padding: const EdgeInsets.symmetric(vertical: 1),
         child: Material(
           color: isSelectedFamily
-              ? scheme.secondaryContainer.withValues(alpha: 0.72)
+              ? scheme.secondaryContainer
               : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -459,7 +547,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   }
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
                   child: Row(
                     children: [
                       SizedBox(
@@ -481,31 +572,39 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                         ),
                       ),
                       if (isSelectedFamily) ...[
-                        Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                        Icon(
+                          Icons.check_rounded,
+                          size: 16,
+                          color: scheme.onSecondaryContainer,
+                        ),
                         const SizedBox(width: 3),
                       ],
                       if (group.variants.length > 1)
                         AnimatedRotation(
                           turns: isExpanded ? 0.25 : 0.0,
-                          duration: ExpressiveMotion.durationFast,
+                          duration: MediaQuery.disableAnimationsOf(context)
+                              ? Duration.zero
+                              : ExpressiveMotion.durationFast,
                           curve: ExpressiveMotion.emphasizedDecelerate,
                           child: Icon(
                             Icons.chevron_right_rounded,
                             size: 15,
-                            color: scheme.onSurfaceVariant,
+                            color: isSelectedFamily
+                                ? scheme.onSecondaryContainer
+                                : scheme.onSurfaceVariant,
                           ),
                         ),
                     ],
                   ),
                 ),
               ),
-              AnimatedSize(
+              AgyAnimatedSize(
                 duration: ExpressiveMotion.durationFast,
                 curve: ExpressiveMotion.emphasizedDecelerate,
                 alignment: Alignment.topCenter,
                 child: isExpanded
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
+                        padding: const EdgeInsets.fromLTRB(34, 0, 8, 6),
                         child: Wrap(
                           spacing: 5,
                           runSpacing: 5,
@@ -541,75 +640,82 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
     required VoidCallback? onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final label = option.variantLabel.isNotEmpty ? option.variantLabel : option.label;
+    final label = option.variantLabel.isNotEmpty
+        ? option.variantLabel
+        : option.label;
     return Material(
-      color: selected ? scheme.primary : scheme.surfaceContainer,
-      borderRadius: BorderRadius.circular(999),
+      color: selected
+          ? scheme.primaryContainer
+          : scheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(6),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           child: Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? scheme.onPrimary : scheme.onSurface,
-                ),
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? scheme.onPrimaryContainer : scheme.onSurface,
+            ),
           ),
         ),
       ),
     );
   }
 
-  /// Compact side-by-side Usage flyout matching Antigravity 2.0 proportions.
   Widget _buildUsageFlyoutCard(
     BuildContext context,
-    List<ModelFamilyGroup> fallbackGroups,
-  ) {
+    List<ModelFamilyGroup> fallbackGroups, {
+    required double width,
+    required VoidCallback? onBack,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final quotaGroups = widget.quotaGroups;
+    final textTheme = Theme.of(context).textTheme;
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(
-        minWidth: 238,
-        maxWidth: 252,
+      constraints: BoxConstraints(
+        minWidth: width,
+        maxWidth: width,
         maxHeight: 340,
       ),
       child: Material(
         color: scheme.surfaceContainerHigh,
-        elevation: 10,
-        shadowColor: Colors.black.withValues(alpha: 0.36),
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        elevation: 6,
+        shadowColor: scheme.shadow,
+        borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(13),
+          padding: const EdgeInsets.all(10),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
-                  Flexible(
+                  if (onBack != null)
+                    IconButton(
+                      onPressed: onBack,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      tooltip: 'Back to models',
+                    ),
+                  Expanded(
                     child: Text(
                       'Usage',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 11.5,
-                          ),
+                      style: textTheme.titleSmall?.copyWith(
+                        color: scheme.onSurface,
+                      ),
                     ),
                   ),
-                  const Spacer(),
                   if (widget.refreshingQuota)
-                    SizedBox(
-                      width: 11,
-                      height: 11,
+                    SizedBox.square(
+                      dimension: 16,
                       child: CircularProgressIndicator(
-                        strokeWidth: 1.7,
+                        strokeWidth: 2,
                         color: scheme.primary,
                       ),
                     ),
@@ -619,17 +725,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               if (quotaGroups.isNotEmpty)
                 for (var i = 0; i < quotaGroups.length; i++) ...[
                   if (i > 0) const SizedBox(height: 11),
-                  Text(
-                    quotaGroups[i].displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
+                  Text(quotaGroups[i].displayName, style: textTheme.labelLarge),
                   const SizedBox(height: 6),
-                  for (var bi = 0; bi < quotaGroups[i].buckets.length; bi++) ...[
+                  for (
+                    var bi = 0;
+                    bi < quotaGroups[i].buckets.length;
+                    bi++
+                  ) ...[
                     if (bi > 0) const SizedBox(height: 7),
                     _quotaBucketRow(context, quotaGroups[i].buckets[bi]),
                   ],
@@ -648,141 +750,89 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
   }
 
   Widget _quotaBucketRow(BuildContext context, QuotaBucketInfo bucket) {
+    final textTheme = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final pct = (bucket.remainingFraction * 100).round().clamp(0, 100);
-    final ringColor = _quotaColor(context, bucket.remainingFraction);
     final resetLabel = bucket.resetRelativeLabel;
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final maxTrailing = constraints.maxWidth.isFinite
-            ? math.max(0.0, constraints.maxWidth - 44.0)
-            : double.infinity;
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    bucket.shortWindowLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
-                          color: scheme.onSurface,
-                          fontWeight: FontWeight.w500,
-                        ),
-                  ),
-                  if (resetLabel.isNotEmpty)
-                    Text(
-                      resetLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            fontSize: 10.5,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                ],
+    return _quotaRow(
+      context,
+      fraction: bucket.remainingFraction,
+      label: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(bucket.shortWindowLabel, style: textTheme.bodySmall),
+          if (resetLabel.isNotEmpty)
+            Text(
+              resetLabel,
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
             ),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxTrailing),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerRight,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '$pct% left',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: bucket.remainingFraction < 0.15
-                                ? ringColor
-                                : scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                    ),
-                    const SizedBox(width: 7),
-                    SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(
-                        value: bucket.remainingFraction.clamp(0.0, 1.0),
-                        strokeWidth: 2.0,
-                        backgroundColor: scheme.surfaceContainerHighest,
-                        color: ringColor,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+        ],
+      ),
     );
   }
 
   Widget _fallbackQuotaRow(BuildContext context, ModelFamilyGroup group) {
-    final scheme = Theme.of(context).colorScheme;
-    final frac = group.quotaRemainingFraction ?? 1.0;
-    final pct = (frac * 100).round().clamp(0, 100);
-    final ringColor = _quotaColor(context, frac);
+    return _quotaRow(
+      context,
+      fraction: group.quotaRemainingFraction ?? 1.0,
+      label: Text(
+        group.familyName,
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    );
+  }
 
+  Widget _quotaRow(
+    BuildContext context, {
+    required double fraction,
+    required Widget label,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final pct = (fraction * 100).round().clamp(0, 100);
+    final ringColor = _quotaColor(context, fraction);
+    final value = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            '$pct% left',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: fraction < 0.12 ? scheme.error : scheme.onSurfaceVariant,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox.square(
+          dimension: 16,
+          child: CircularProgressIndicator(
+            value: fraction.clamp(0.0, 1.0),
+            strokeWidth: 2,
+            backgroundColor: scheme.surfaceContainerHighest,
+            color: ringColor,
+          ),
+        ),
+      ],
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxTrailing = constraints.maxWidth.isFinite
-            ? math.max(0.0, constraints.maxWidth - 44.0)
-            : double.infinity;
-        return Row(
-          children: [
-            Expanded(
-              child: Text(
-                group.familyName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxTrailing),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerRight,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '$pct% left',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                    ),
-                    const SizedBox(width: 8),
-                    SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(
-                        value: frac.clamp(0.0, 1.0),
-                        strokeWidth: 2.2,
-                        backgroundColor: scheme.surfaceContainerHighest,
-                        color: ringColor,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
+        final narrow =
+            constraints.maxWidth <
+            130 * MediaQuery.textScalerOf(context).scale(1);
+        return narrow
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [label, const SizedBox(height: 4), value],
+              )
+            : Row(
+                children: [
+                  Expanded(child: label),
+                  const SizedBox(width: 8),
+                  value,
+                ],
+              );
       },
     );
   }
@@ -797,14 +847,16 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
 class _ModelUsageTrigger extends StatelessWidget {
   const _ModelUsageTrigger({
     required this.open,
+    required this.opensLeft,
     required this.onEnter,
     required this.onExit,
     required this.onTap,
   });
 
   final bool open;
-  final VoidCallback onEnter;
-  final VoidCallback onExit;
+  final bool opensLeft;
+  final VoidCallback? onEnter;
+  final VoidCallback? onExit;
   final VoidCallback onTap;
 
   @override
@@ -813,19 +865,16 @@ class _ModelUsageTrigger extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 3, 6, 6),
       child: MouseRegion(
-        onEnter: (_) => onEnter(),
-        onExit: (_) => onExit(),
+        onEnter: (_) => onEnter?.call(),
+        onExit: (_) => onExit?.call(),
         child: Material(
-          color: open ? scheme.secondaryContainer : scheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(12),
+          color: open ? scheme.secondaryContainer : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 7.5,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               child: Row(
                 children: [
                   Icon(
@@ -839,8 +888,6 @@ class _ModelUsageTrigger extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'View Usage',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.labelMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                         color: open
@@ -850,7 +897,9 @@ class _ModelUsageTrigger extends StatelessWidget {
                     ),
                   ),
                   Icon(
-                    Icons.chevron_right_rounded,
+                    opensLeft
+                        ? Icons.chevron_left_rounded
+                        : Icons.chevron_right_rounded,
                     size: 16,
                     color: open
                         ? scheme.onSecondaryContainer
@@ -880,6 +929,9 @@ class _ModelFamilyLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final secondary = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
     return Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 5,
@@ -890,7 +942,6 @@ class _ModelFamilyLabel extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            fontSize: 12.5,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? scheme.onSecondaryContainer : scheme.onSurface,
           ),
@@ -901,25 +952,15 @@ class _ModelFamilyLabel extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                ?.copyWith(color: secondary),
           ),
         if (group.tagTitle.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              group.tagTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                fontSize: 9.5,
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
+          Text(
+            group.tagTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(fontWeight: FontWeight.w600, color: secondary),
           ),
         if (group.description.isNotEmpty)
           Tooltip(
@@ -927,7 +968,7 @@ class _ModelFamilyLabel extends StatelessWidget {
             child: Icon(
               Icons.info_outline_rounded,
               size: 12.5,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+              color: secondary,
             ),
           ),
       ],
