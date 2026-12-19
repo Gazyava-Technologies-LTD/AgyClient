@@ -86,6 +86,11 @@ void main() {
         onSelected: picks.add,
       ),
     );
+    final trigger = tester.element(find.byTooltip('Request Review'));
+    Material triggerSurface() =>
+        trigger.findAncestorWidgetOfExactType<Material>()!;
+    final scheme = Theme.of(trigger).colorScheme;
+    expect(triggerSurface().color, scheme.surfaceContainerHigh);
 
     final option = find.descendant(
       of: find.byType(PopoverFocus),
@@ -101,6 +106,7 @@ void main() {
     await tester.tap(option);
     await tester.pumpAndSettle();
     expect(picks, [kPresetAuto]);
+    expect(triggerSurface().color, Colors.transparent);
   });
 
   for (final (label, createTrigger, lastOption)

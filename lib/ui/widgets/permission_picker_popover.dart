@@ -58,7 +58,9 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
         child: _buildOverlay(context, layoutInfo),
       ),
       child: Material(
-        color: Colors.transparent,
+        color: _portalCtrl.isShowing
+            ? scheme.surfaceContainerHigh
+            : Colors.transparent,
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
