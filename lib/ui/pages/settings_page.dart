@@ -316,21 +316,17 @@ class _SettingsPageState extends State<SettingsPage> {
               },
             ),
             _SettingsTile(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Test alerts & sound',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ),
-                  FilledButton.tonal(
-                    onPressed: ctrl.triggerTestNotification,
-                    child: const Text('Test'),
-                  ),
-                ],
+              child: _settingsActionRow(
+                label: Text(
+                  'Test alerts & sound',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+                action: FilledButton.tonal(
+                  onPressed: ctrl.triggerTestNotification,
+                  child: const Text('Test'),
+                ),
               ),
             ),
           ],
@@ -1396,16 +1392,13 @@ class _GeneralSettings extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(child: _settingLabel(context, title, subtitle)),
-              const SizedBox(width: 12),
-              TextButton.icon(
-                onPressed: promptAdd,
-                icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('Add'),
-              ),
-            ],
+          _settingsActionRow(
+            label: _settingLabel(context, title, subtitle),
+            action: TextButton.icon(
+              onPressed: promptAdd,
+              icon: const Icon(Icons.add_rounded, size: 16),
+              label: const Text('Add'),
+            ),
           ),
           if (items.isNotEmpty) ...[
             const SizedBox(height: 8),
@@ -1538,6 +1531,13 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
       draft.deviceNameInitialized = true;
     }
 
+    void saveDeviceName() {
+      final name = draft.deviceName.text.trim();
+      if (name.isNotEmpty) {
+        ctrl.updateGeminiUserSettings(gus.copyWith(remoteControlHostname: name));
+      }
+    }
+
     return [
       const _SettingsHeading('Remote Control'),
       _SettingsGroup(
@@ -1563,61 +1563,46 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                       ),
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: draft.deviceName,
-                        style: Theme.of(context).textTheme.bodyMedium,
-                        textAlignVertical: TextAlignVertical.center,
-                        decoration: agyFieldDecoration(context),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      style: FilledButton.styleFrom(visualDensity: VisualDensity.standard),
-                      onPressed: () {
-                        final trimmed = draft.deviceName.text.trim();
-                        if (trimmed.isNotEmpty) {
-                          ctrl.updateGeminiUserSettings(
-                            gus.copyWith(remoteControlHostname: trimmed),
-                          );
-                        }
-                      },
-                      child: const Text('Save'),
-                    ),
-                  ],
+                _settingsActionRow(
+                  gap: 8,
+                  label: TextField(
+                    controller: draft.deviceName,
+                    onSubmitted: (_) => saveDeviceName(),
+                    style: Theme.of(context).textTheme.bodyMedium,
+                    textAlignVertical: TextAlignVertical.center,
+                    decoration: agyFieldDecoration(context),
+                  ),
+                  action: FilledButton.tonal(
+                    onPressed: saveDeviceName,
+                    child: const Text('Save'),
+                  ),
                 ),
                 if (rcInfo.companionLink.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          rcInfo.companionLink,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontFamily: kCodeFontFamily,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          Clipboard.setData(
-                            ClipboardData(text: rcInfo.companionLink),
-                          );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Remote Control link copied'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        },
-                        child: const Text('Copy link'),
-                      ),
-                    ],
+                  _settingsActionRow(
+                    label: Text(
+                      rcInfo.companionLink,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            fontFamily: kCodeFontFamily,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                    action: TextButton(
+                      onPressed: () {
+                        Clipboard.setData(
+                          ClipboardData(text: rcInfo.companionLink),
+                        );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Remote Control link copied'),
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      child: const Text('Copy link'),
+                    ),
                   ),
                 ],
               ],
@@ -1661,46 +1646,44 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
         children: [
           if (ctrl.wslDistros.isEmpty)
             _SettingsTile(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'No WSL distributions detected.',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: ctrl.refreshWslDistros,
-                    child: const Text('Refresh'),
-                  ),
-                ],
+              child: _settingsActionRow(
+                label: Text(
+                  'No WSL distributions detected.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+                action: TextButton(
+                  onPressed: ctrl.refreshWslDistros,
+                  child: const Text('Refresh'),
+                ),
               ),
             )
           else
             for (final distro in ctrl.wslDistros)
               _SettingsTile(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        distro,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                child: _settingsActionRow(
+                  label: Text(
+                    distro,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  action: Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      TextButton(
+                        onPressed: () => ctrl.openWslFiles(distro),
+                        child: const Text('Files'),
                       ),
-                    ),
-                    TextButton(
-                      onPressed: () => ctrl.openWslFiles(distro),
-                      child: const Text('Files'),
-                    ),
-                    const SizedBox(width: 4),
-                    FilledButton.tonal(
-                      onPressed: () => ctrl.openWslTerminal(distro),
-                      child: const Text('Open Terminal'),
-                    ),
-                  ],
+                      FilledButton.tonal(
+                        onPressed: () => ctrl.openWslTerminal(distro),
+                        child: const Text('Open Terminal'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
         ],
@@ -1743,98 +1726,102 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     return [
       _SettingsTile(
         onTap: _pickBackendsDir,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Backends folder',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    ctrl.effectiveBackendsFolderPath,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontFamily: kCodeFontFamily,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
+        child: _settingsActionRow(
+          label: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Backends folder',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
               ),
-            ),
-            if ((settings.managedBackendsDir ?? '').trim().isNotEmpty) ...[
-              TextButton(
-                onPressed: () => ctrl.updateClientSettings(
-                  settings.copyWith(clearManagedBackendsDir: true),
-                ),
-                child: const Text('Reset'),
+              Text(
+                ctrl.effectiveBackendsFolderPath,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      color: scheme.onSurfaceVariant,
+                    ),
               ),
-              const SizedBox(width: 4),
             ],
-            IconButton(
-              tooltip: 'Select folder',
-              onPressed: _pickBackendsDir,
-              icon: Icon(
-                Icons.folder_open_rounded,
-                size: 20,
-                color: scheme.primary,
+          ),
+          action: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if ((settings.managedBackendsDir ?? '').trim().isNotEmpty) ...[
+                TextButton(
+                  onPressed: () => ctrl.updateClientSettings(
+                    settings.copyWith(clearManagedBackendsDir: true),
+                  ),
+                  child: const Text('Reset'),
+                ),
+              ],
+              IconButton(
+                tooltip: 'Select folder',
+                onPressed: _pickBackendsDir,
+                icon: Icon(
+                  Icons.folder_open_rounded,
+                  size: 20,
+                  color: scheme.primary,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       _SettingsTile(
         onTap: _pickLsBinary,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Binary path',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    settings.languageServerPath ??
-                        ctrl.discoveredBinaryPath ??
-                        'Not detected',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontFamily: kCodeFontFamily,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
+        child: _settingsActionRow(
+          label: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Binary path',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
               ),
-            ),
-            if ((settings.languageServerPath ?? '').trim().isNotEmpty) ...[
-              TextButton(
-                onPressed: () => ctrl.updateClientSettings(
-                  settings.copyWith(clearLanguageServerPath: true),
-                ),
-                child: const Text('Reset'),
+              Text(
+                settings.languageServerPath ??
+                    ctrl.discoveredBinaryPath ??
+                    'Not detected',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontFamily: kCodeFontFamily,
+                      color: scheme.onSurfaceVariant,
+                    ),
               ),
-              const SizedBox(width: 4),
             ],
-            IconButton(
-              tooltip: 'Select binary',
-              onPressed: _pickLsBinary,
-              icon: Icon(
-                Icons.folder_open_rounded,
-                size: 20,
-                color: scheme.primary,
+          ),
+          action: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if ((settings.languageServerPath ?? '').trim().isNotEmpty) ...[
+                TextButton(
+                  onPressed: () => ctrl.updateClientSettings(
+                    settings.copyWith(clearLanguageServerPath: true),
+                  ),
+                  child: const Text('Reset'),
+                ),
+              ],
+              IconButton(
+                tooltip: 'Select binary',
+                onPressed: _pickLsBinary,
+                icon: Icon(
+                  Icons.folder_open_rounded,
+                  size: 20,
+                  color: scheme.primary,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       _switchTile(
@@ -1874,24 +1861,20 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
       _SettingsGroup(
         children: [
           _SettingsTile(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'App version',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w500,
-                        ),
-                  ),
-                ),
-                Text(
-                  '2.39.0',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontFamily: kCodeFontFamily,
-                      ),
-                ),
-              ],
+            child: _settingsActionRow(
+              label: Text(
+                'App version',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
+              ),
+              action: Text(
+                '2.39.0',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFamily: kCodeFontFamily,
+                    ),
+              ),
             ),
           ),
         ],
@@ -1997,76 +1980,74 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
     return _SettingsGroup(
       children: [
         _SettingsTile(
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  hosts.isEmpty
-                      ? 'No hosts in ~/.ssh/config'
-                      : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+          child: _settingsActionRow(
+            label: Text(
+              hosts.isEmpty
+                  ? 'No hosts in ~/.ssh/config'
+                  : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+            action: FilledButton.tonalIcon(
+              onPressed: () async {
+                final hostCtrl = TextEditingController();
+                final target = await showManagedDialog<String>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Connect over SSH'),
+                    content: TextField(
+                      controller: hostCtrl,
+                      autofocus: true,
+                      decoration: agyFieldDecoration(ctx, hintText: 'dev@192.168.1.10').copyWith(
+                        labelText: 'Host or user@hostname',
                       ),
-                ),
-              ),
-              FilledButton.tonalIcon(
-                onPressed: () async {
-                  final hostCtrl = TextEditingController();
-                  final target = await showManagedDialog<String>(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('Connect over SSH'),
-                      content: TextField(
-                        controller: hostCtrl,
-                        autofocus: true,
-                        decoration: agyFieldDecoration(ctx, hintText: 'dev@192.168.1.10').copyWith(
-                          labelText: 'Host or user@hostname',
-                        ),
-                        onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.of(ctx).pop(),
-                          child: const Text('Cancel'),
-                        ),
-                        FilledButton(
-                          onPressed: () => Navigator.of(ctx).pop(hostCtrl.text.trim()),
-                          child: const Text('Connect'),
-                        ),
-                      ],
+                      onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
                     ),
-                  );
-                  hostCtrl.dispose();
-                  if (target != null && target.isNotEmpty && context.mounted) {
-                    await _launchSshSession(context, target);
-                  }
-                },
-                icon: const Icon(Icons.terminal_rounded, size: 15),
-                label: const Text('Connect host…'),
-              ),
-            ],
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(hostCtrl.text.trim()),
+                        child: const Text('Connect'),
+                      ),
+                    ],
+                  ),
+                );
+                hostCtrl.dispose();
+                if (target != null && target.isNotEmpty && context.mounted) {
+                  await _launchSshSession(context, target);
+                }
+              },
+              icon: const Icon(Icons.terminal_rounded, size: 15),
+              label: const Text('Connect host…'),
+            ),
           ),
         ),
         for (final host in hosts.take(8))
           _SettingsTile(
-            child: Row(
-              children: [
-                Icon(Icons.dns_outlined, size: 16, color: scheme.primary),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    host,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontFamily: kCodeFontFamily,
-                          fontWeight: FontWeight.w600,
-                        ),
+            child: _settingsActionRow(
+              label: Row(
+                children: [
+                  Icon(Icons.dns_outlined, size: 16, color: scheme.primary),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      host,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            fontFamily: kCodeFontFamily,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
                   ),
-                ),
-                FilledButton.tonal(
-                  onPressed: () => _launchSshSession(context, host),
-                  child: const Text('SSH'),
-                ),
-              ],
+                ],
+              ),
+              action: FilledButton.tonal(
+                onPressed: () => _launchSshSession(context, host),
+                child: const Text('SSH'),
+              ),
             ),
           ),
       ],
@@ -2213,95 +2194,101 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
     final isSelectedActive =
         upd.currentVersion.isNotEmpty &&
         compareSemver(selected, upd.currentVersion) == 0;
-    return Row(
-      children: [
-        Expanded(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: selected,
-                isExpanded: true,
-                menuMaxHeight: 300,
-                borderRadius: BorderRadius.circular(14),
-                dropdownColor: scheme.surfaceContainerHigh,
-                style: textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
-                items: versions.map((ver) {
-                  final rel = upd.releaseByVersion(ver);
-                  final inst = upd.installedByVersion(ver);
-                  final tags = <String>[];
-                  if (upd.currentVersion.isNotEmpty &&
-                      compareSemver(ver, upd.currentVersion) == 0) {
-                    tags.add('Active');
-                  }
-                  if (upd.latestVersion.isNotEmpty &&
-                      compareSemver(ver, upd.latestVersion) == 0) {
-                    tags.add('Latest');
-                  }
-                  if (inst != null) {
-                    tags.add(
-                      inst.source == 'managed' ? 'Standalone' : 'Installed',
-                    );
-                  }
-                  final dateSuffix = (rel != null && rel.date.isNotEmpty)
-                      ? ' · ${rel.date}'
-                      : '';
-                  final tagSuffix = tags.isNotEmpty
-                      ? ' (${tags.join(', ')})'
-                      : '';
-                  return DropdownMenuItem<String>(
-                    value: ver,
-                    child: Text(
-                      'v$ver$tagSuffix$dateSuffix',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }).toList(),
-                onChanged: ctrl.applyingBackendUpdate
-                    ? null
-                    : (val) {
-                        if (val != null) {
-                          setState(() => draft.selectedBackendVersion = val);
-                        }
-                      },
-              ),
-            ),
+    return _settingsActionRow(
+      gap: 8,
+      label: Container(
+        constraints: const BoxConstraints(minHeight: 34),
+        alignment: AlignmentDirectional.centerStart,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            isDense: true,
+            value: selected,
+            isExpanded: true,
+            menuMaxHeight: 300,
+            borderRadius: BorderRadius.circular(14),
+            dropdownColor: scheme.surfaceContainerHigh,
+            style: textTheme.bodyMedium?.copyWith(color: scheme.onSurface),
+            items: versions.map((ver) {
+              final rel = upd.releaseByVersion(ver);
+              final inst = upd.installedByVersion(ver);
+              final tags = <String>[];
+              if (upd.currentVersion.isNotEmpty &&
+                  compareSemver(ver, upd.currentVersion) == 0) {
+                tags.add('Active');
+              }
+              if (upd.latestVersion.isNotEmpty &&
+                  compareSemver(ver, upd.latestVersion) == 0) {
+                tags.add('Latest');
+              }
+              if (inst != null) {
+                tags.add(
+                  inst.source == 'managed' ? 'Standalone' : 'Installed',
+                );
+              }
+              final dateSuffix = (rel != null && rel.date.isNotEmpty)
+                  ? ' · ${rel.date}'
+                  : '';
+              final tagSuffix = tags.isNotEmpty
+                  ? ' (${tags.join(', ')})'
+                  : '';
+              return DropdownMenuItem<String>(
+                value: ver,
+                child: Text(
+                  'v$ver$tagSuffix$dateSuffix',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              );
+            }).toList(),
+            onChanged: ctrl.applyingBackendUpdate
+                ? null
+                : (val) {
+                    if (val != null) {
+                      setState(() => draft.selectedBackendVersion = val);
+                    }
+                  },
           ),
         ),
-        const SizedBox(width: 8),
-        if (isSelectedActive)
-          FilledButton.tonal(onPressed: null, child: const Text('Active'))
-        else if (selectedInstalled != null)
-          FilledButton.tonal(
-            onPressed: ctrl.applyingBackendUpdate
-                ? null
-                : () => ctrl.switchBackendBinary(selectedInstalled.binaryPath),
-            child: Text('Switch to v$selected'),
-          )
-        else if (selectedRelease != null && selectedRelease.canDirectInstall)
-          FilledButton(
-            onPressed: ctrl.applyingBackendUpdate
-                ? null
-                : () => ctrl.installAndSwitchBackendVersion(selectedRelease),
-            child: Text(
-              ctrl.applyingBackendUpdate &&
-                      ctrl.installingBackendVersion == selected
-                  ? 'Installing…'
-                  : 'Install v$selected',
+      ),
+      action: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (isSelectedActive)
+            FilledButton.tonal(onPressed: null, child: const Text('Active'))
+          else if (selectedInstalled != null)
+            FilledButton.tonal(
+              onPressed: ctrl.applyingBackendUpdate
+                  ? null
+                  : () => ctrl.switchBackendBinary(selectedInstalled.binaryPath),
+              child: Text('Switch to v$selected'),
+            )
+          else if (selectedRelease != null && selectedRelease.canDirectInstall)
+            FilledButton(
+              onPressed: ctrl.applyingBackendUpdate
+                  ? null
+                  : () => ctrl.installAndSwitchBackendVersion(selectedRelease),
+              child: Text(
+                ctrl.applyingBackendUpdate &&
+                        ctrl.installingBackendVersion == selected
+                    ? 'Installing…'
+                    : 'Install v$selected',
+              ),
+            )
+          else
+            FilledButton.tonal(
+              onPressed: ctrl.checkingBackendUpdates
+                  ? null
+                  : () => ctrl.checkBackendUpdates(),
+              child: const Text('Load packages'),
             ),
-          )
-        else
-          FilledButton.tonal(
-            onPressed: ctrl.checkingBackendUpdates
-                ? null
-                : () => ctrl.checkBackendUpdates(),
-            child: const Text('Load packages'),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -3208,102 +3195,99 @@ class _AccountSettings extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final auth = ctrl.authStatus;
     return _SettingsTile(
-      child: Row(
-        children: [
-          const ExpressiveIconBadge(
-            icon: Icons.person_rounded,
-            accent: ExpressiveAccent.primary,
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: _settingsActionRow(
+        label: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        auth.hasValidAuth
-                            ? (auth.userEmail.isNotEmpty
-                                ? auth.userEmail
-                                : 'Signed in')
-                            : 'Not signed in',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleMedium
-                            ?.copyWith(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    if (auth.planBadge.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Text(
-                          auth.planBadge,
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(
-                                fontWeight: FontWeight.w700,
-                                color: scheme.onPrimaryContainer,
-                              ),
-                        ),
-                      ),
-                    ],
-                  ],
+                Flexible(
+                  child: Text(
+                    auth.hasValidAuth
+                        ? (auth.userEmail.isNotEmpty
+                            ? auth.userEmail
+                            : 'Signed in')
+                        : 'Not signed in',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
                 ),
-                if (auth.planName.isNotEmpty || auth.projectId.isNotEmpty)
-                  Text(
-                    [auth.planName, auth.projectId]
-                        .where((s) => s.isNotEmpty)
-                        .join(' • '),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
+                if (auth.planBadge.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      auth.planBadge,
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelSmall
+                          ?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                    ),
                   ),
-                if (auth.failureSummary != null)
-                  Text(
-                    auth.failureSummary!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.error,
-                        ),
-                  ),
+                ],
               ],
             ),
-          ),
-          if (auth.hasValidAuth) ...[
-            IconButton(
-              tooltip: 'Refresh plan & quota',
-              onPressed: ctrl.serverStatus.isRunning
-                  ? () {
-                      ctrl.refreshAuthAndProfile();
-                      ctrl.refreshModels();
-                    }
-                  : null,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-            ),
-            const SizedBox(width: 4),
-            FilledButton.tonal(
-              onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
-              child: const Text('Sign out'),
-            ),
-          ] else
-            FilledButton(
-              onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
-                  ? ctrl.startLogin
-                  : null,
-              child: Text(ctrl.loginInProgress ? 'Signing in…' : 'Sign in'),
-            ),
-        ],
+            if (auth.planName.isNotEmpty || auth.projectId.isNotEmpty)
+              Text(
+                [auth.planName, auth.projectId]
+                    .where((s) => s.isNotEmpty)
+                    .join(' • '),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+            if (auth.failureSummary != null)
+              Text(
+                auth.failureSummary!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+              ),
+          ],
+        ),
+        action: Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (auth.hasValidAuth) ...[
+              IconButton(
+                tooltip: 'Refresh plan & quota',
+                onPressed: ctrl.serverStatus.isRunning
+                    ? () {
+                        ctrl.refreshAuthAndProfile();
+                        ctrl.refreshModels();
+                      }
+                    : null,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+              ),
+              FilledButton.tonal(
+                onPressed: ctrl.serverStatus.isRunning ? ctrl.logout : null,
+                child: const Text('Sign out'),
+              ),
+            ] else
+              FilledButton(
+                onPressed: ctrl.serverStatus.isRunning && !ctrl.loginInProgress
+                    ? ctrl.startLogin
+                    : null,
+                child: Text(ctrl.loginInProgress ? 'Signing in…' : 'Sign in'),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -3314,53 +3298,58 @@ class _AccountSettings extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: scheme.primary,
+          _settingsActionRow(
+            label: Row(
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: scheme.primary,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Waiting for Google OAuth sign-in…',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Waiting for Google OAuth sign-in…',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
                 ),
-              ),
-              TextButton(
-                onPressed: ctrl.reopenLoginUrl,
-                child: const Text('Open browser'),
-              ),
-              TextButton(
-                onPressed: ctrl.cancelLogin,
-                child: const Text('Cancel'),
-              ),
-            ],
+              ],
+            ),
+            action: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton(
+                  onPressed: ctrl.reopenLoginUrl,
+                  child: const Text('Open browser'),
+                ),
+                TextButton(
+                  onPressed: ctrl.cancelLogin,
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _authCodeCtrl,
-                  textAlignVertical: TextAlignVertical.center,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                  decoration: agyFieldDecoration(context, hintText: 'Paste OAuth code…'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.tonal(
-                style: FilledButton.styleFrom(visualDensity: VisualDensity.standard),
-                onPressed: () => ctrl.submitAuthCode(_authCodeCtrl.text),
-                child: const Text('Submit'),
-              ),
-            ],
+          _settingsActionRow(
+            gap: 8,
+            label: TextField(
+              controller: _authCodeCtrl,
+              onSubmitted: ctrl.submitAuthCode,
+              textAlignVertical: TextAlignVertical.center,
+              style: Theme.of(context).textTheme.bodyMedium,
+              decoration: agyFieldDecoration(context, hintText: 'Paste OAuth code…'),
+            ),
+            action: FilledButton.tonal(
+              onPressed: () => ctrl.submitAuthCode(_authCodeCtrl.text),
+              child: const Text('Submit'),
+            ),
           ),
         ],
       ),
