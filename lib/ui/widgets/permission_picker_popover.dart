@@ -144,8 +144,8 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
               ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
-                elevation: 12,
-                shadowColor: Colors.black.withValues(alpha: 0.4),
+                elevation: 6,
+                shadowColor: scheme.shadow,
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
@@ -176,7 +176,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
         color: selected
-            ? scheme.secondaryContainer.withValues(alpha: 0.72)
+            ? scheme.secondaryContainer
             : Colors.transparent,
         borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
@@ -186,7 +186,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
             widget.onSelected(preset);
           },
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -209,7 +209,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                         children: [
                           Text(
                             meta.label,
-                            style: Theme.of(context).textTheme.bodyMedium
+                            style: Theme.of(context).textTheme.titleSmall
                                 ?.copyWith(
                                   fontWeight: FontWeight.w600,
                                   color: selected
@@ -239,7 +239,6 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                                           .textTheme
                                           .labelSmall
                                           ?.copyWith(
-                                            fontSize: 10.5,
                                             color: scheme.onSurfaceVariant,
                                           ),
                                     ),
@@ -256,12 +255,13 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                           ],
                         ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 4),
                       Text(
                         meta.description,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          height: 1.3,
+                          color: selected
+                              ? scheme.onSecondaryContainer
+                              : scheme.onSurfaceVariant,
                         ),
                       ),
                     ],
@@ -269,7 +269,11 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                 ),
                 if (selected) ...[
                   const SizedBox(width: 8),
-                  Icon(Icons.check_rounded, size: 17, color: scheme.primary),
+                  Icon(
+                    Icons.check_rounded,
+                    size: 18,
+                    color: scheme.onSecondaryContainer,
+                  ),
                 ],
               ],
             ),

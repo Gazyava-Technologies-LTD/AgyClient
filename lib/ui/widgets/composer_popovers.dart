@@ -101,8 +101,8 @@ class _AddContextButtonState extends State<AddContextButton> {
               constraints: const BoxConstraints(minWidth: 204, maxWidth: 224),
               child: Material(
                 color: scheme.surfaceContainerHigh,
-                elevation: 10,
-                shadowColor: Colors.black.withValues(alpha: 0.36),
+                elevation: 6,
+                shadowColor: scheme.shadow,
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
@@ -115,10 +115,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
                         child: Text(
                           'Add Context',
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
                       ),
                       _row(
@@ -172,6 +169,7 @@ class _AddContextButtonState extends State<AddContextButton> {
                         label: 'Drive',
                         trailing: Text(
                           'Set up',
+                          textAlign: TextAlign.end,
                           style: Theme.of(context).textTheme.labelSmall?.copyWith(
                                 color: scheme.primary,
                                 fontWeight: FontWeight.w600,
@@ -203,12 +201,12 @@ class _AddContextButtonState extends State<AddContextButton> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Row(
             children: [
               Icon(icon, size: 16, color: scheme.onSurfaceVariant),
@@ -216,13 +214,14 @@ class _AddContextButtonState extends State<AddContextButton> {
               Expanded(
                 child: Text(
                   label,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontSize: 13,
-                        color: scheme.onSurface,
-                      ),
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(color: scheme.onSurface),
                 ),
               ),
-              ?trailing,
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                Flexible(child: trailing),
+              ],
             ],
           ),
         ),
@@ -345,8 +344,8 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
               constraints: const BoxConstraints(minWidth: 248, maxWidth: 268),
               child: Material(
                 color: scheme.surfaceContainerHigh,
-                elevation: 10,
-                shadowColor: Colors.black.withValues(alpha: 0.36),
+                elevation: 6,
+                shadowColor: scheme.shadow,
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
@@ -398,21 +397,21 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: selected
-          ? scheme.secondaryContainer.withValues(alpha: 0.72)
-          : Colors.transparent,
+      color: selected ? scheme.secondaryContainer : Colors.transparent,
       borderRadius: BorderRadius.circular(12),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
               Icon(
                 icon,
                 size: 16,
-                color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+                color: selected
+                    ? scheme.onSecondaryContainer
+                    : scheme.onSurfaceVariant,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -421,25 +420,33 @@ class _EnvironmentPickerButtonState extends State<EnvironmentPickerButton> {
                   children: [
                     Text(
                       title,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: selected
-                                ? scheme.onSecondaryContainer
-                                : scheme.onSurface,
-                          ),
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: selected
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
+                      ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            fontSize: 10.5,
-                            color: scheme.onSurfaceVariant,
-                          ),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: selected
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
               ),
-              if (selected)
-                Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+              if (selected) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: scheme.onSecondaryContainer,
+                ),
+              ],
             ],
           ),
         ),
@@ -591,15 +598,13 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
               ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
-                elevation: 10,
-                shadowColor: Colors.black.withValues(alpha: 0.36),
+                elevation: 6,
+                shadowColor: scheme.shadow,
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final search = Padding(
                       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
                       child: Material(
                         color: scheme.surfaceContainer,
@@ -608,12 +613,14 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           controller: _searchCtrl,
                           autofocus: true,
                           onChanged: (v) => setState(() => _query = v.trim()),
-                          style: Theme.of(context).textTheme.bodySmall,
+                          style: Theme.of(context).textTheme.bodyMedium,
                           decoration: InputDecoration(
                             hintText: 'Search Projects',
-                            hintStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
+                            hintStyle: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(color: scheme.onSurfaceVariant),
+                            prefixIconConstraints: const BoxConstraints(
+                              minWidth: 36,
+                            ),
                             prefixIcon: Icon(
                               Icons.search_rounded,
                               size: 16,
@@ -628,43 +635,43 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           ),
                         ),
                       ),
-                    ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final proj in filtered)
-                              _projectRow(
-                                context,
-                                icon: Icons.folder_outlined,
-                                label: proj.name,
-                                selected: widget.selected?.id == proj.id,
-                                onTap: () {
-                                  _close();
-                                  widget.onSelected(proj);
-                                },
-                              ),
-                            if (filtered.isEmpty)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 10,
-                                ),
-                                child: Text(
-                                  'No matching projects',
-                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                        color: scheme.onSurfaceVariant,
-                                      ),
-                                ),
-                              ),
-                          ],
-                        ),
+                    );
+                    final results = Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
                       ),
-                    ),
-                    Padding(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final proj in filtered)
+                            _projectRow(
+                              context,
+                              icon: Icons.folder_outlined,
+                              label: proj.name,
+                              selected: widget.selected?.id == proj.id,
+                              onTap: () {
+                                _close();
+                                widget.onSelected(proj);
+                              },
+                            ),
+                          if (filtered.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 10,
+                              ),
+                              child: Text(
+                                'No matching projects',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                    final actions = Padding(
                       padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -692,8 +699,30 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                           ),
                         ],
                       ),
-                    ),
-                  ],
+                    );
+                    final scrollTogether =
+                        constraints.maxHeight <
+                        114 + MediaQuery.textScalerOf(context).scale(52);
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        search,
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: scrollTogether
+                                ? Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [results, actions],
+                                  )
+                                : results,
+                          ),
+                        ),
+                        if (!scrollTogether) actions,
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -712,21 +741,21 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: selected
-          ? scheme.secondaryContainer.withValues(alpha: 0.72)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
+      color: selected ? scheme.secondaryContainer : Colors.transparent,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
               Icon(
                 icon,
                 size: 15,
-                color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+                color: selected
+                    ? scheme.onSecondaryContainer
+                    : scheme.onSurfaceVariant,
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -735,16 +764,21 @@ class _ProjectPickerButtonState extends State<ProjectPickerButton> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontSize: 12.5,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                        color: selected
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurface,
-                      ),
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurface,
+                  ),
                 ),
               ),
-              if (selected)
-                Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+              if (selected) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: scheme.onSecondaryContainer,
+                ),
+              ],
             ],
           ),
         ),
