@@ -198,10 +198,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
               ]),
               builder: (context, _) => SettingsPage(
                 controller: widget.controller,
-                sidebarCollapsed: _sidebarCollapsed,
                 initialOpenAccount: openAccount,
-                onToggleSidebar: () =>
-                    setState(() => _sidebarCollapsed = !_sidebarCollapsed),
                 onBackToChat: close,
               ),
             ),

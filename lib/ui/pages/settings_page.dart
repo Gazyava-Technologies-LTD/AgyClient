@@ -34,15 +34,11 @@ class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.controller,
-    required this.sidebarCollapsed,
-    required this.onToggleSidebar,
     required this.onBackToChat,
     this.initialOpenAccount = false,
   });
 
   final AgyController controller;
-  final bool sidebarCollapsed;
-  final VoidCallback onToggleSidebar;
   final VoidCallback onBackToChat;
   final bool initialOpenAccount;
 

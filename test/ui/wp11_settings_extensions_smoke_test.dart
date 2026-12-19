@@ -63,8 +63,6 @@ Future<void> _pumpPage(
                 ),
                 child: SettingsPage(
                   controller: controller,
-                  sidebarCollapsed: false,
-                  onToggleSidebar: () {},
                   onBackToChat: () {},
                 ),
               ),
