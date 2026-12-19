@@ -1,4 +1,5 @@
 import 'package:agy_client/ui/widgets/code_syntax.dart';
+import 'package:agy_client/ui/widgets/file_icon.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,6 +44,7 @@ void main() {
         ),
       );
 
+      expect(tester.widget<AgyFileIcon>(find.byType(AgyFileIcon)).path, file.filePath);
       final richFinder = find.byWidgetPredicate(
         (w) => w is RichText && w.text.toPlainText().contains('TAIL_TOKEN'),
       );
@@ -133,6 +135,10 @@ void main() {
         ),
       );
 
+      expect(
+        tester.widgetList<AgyFileIcon>(find.byType(AgyFileIcon)).map((i) => i.path),
+        ['lib/long_embedded.dart', 'lib/long_scrollable.dart'],
+      );
       final richFinder = find.byWidgetPredicate(
         (w) => w is RichText && w.text.toPlainText().contains('END_MARKER'),
       );

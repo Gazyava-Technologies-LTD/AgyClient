@@ -552,7 +552,6 @@ class _InspectorReviewTab extends StatelessWidget {
               itemBuilder: (context, i) {
                 final d = diffs[i];
                 final isSelected = d.uri == activeUri;
-                final badge = fileTypeBadge(d.uri, scheme);
                 final relDir = state._relativeDirFor(d.uri, ctrl);
                 final selectedColor = scheme.onSecondaryContainer;
                 return Padding(
@@ -580,10 +579,10 @@ class _InspectorReviewTab extends StatelessWidget {
                         ),
                         child: Row(
                           children: [
-                            Icon(
-                              badge.icon,
+                            AgyFileIcon(
+                              d.uri,
                               size: 13,
-                              color: isSelected ? selectedColor : badge.color,
+                              color: isSelected ? selectedColor : null,
                             ),
                             const SizedBox(width: 6),
                             Expanded(

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart' show kCodeFontFamily;
+import 'file_icon.dart';
 
 const _codeHeight = 1.45;
 
@@ -300,46 +301,6 @@ String languageFromPath(String path) {
   if (lower.endsWith('.ps1')) return 'ps1';
   if (lower.endsWith('.sh') || lower.endsWith('.bash')) return 'sh';
   return '';
-}
-
-/// Returns a consistent file-type icon and accent color for a file path.
-({IconData icon, Color color}) fileTypeBadge(String path, ColorScheme scheme) {
-  final lower = path.toLowerCase();
-  if (lower.endsWith('.dart')) {
-    return (icon: Icons.flutter_dash_rounded, color: const Color(0xFF40C4FF));
-  }
-  if (lower.endsWith('.rs')) {
-    return (icon: Icons.memory_rounded, color: const Color(0xFFDEA584));
-  }
-  if (lower.endsWith('.ts') || lower.endsWith('.tsx')) {
-    return (icon: Icons.code_rounded, color: const Color(0xFF3178C6));
-  }
-  if (lower.endsWith('.js') || lower.endsWith('.jsx')) {
-    return (icon: Icons.javascript_rounded, color: const Color(0xFFF7DF1E));
-  }
-  if (lower.endsWith('.py') || lower.endsWith('.ipynb')) {
-    return (icon: Icons.data_object_rounded, color: const Color(0xFF4B8BBE));
-  }
-  if (lower.endsWith('.json')) {
-    return (icon: Icons.data_object_rounded, color: const Color(0xFFF5B041));
-  }
-  if (lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.toml')) {
-    return (icon: Icons.tune_rounded, color: const Color(0xFFCB86FF));
-  }
-  if (lower.endsWith('.md') || lower.endsWith('.markdown') || lower.endsWith('.mdx')) {
-    return (icon: Icons.article_outlined, color: scheme.primary);
-  }
-  if (lower.endsWith('.cpp') ||
-      lower.endsWith('.cc') ||
-      lower.endsWith('.c') ||
-      lower.endsWith('.h') ||
-      lower.endsWith('.hpp')) {
-    return (icon: Icons.developer_board_rounded, color: const Color(0xFF659AD2));
-  }
-  if (lower.endsWith('.sh') || lower.endsWith('.bash') || lower.endsWith('.ps1')) {
-    return (icon: Icons.terminal_rounded, color: const Color(0xFF4CAF50));
-  }
-  return (icon: Icons.description_outlined, color: scheme.onSurfaceVariant);
 }
 
 // =============================================================================
@@ -975,7 +936,6 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
   Widget _buildHeader(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final badge = fileTypeBadge(widget.filePath, scheme);
     final (:fileName, :dirPath) = _splitPath();
 
     return Material(
@@ -996,7 +956,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 ),
                 const SizedBox(width: 4),
               ],
-              Icon(badge.icon, size: 15, color: badge.color),
+              AgyFileIcon(widget.filePath, size: 15),
               const SizedBox(width: 7),
               Expanded(
                 child: Row(
@@ -2041,7 +2001,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   Widget _buildFileHeader(BuildContext context, ReviewDiffFile f) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final badge = fileTypeBadge(f.filePath, scheme);
     final radius = f.collapsed
         ? BorderRadius.circular(12)
         : const BorderRadius.vertical(top: Radius.circular(12));
@@ -2066,7 +2025,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   color: scheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 4),
-                Icon(badge.icon, size: 15, color: badge.color),
+                AgyFileIcon(f.filePath, size: 15),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Row(

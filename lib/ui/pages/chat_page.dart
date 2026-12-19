@@ -21,6 +21,7 @@ import '../widgets/code_syntax.dart';
 import '../widgets/composer_popovers.dart';
 import '../widgets/conversation_delete_dialog.dart';
 import '../widgets/create_project_dialog.dart';
+import '../widgets/file_icon.dart';
 import '../widgets/model_picker_popover.dart';
 import '../widgets/permission_picker_popover.dart';
 import '../widgets/work_steps_group.dart';
@@ -2863,14 +2864,13 @@ class _TurnChangedFileRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final badge = fileTypeBadge(entry.fileName, scheme);
     return InkWell(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         child: Row(
           children: [
-            Icon(badge.icon, size: 14, color: badge.color),
+            AgyFileIcon(entry.fileName, size: 14),
             const SizedBox(width: 8),
             Expanded(
               child: Tooltip(

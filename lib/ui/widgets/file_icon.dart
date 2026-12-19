@@ -9,12 +9,14 @@ class AgyFileIcon extends StatelessWidget {
     this.isDirectory = false,
     this.expanded = false,
     this.size = 16,
+    this.color,
   });
 
   final String path;
   final bool isDirectory;
   final bool expanded;
   final double size;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -33,7 +35,7 @@ class AgyFileIcon extends StatelessWidget {
     final amber = Color(dark ? 0xFFF9D382 : 0xFF8B5C08);
     final orange = Color(dark ? 0xFFF0AD8D : 0xFF9A4326);
 
-    final (icon, color) = isDirectory
+    final (icon, accent) = isDirectory
         ? (
             expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
             switch (name) {
@@ -78,6 +80,6 @@ class AgyFileIcon extends StatelessWidget {
               (Icons.account_tree_outlined, orange),
             _ => (Icons.description_outlined, scheme.onSurfaceVariant),
           };
-    return Icon(icon, size: size, color: color);
+    return Icon(icon, size: size, color: color ?? accent);
   }
 }
