@@ -499,9 +499,8 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
-        _settingsActionRow(
-          gap: 0,
-          label: _SettingsHeading('Language Server Logs (${ctrl.logs.length})'),
+        _SettingsHeading(
+          'Language Server Logs (${ctrl.logs.length})',
           action: FilledButton.tonalIcon(
             onPressed: () => _exportSupportLogs(context, ctrl),
             icon: const Icon(Icons.download_rounded, size: 16),
@@ -1976,7 +1975,10 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
         ),
       ),
       AnimatedSize(
-        duration: ExpressiveMotion.durationFast,
+        alignment: AlignmentDirectional.topStart,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         child: draft.showAdvancedLogs
             ? Padding(
@@ -3693,40 +3695,44 @@ Widget _pageShell(
 }
 
 class _SettingsHeading extends StatelessWidget {
-  const _SettingsHeading(this.title, {this.subtitle});
+  const _SettingsHeading(this.title, {this.subtitle, this.action});
 
   final String title;
   final String? subtitle;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 20, bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: theme.colorScheme.primary,
-              ),
+    final label = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            title,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: theme.colorScheme.primary,
             ),
           ),
-          if (subtitle != null) ...[
-            const SizedBox(height: 2),
-            Text(
-              subtitle!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
+        ),
+        if (subtitle != null) ...[
+          const SizedBox(height: 2),
+          Text(
+            subtitle!,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
-          ],
+          ),
         ],
-      ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 20, bottom: 8),
+      child: action == null
+          ? label
+          : _settingsActionRow(label: label, action: action!),
     );
   }
 }
@@ -3841,26 +3847,33 @@ Future<void> _exportSupportLogs(BuildContext context, AgyController ctrl) async 
 }
 
 Widget _logsCard(BuildContext context, AgyController ctrl) {
-  final scheme = Theme.of(context).colorScheme;
+  final theme = Theme.of(context);
+  final scheme = theme.colorScheme;
+  final lines = ctrl.logs;
   return ExpressiveCard(
-    color: scheme.surfaceContainerLowest,
+    color: scheme.surfaceContainerLow,
     corner: ExpressiveShape.large,
-    padding: const EdgeInsets.all(14),
-    child: SizedBox(
-      height: 220,
-      child: SingleChildScrollView(
-        reverse: true,
-        child: SelectableText(
-          ctrl.logs.isEmpty ? 'No logs yet.' : ctrl.logs.join('\n'),
-          style: TextStyle(
-            fontFamily: kCodeFontFamily,
-            fontSize: 11.5,
-            height: 1.4,
-            color: scheme.onSurfaceVariant,
+    padding: const EdgeInsets.all(16),
+    child: lines.isEmpty
+        ? Text(
+            'No logs yet.',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          )
+        : ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 220),
+            child: SingleChildScrollView(
+              reverse: true,
+              child: SelectableText(
+                lines.join('\n'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontFamily: kCodeFontFamily,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
           ),
-        ),
-      ),
-    ),
   );
 }
 
