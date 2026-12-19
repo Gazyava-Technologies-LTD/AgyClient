@@ -193,6 +193,45 @@ void main() {
     expect(find.text('Select a file to view or edit'), findsOneWidget);
   });
 
+  testWidgets('Workspace keeps its file search focused when resized at 2x', (
+    tester,
+  ) async {
+    final ctrl = _InspectorController()..fileOpen = true;
+    addTearDown(ctrl.dispose);
+    await _pumpPage(
+      tester,
+      WorkspacePage(controller: ctrl),
+      size: const Size(920, 620),
+      textScale: 2,
+    );
+    final search = find.widgetWithText(TextField, 'Search files…');
+    final editableSearch = find.descendant(
+      of: search,
+      matching: find.byType(EditableText),
+    );
+    final openFolder = find.text('Open folder');
+    final save = find.text('Save');
+
+    await tester.enterText(search, 'notes');
+    expect(
+      tester.widget<EditableText>(editableSearch).focusNode.hasFocus,
+      isTrue,
+    );
+    expect(tester.getRect(openFolder).right, lessThan(tester.getRect(save).left));
+
+    tester.view.physicalSize = const Size(340, 540);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<EditableText>(editableSearch).focusNode.hasFocus,
+      isTrue,
+    );
+    expect(tester.widget<TextField>(search).controller!.text, 'notes');
+    expect(tester.getRect(openFolder).bottom, lessThan(tester.getRect(save).top));
+    expect(save.hitTestable(), findsOneWidget);
+    expect(find.text('Modified').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('layout: opened notebook with unsaved edits at 2x', (
     tester,
   ) async {
