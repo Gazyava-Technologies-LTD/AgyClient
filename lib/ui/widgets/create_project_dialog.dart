@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration;
+import 'agy_animated_size.dart';
 
 class CreateProjectDialogOutcome {
   const CreateProjectDialogOutcome._({this.project, this.skipped = false});
@@ -245,10 +246,8 @@ class _CreateProjectDialogState extends State<_CreateProjectDialog> {
             const SizedBox(height: 10),
             _buildTargetToggle(context, scheme, textTheme),
             const SizedBox(height: 14),
-            AnimatedSize(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : ExpressiveMotion.durationFast,
+            AgyAnimatedSize(
+              duration: ExpressiveMotion.durationFast,
               curve: ExpressiveMotion.emphasizedDecelerate,
               alignment: Alignment.topCenter,
               child: _isRemote

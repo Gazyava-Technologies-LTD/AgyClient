@@ -5,6 +5,7 @@ import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
+import 'agy_animated_size.dart';
 import 'popover_motion.dart';
 
 /// Antigravity 2.0 grouped model picker bound to its trigger button via
@@ -597,10 +598,8 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   ),
                 ),
               ),
-              AnimatedSize(
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : ExpressiveMotion.durationFast,
+              AgyAnimatedSize(
+                duration: ExpressiveMotion.durationFast,
                 curve: ExpressiveMotion.emphasizedDecelerate,
                 alignment: Alignment.topCenter,
                 child: isExpanded

@@ -352,8 +352,8 @@ class _InspectorOverviewTab extends StatelessWidget {
           ),
         ),
       ),
-      AnimatedSize(
-        duration: duration,
+      AgyAnimatedSize(
+        duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
         child: !state._bgTasksExpanded
@@ -498,8 +498,8 @@ class _InspectorOverviewTab extends StatelessWidget {
           ),
         ),
       ),
-      AnimatedSize(
-        duration: duration,
+      AgyAnimatedSize(
+        duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
         child: !state._goalsExpanded

@@ -13,6 +13,7 @@ import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/account_harness_panel.dart';
+import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/ansi_terminal_view.dart';
 import '../widgets/chat_composer_shortcuts.dart';

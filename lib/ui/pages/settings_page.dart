@@ -11,6 +11,7 @@ import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../../core/update_checker.dart';
 import '../theme.dart';
+import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/dialog_lifecycle.dart';
 import '../widgets/permission_picker_popover.dart';
@@ -1890,11 +1891,9 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
           label: Text('Advanced Settings (${ctrl.logs.length} logs)'),
         ),
       ),
-      AnimatedSize(
+      AgyAnimatedSize(
         alignment: AlignmentDirectional.topStart,
-        duration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : ExpressiveMotion.durationFast,
+        duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         child: draft.showAdvancedLogs
             ? Padding(

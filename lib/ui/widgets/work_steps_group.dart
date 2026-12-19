@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
+import 'agy_animated_size.dart';
 import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
 import 'file_icon.dart';
 
@@ -266,7 +267,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
             ),
           ),
         ),
-        AnimatedSize(
+        AgyAnimatedSize(
           duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topLeft,
@@ -352,7 +353,7 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               ),
             ),
           ),
-          AnimatedSize(
+          AgyAnimatedSize(
             duration: ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
             alignment: Alignment.topLeft,

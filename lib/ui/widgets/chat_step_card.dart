@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
+import 'agy_animated_size.dart';
 import 'markdown_view.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) step renderer implementing 1:1
@@ -372,7 +373,7 @@ class _ChatStepCardState extends State<ChatStepCard> {
                           ),
                         ],
                       ),
-                      AnimatedSize(
+                      AgyAnimatedSize(
                         duration: ExpressiveMotion.durationFast,
                         curve: ExpressiveMotion.emphasizedDecelerate,
                         alignment: Alignment.topLeft,

@@ -14,6 +14,7 @@ import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
 import 'theme.dart' show agyFieldDecoration;
 import 'widgets/account_switcher_popover.dart';
+import 'widgets/agy_animated_size.dart';
 import 'widgets/agy_search_field.dart';
 import 'widgets/command_palette_dialog.dart';
 import 'widgets/conversation_delete_dialog.dart';
@@ -982,9 +983,9 @@ class _ShellBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return AnimatedSize(
+    return AgyAnimatedSize(
       alignment: Alignment.topCenter,
-      duration: _motionDuration(context),
+      duration: ExpressiveMotion.durationFast,
       curve: ExpressiveMotion.emphasizedDecelerate,
       child: ctrl.applyingBackendUpdate && ctrl.backendInstallStage.isNotEmpty
           ? Padding(
@@ -1475,8 +1476,8 @@ class _SidebarToolbar extends StatelessWidget {
         ),
 
         // Smooth collapsible search field
-        AnimatedSize(
-          duration: _motionDuration(context),
+        AgyAnimatedSize(
+          duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topCenter,
           child: shell._searchOpen
@@ -1682,8 +1683,8 @@ class _SidebarProjects extends StatelessWidget {
             ),
           ],
         ),
-        AnimatedSize(
-          duration: _motionDuration(context),
+        AgyAnimatedSize(
+          duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topCenter,
           child: (shell._projectsSectionExpanded || query.isNotEmpty)
@@ -1780,8 +1781,8 @@ class _SidebarProjects extends StatelessWidget {
             : null,
         onRefresh: ctrl.refreshConversations,
       ),
-      AnimatedSize(
-        duration: _motionDuration(context),
+      AgyAnimatedSize(
+        duration: ExpressiveMotion.durationFast,
         curve: ExpressiveMotion.emphasizedDecelerate,
         alignment: Alignment.topCenter,
         child: expanded
@@ -1885,8 +1886,8 @@ class _SidebarConversations extends StatelessWidget {
             ),
           ],
         ),
-        AnimatedSize(
-          duration: _motionDuration(context),
+        AgyAnimatedSize(
+          duration: ExpressiveMotion.durationFast,
           curve: ExpressiveMotion.emphasizedDecelerate,
           alignment: Alignment.topCenter,
           child: (shell._conversationsSectionExpanded || query.isNotEmpty)

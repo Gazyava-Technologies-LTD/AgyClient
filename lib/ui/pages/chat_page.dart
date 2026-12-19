@@ -13,6 +13,7 @@ import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
+import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_composer_shortcuts.dart';
 import '../widgets/chat_step_card.dart';
@@ -50,17 +51,6 @@ class ChatPage extends StatefulWidget {
 
   @override
   State<ChatPage> createState() => _ChatPageState();
-}
-
-Widget _animateChatSize(BuildContext context, Widget child) {
-  // A zero-duration AnimatedSize can request layout during its own layout pass.
-  if (MediaQuery.disableAnimationsOf(context)) return child;
-  return AnimatedSize(
-    duration: ExpressiveMotion.durationFast,
-    curve: ExpressiveMotion.emphasizedDecelerate,
-    alignment: Alignment.topCenter,
-    child: child,
-  );
 }
 
 class _ChatPageState extends State<ChatPage> {
@@ -941,9 +931,11 @@ class _ChatPageState extends State<ChatPage> {
     return Column(
       children: [
         _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
-        _animateChatSize(
-          context,
-          showSearch
+        AgyAnimatedSize(
+          duration: ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.topCenter,
+          child: showSearch
               ? Padding(
                   padding: EdgeInsets.fromLTRB(
                     horizontalInset,
@@ -2808,9 +2800,11 @@ class _TurnFilesChangedCard extends StatelessWidget {
               ),
             ],
           ),
-          _animateChatSize(
-            context,
-            (expanded && turnChanges.entries.isNotEmpty)
+          AgyAnimatedSize(
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            alignment: Alignment.topCenter,
+            child: (expanded && turnChanges.entries.isNotEmpty)
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
