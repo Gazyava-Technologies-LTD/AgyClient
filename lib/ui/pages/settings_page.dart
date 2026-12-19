@@ -101,7 +101,9 @@ class _SettingsPageState extends State<SettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            width: 240,
+            // Keep the icon and insets fixed while the label grows.
+            width: (84 + MediaQuery.textScalerOf(context).scale(112))
+                .clamp(240.0, 320.0),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: _SettingsNavigation(
@@ -235,32 +237,25 @@ class _SettingsPageState extends State<SettingsPage> {
             for (final r in rows)
               ExpressiveGroupTile(
                 color: scheme.surfaceContainerLow,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        r.$1,
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
+                child: _settingsActionRow(
+                  label: Text(r.$1, style: Theme.of(context).textTheme.bodyMedium),
+                  action: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        r.$2,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontFamily: kCodeFontFamily,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(8),
                     ),
-                  ],
+                    child: Text(
+                      r.$2,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            fontFamily: kCodeFontFamily,
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                  ),
                 ),
               ),
           ],
@@ -598,7 +593,9 @@ class _SettingsPageState extends State<SettingsPage> {
             _settingTile(
               context,
               title: 'Conversations',
-              subtitle: '${proj.conversationIds.length} conversations in this project',
+              subtitle: proj.conversationIds.length == 1
+                  ? '1 conversation in this project'
+                  : '${proj.conversationIds.length} conversations in this project',
               action: FilledButton.tonal(
                 onPressed: () {
                   ctrl.startNewConversationInProject(proj);
@@ -3586,8 +3583,8 @@ InputDecoration _settingsInput(BuildContext context, {String? hint}) {
     filled: true,
     fillColor: scheme.surface,
     isDense: true,
-    constraints: const BoxConstraints(minHeight: 40),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    constraints: const BoxConstraints(minHeight: 48),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
     enabledBorder: border,
     focusedBorder: border.copyWith(
       borderSide: BorderSide(color: scheme.primary, width: 2),
@@ -3632,9 +3629,12 @@ Widget _settingsActionRow({
   builder: (context, constraints) {
     if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(480)) {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 10,
-        children: [label, action],
+        children: [
+          label,
+          Align(alignment: AlignmentDirectional.centerStart, child: action),
+        ],
       );
     }
     return Row(

@@ -125,6 +125,36 @@ Future<void> _visitExtensions(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('Settings fields align with their adjacent controls', (tester) async {
+    await _pumpPage(tester, size: const Size(1340, 860), scale: 1);
+    final search = find.widgetWithText(TextField, 'Search settings');
+    final input = find.descendant(of: search, matching: find.byType(EditableText));
+    final icon = find.byIcon(Icons.search_rounded);
+    expect(tester.getCenter(input).dy, closeTo(tester.getCenter(icon).dy, 1));
+    await tester.enterText(search, 'application');
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(input).dy, closeTo(tester.getCenter(icon).dy, 1));
+
+    await _openSection(tester, 'Application', find.text('Device name'));
+    final field = find.byType(TextField).last;
+    final save = find.widgetWithText(FilledButton, 'Save');
+    expect(tester.getCenter(field).dy, closeTo(tester.getCenter(save).dy, 1));
+    expect(tester.getSize(field).height, closeTo(tester.getSize(save).height, 1));
+  });
+
+  testWidgets('Stacked settings align across rows at 2x', (tester) async {
+    await _pumpPage(tester, size: const Size(920, 620), scale: 2);
+    final label = find.text('Send message');
+    await tester.ensureVisible(label);
+    await tester.pumpAndSettle();
+    final first = tester.getTopLeft(find.text('Queued messages'));
+    final last = tester.getTopLeft(label);
+    final action = tester.getTopLeft(find.widgetWithText(FilledButton, 'Enter'));
+    expect(last.dx, closeTo(first.dx, 1));
+    expect(action.dx, closeTo(last.dx, 1));
+    expect(action.dy, greaterThan(tester.getBottomLeft(label).dy));
+  });
+
   const sections = {
     'General': 'Queued messages',
     'Application': 'Notification settings',
