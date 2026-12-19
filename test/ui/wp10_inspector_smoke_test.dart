@@ -260,10 +260,16 @@ void main() {
       final search = find.widgetWithText(TextField, 'Search files…');
       final commit = find.widgetWithText(TextField, 'Commit message…');
       void expectRoundedOutline(Finder finder) {
-        final field = tester.widget<TextField>(finder);
+        final decorator = find.descendant(
+          of: finder,
+          matching: find.byType(InputDecorator),
+        );
+        final field = tester.widget<InputDecorator>(decorator);
+        final scheme = Theme.of(tester.element(decorator)).colorScheme;
+        expect(field.isFocused, isTrue);
         for (final border in [
-          field.decoration?.enabledBorder,
-          field.decoration?.focusedBorder,
+          field.decoration.enabledBorder,
+          field.decoration.focusedBorder,
         ]) {
           expect(
             border,
@@ -276,6 +282,10 @@ void main() {
                 .having((b) => b.borderSide.width, 'width', greaterThan(0)),
           );
         }
+        expect(
+          field.decoration.focusedBorder?.borderSide.color,
+          scheme.primary,
+        );
       }
 
       await tester.tap(search);
