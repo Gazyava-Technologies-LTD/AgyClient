@@ -465,7 +465,6 @@ class _SettingsPageState extends State<SettingsPage> {
   // 7. Environment
   // ---------------------------------------------------------------------------
   Widget _buildEnvironmentPage(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
     return _pageShell(
       context,
       title: 'Environment',
@@ -474,76 +473,33 @@ class _SettingsPageState extends State<SettingsPage> {
         const _SettingsHeading('Default Execution Target'),
         ExpressiveGroup(
           children: [
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'New conversations run on',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          ctrl.cloudEnvironments.isNotEmpty
-                              ? '${ctrl.cloudEnvironments.length} Capsule environment(s) + ACE Cloud ready.'
-                              : 'Local machine or Cloud sandbox (ACE / Production backend).',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  _inlinePillToggle(
-                    context,
-                    options: const [
-                      ('local', 'This Computer'),
-                      ('cloud', 'Cloud'),
-                    ],
-                    selected: ctrl.executionMode,
-                    onSelected: ctrl.setExecutionMode,
-                  ),
+            _settingTile(
+              context,
+              title: 'New conversations run on',
+              subtitle: ctrl.cloudEnvironments.isNotEmpty
+                  ? '${ctrl.cloudEnvironments.length} Capsule environment(s) + ACE Cloud ready.'
+                  : 'Local machine or Cloud sandbox (ACE / Production backend).',
+              action: _choiceGroup(
+                context,
+                options: const [
+                  ('local', 'This Computer'),
+                  ('cloud', 'Cloud'),
                 ],
+                selected: ctrl.executionMode,
+                onSelected: ctrl.setExecutionMode,
               ),
             ),
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Cloud sandbox backend',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          ctrl.cloudEnvironments.isNotEmpty
-                              ? 'Capsule: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
-                              : 'Antigravity Cloud (BACKEND_TYPE_REMOTE_AICODE)',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: ctrl.serverStatus.isRunning
-                        ? ctrl.refreshCloudEnvironments
-                        : null,
-                    child: const Text('Re-check'),
-                  ),
-                ],
+            _settingTile(
+              context,
+              title: 'Cloud sandbox backend',
+              subtitle: ctrl.cloudEnvironments.isNotEmpty
+                  ? 'Capsule: ${ctrl.cloudEnvironments.map((e) => e.capsuleId).join(', ')}'
+                  : 'Antigravity Cloud (BACKEND_TYPE_REMOTE_AICODE)',
+              action: TextButton(
+                onPressed: ctrl.serverStatus.isRunning
+                    ? ctrl.refreshCloudEnvironments
+                    : null,
+                child: const Text('Re-check'),
               ),
             ),
           ],
@@ -639,37 +595,16 @@ class _SettingsPageState extends State<SettingsPage> {
       children: [
         ExpressiveGroup(
           children: [
-            ExpressiveGroupTile(
-              color: scheme.surfaceContainerLow,
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Conversations',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                        Text(
-                          '${proj.conversationIds.length} conversations in this project',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton.tonal(
-                    onPressed: () {
-                      ctrl.startNewConversationInProject(proj);
-                      widget.onBackToChat();
-                    },
-                    child: const Text('New Conversation'),
-                  ),
-                ],
+            _settingTile(
+              context,
+              title: 'Conversations',
+              subtitle: '${proj.conversationIds.length} conversations in this project',
+              action: FilledButton.tonal(
+                onPressed: () {
+                  ctrl.startNewConversationInProject(proj);
+                  widget.onBackToChat();
+                },
+                child: const Text('New Conversation'),
               ),
             ),
             if (fsPath.isNotEmpty)
@@ -1145,10 +1080,10 @@ class _GeneralSettings extends StatelessWidget {
     final settings = ctrl.settings;
     return [
       const _SettingsHeading('Interface Layout'),
-      Row(
-        children: [
-          Expanded(
-            child: _layoutOptionCard(
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final cards = [
+            _layoutOptionCard(
               context,
               icon: Icons.work_outline_rounded,
               title: 'Knowledge Work',
@@ -1159,10 +1094,7 @@ class _GeneralSettings extends StatelessWidget {
                 settings.copyWith(interfaceLayout: 'knowledge'),
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _layoutOptionCard(
+            _layoutOptionCard(
               context,
               icon: Icons.construction_outlined,
               title: 'Software Engineering',
@@ -1173,48 +1105,39 @@ class _GeneralSettings extends StatelessWidget {
                 settings.copyWith(interfaceLayout: 'engineering'),
               ),
             ),
-          ),
-        ],
+          ];
+          if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(440)) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: cards,
+            );
+          }
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [for (final card in cards) Expanded(child: card)],
+            ),
+          );
+        },
       ),
     ];
   }
 
   List<Widget> _buildPermissionPolicies(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final gus = ctrl.geminiUserSettings;
     return [
-      ExpressiveGroupTile(
-        color: scheme.surfaceContainerLow,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'This computer',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    'Controls the actions the agent can take.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            _permissionDropdown(
-              context,
-              value: ctrl.globalPermissionPreset,
-              enabled: ctrl.serverStatus.isRunning,
-              onChanged: (p) =>
-                  ctrl.setPermissionPreset(p, saveAsGlobal: true),
-            ),
-          ],
+      _settingTile(
+        context,
+        title: 'This computer',
+        subtitle: 'Controls the actions the agent can take.',
+        action: _permissionDropdown(
+          context,
+          value: ctrl.globalPermissionPreset,
+          enabled: ctrl.serverStatus.isRunning,
+          onChanged: (p) =>
+              ctrl.setPermissionPreset(p, saveAsGlobal: true),
         ),
       ),
       _switchTile(
@@ -1226,89 +1149,44 @@ class _GeneralSettings extends StatelessWidget {
           gus.copyWith(enableTerminalSandbox: v),
         ),
       ),
-      ExpressiveGroupTile(
-        color: scheme.surfaceContainerLow,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Non-workspace file access',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    'Policy for reading/writing files outside the active project.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            _inlinePillToggle(
-              context,
-              options: const [
-                ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
-                ('AGENT_SETTING_POLICY_ASK', 'Ask'),
-                ('AGENT_SETTING_POLICY_DENY', 'Deny'),
-              ],
-              selected: gus.nonWorkspaceFileAccessPolicy,
-              onSelected: (v) => ctrl.updateGeminiUserSettings(
-                gus.copyWith(nonWorkspaceFileAccessPolicy: v),
-              ),
-            ),
+      _settingTile(
+        context,
+        title: 'Non-workspace file access',
+        subtitle: 'Policy for reading/writing files outside the active project.',
+        action: _choiceGroup(
+          context,
+          options: const [
+            ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
+            ('AGENT_SETTING_POLICY_ASK', 'Ask'),
+            ('AGENT_SETTING_POLICY_DENY', 'Deny'),
           ],
+          selected: gus.nonWorkspaceFileAccessPolicy,
+          onSelected: (v) => ctrl.updateGeminiUserSettings(
+            gus.copyWith(nonWorkspaceFileAccessPolicy: v),
+          ),
         ),
       ),
-      ExpressiveGroupTile(
-        color: scheme.surfaceContainerLow,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Internet access policy',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    'Controls whether the agent can make outbound network requests.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            _inlinePillToggle(
-              context,
-              options: const [
-                ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
-                ('AGENT_SETTING_POLICY_ASK', 'Ask'),
-                ('AGENT_SETTING_POLICY_DENY', 'Deny'),
-              ],
-              selected: gus.internetAccessPolicy,
-              onSelected: (v) => ctrl.updateGeminiUserSettings(
-                gus.copyWith(internetAccessPolicy: v),
-              ),
-            ),
+      _settingTile(
+        context,
+        title: 'Internet access policy',
+        subtitle: 'Controls whether the agent can make outbound network requests.',
+        action: _choiceGroup(
+          context,
+          options: const [
+            ('AGENT_SETTING_POLICY_ALLOW', 'Allow'),
+            ('AGENT_SETTING_POLICY_ASK', 'Ask'),
+            ('AGENT_SETTING_POLICY_DENY', 'Deny'),
           ],
+          selected: gus.internetAccessPolicy,
+          onSelected: (v) => ctrl.updateGeminiUserSettings(
+            gus.copyWith(internetAccessPolicy: v),
+          ),
         ),
       ),
     ];
   }
 
   List<Widget> _buildCommandPermissions(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final gus = ctrl.geminiUserSettings;
     return [
       _buildCommandListTile(
@@ -1331,120 +1209,62 @@ class _GeneralSettings extends StatelessWidget {
           gus.copyWith(commandDenylist: next),
         ),
       ),
-      ExpressiveGroupTile(
-        color: scheme.surfaceContainerLow,
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Command auto-execution',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    'How aggressively the agent runs terminal commands.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            _inlinePillToggle(
-              context,
-              options: const [
-                ('CASCADE_COMMANDS_AUTO_EXECUTION_OFF', 'Off'),
-                ('CASCADE_COMMANDS_AUTO_EXECUTION_AUTO', 'Auto'),
-                ('CASCADE_COMMANDS_AUTO_EXECUTION_EAGER', 'Eager'),
-              ],
-              selected: gus.autoExecutionPolicy,
-              onSelected: (v) => ctrl.updateGeminiUserSettings(
-                gus.copyWith(autoExecutionPolicy: v),
-              ),
-            ),
+      _settingTile(
+        context,
+        title: 'Command auto-execution',
+        subtitle: 'How aggressively the agent runs terminal commands.',
+        action: _choiceGroup(
+          context,
+          options: const [
+            ('CASCADE_COMMANDS_AUTO_EXECUTION_OFF', 'Off'),
+            ('CASCADE_COMMANDS_AUTO_EXECUTION_AUTO', 'Auto'),
+            ('CASCADE_COMMANDS_AUTO_EXECUTION_EAGER', 'Eager'),
           ],
+          selected: gus.autoExecutionPolicy,
+          onSelected: (v) => ctrl.updateGeminiUserSettings(
+            gus.copyWith(autoExecutionPolicy: v),
+          ),
         ),
       ),
     ];
   }
 
   List<Widget> _buildInputBox(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final settings = ctrl.settings;
     return [
       const _SettingsHeading('Input Box'),
       ExpressiveGroup(
         children: [
-          ExpressiveGroupTile(
-            color: scheme.surfaceContainerLow,
-            child: _settingsActionRow(
-              label: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Queued messages',
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  Text(
-                    'Configure when follow-up messages are delivered to the running agent.',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-              action: _inlinePillToggle(
-                context,
-                options: const [
-                  ('queue', 'Queue'),
-                  ('immediate', 'Send Immediately'),
-                ],
-                selected: settings.queuedMessageDelivery,
-                onSelected: (v) => ctrl.updateClientSettings(
-                  settings.copyWith(queuedMessageDelivery: v),
-                ),
+          _settingTile(
+            context,
+            title: 'Queued messages',
+            subtitle: 'Configure when follow-up messages are delivered to the running agent.',
+            action: _choiceGroup(
+              context,
+              options: const [
+                ('queue', 'Queue'),
+                ('immediate', 'Send Immediately'),
+              ],
+              selected: settings.queuedMessageDelivery,
+              onSelected: (v) => ctrl.updateClientSettings(
+                settings.copyWith(queuedMessageDelivery: v),
               ),
             ),
           ),
-          ExpressiveGroupTile(
-            color: scheme.surfaceContainerLow,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Send message',
-                        style: Theme.of(context).textTheme.bodyMedium
-                            ?.copyWith(fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        'Choose which key sends a message in the chat composer.',
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                _inlinePillToggle(
-                  context,
-                  options: const [
-                    ('enter', 'Enter'),
-                    ('ctrl_enter', 'Ctrl+Enter'),
-                  ],
-                  selected: settings.sendKeyMode,
-                  onSelected: (v) => ctrl.updateClientSettings(
-                    settings.copyWith(sendKeyMode: v),
-                  ),
-                ),
+          _settingTile(
+            context,
+            title: 'Send message',
+            subtitle: 'Choose which key sends a message in the chat composer.',
+            action: _choiceGroup(
+              context,
+              options: const [
+                ('enter', 'Enter'),
+                ('ctrl_enter', 'Ctrl+Enter'),
               ],
+              selected: settings.sendKeyMode,
+              onSelected: (v) => ctrl.updateClientSettings(
+                settings.copyWith(sendKeyMode: v),
+              ),
             ),
           ),
         ],
@@ -1461,40 +1281,64 @@ class _GeneralSettings extends StatelessWidget {
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: selected
-          ? scheme.secondaryContainer.withValues(alpha: 0.65)
-          : scheme.surfaceContainerHighest,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.largeIncreased),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: selected ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                title,
-                style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
+    final text = Theme.of(context).textTheme;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationFast;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? scheme.primaryContainer : scheme.surfaceContainerLow,
+        shape: ExpressiveShape.border(
+          selected ? ExpressiveShape.extraLarge : ExpressiveShape.large,
+        ),
+        animationDuration: duration,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Icon(icon, size: 24, color: scheme.primary),
+                    AnimatedSwitcher(
+                      duration: duration,
+                      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                      transitionBuilder: (child, animation) => ScaleTransition(
+                        scale: animation,
+                        child: child,
+                      ),
+                      child: Icon(
+                        selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                        key: ValueKey(selected),
+                        color: selected ? scheme.primary : scheme.outline,
+                        size: 20,
+                      ),
                     ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                description,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      height: 1.35,
-                    ),
-              ),
-            ],
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  title,
+                  style: text.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: selected ? scheme.onPrimaryContainer : scheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  description,
+                  style: text.bodyMedium?.copyWith(
+                    color: selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1599,21 +1443,8 @@ class _GeneralSettings extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      subtitle,
-                      style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
+              Expanded(child: _settingLabel(context, title, subtitle)),
+              const SizedBox(width: 12),
               TextButton.icon(
                 onPressed: promptAdd,
                 icon: const Icon(Icons.add_rounded, size: 16),
@@ -1857,35 +1688,19 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   }
 
   List<Widget> _buildNotifications(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return [
       const _SettingsHeading('Notifications'),
       ExpressiveGroup(
         children: [
-          ExpressiveGroupTile(
-            color: scheme.surfaceContainerLow,
-            child: _settingsActionRow(
-              label: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Notification settings',
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  Text(
-                    'Open your operating system\'s notification preferences.',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-              action: FilledButton.tonal(
-                onPressed: ctrl.openSystemNotificationSettings,
-                child: const Text(
-                  'Open System Preferences',
-                  textAlign: TextAlign.center,
-                ),
+          _settingTile(
+            context,
+            title: 'Notification settings',
+            subtitle: 'Open your operating system\'s notification preferences.',
+            action: FilledButton.tonal(
+              onPressed: ctrl.openSystemNotificationSettings,
+              child: const Text(
+                'Open System Preferences',
+                textAlign: TextAlign.center,
               ),
             ),
           ),
@@ -2812,43 +2627,21 @@ class _AppearanceSettings extends StatelessWidget {
       const _SettingsHeading('Theme'),
       ExpressiveGroup(
         children: [
-          ExpressiveGroupTile(
-            color: scheme.surfaceContainerLow,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Theme mode',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                      Text(
-                        'Match your operating system or force Light / Dark.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                _inlinePillToggle(
-                  context,
-                  options: const [
-                    ('system', 'System'),
-                    ('light', 'Light'),
-                    ('dark', 'Dark'),
-                  ],
-                  selected: settings.themeMode,
-                  onSelected: (v) => ctrl.updateClientSettings(
-                    settings.copyWith(themeMode: v),
-                  ),
-                ),
+          _settingTile(
+            context,
+            title: 'Theme mode',
+            subtitle: 'Match your operating system or force Light / Dark.',
+            action: _choiceGroup(
+              context,
+              options: const [
+                ('system', 'System'),
+                ('light', 'Light'),
+                ('dark', 'Dark'),
               ],
+              selected: settings.themeMode,
+              onSelected: (v) => ctrl.updateClientSettings(
+                settings.copyWith(themeMode: v),
+              ),
             ),
           ),
           ExpressiveGroupTile(
@@ -2949,39 +2742,21 @@ class _AppearanceSettings extends StatelessWidget {
               settings.copyWith(showContextWindow: v),
             ),
           ),
-          ExpressiveGroupTile(
-            color: scheme.surfaceContainerLow,
-            child: _settingsActionRow(
-              gap: 8,
-              label: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Conversation width',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  Text(
-                    'Maximum reading column width for chat messages.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
-              ),
-              action: _inlinePillToggle(
-                context,
-                selected: settings.conversationWidth,
-                options: const [
-                  ('compact', 'Compact'),
-                  ('standard', 'Standard'),
-                  ('wide', 'Wide'),
-                  ('full', 'Full'),
-                ],
-                onSelected: (v) => ctrl.updateClientSettings(
-                  settings.copyWith(conversationWidth: v),
-                ),
+          _settingTile(
+            context,
+            title: 'Conversation width',
+            subtitle: 'Maximum reading column width for chat messages.',
+            action: _choiceGroup(
+              context,
+              selected: settings.conversationWidth,
+              options: const [
+                ('compact', 'Compact'),
+                ('standard', 'Standard'),
+                ('wide', 'Wide'),
+                ('full', 'Full'),
+              ],
+              onSelected: (v) => ctrl.updateClientSettings(
+                settings.copyWith(conversationWidth: v),
               ),
             ),
           ),
@@ -3806,21 +3581,59 @@ class _AccountSettings extends StatelessWidget {
   }
 }
 
+Widget _settingLabel(BuildContext context, String title, String subtitle) {
+  final theme = Theme.of(context);
+  return Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: 2,
+    children: [
+      Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
+      Text(
+        subtitle,
+        style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+    ],
+  );
+}
+
+Widget _settingTile(
+  BuildContext context, {
+  required String title,
+  required String subtitle,
+  required Widget action,
+}) => ExpressiveGroupTile(
+  color: Theme.of(context).colorScheme.surfaceContainerLow,
+  child: _settingsActionRow(
+    label: _settingLabel(context, title, subtitle),
+    action: action,
+  ),
+);
+
 Widget _settingsActionRow({
   required Widget label,
   required Widget action,
-  double gap = 12,
+  double gap = 16,
 }) => LayoutBuilder(
-  builder: (context, constraints) => Row(
-    children: [
-      Expanded(child: label),
-      SizedBox(width: gap),
-      ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.6),
-        child: action,
-      ),
-    ],
-  ),
+  builder: (context, constraints) {
+    if (constraints.maxWidth < MediaQuery.textScalerOf(context).scale(480)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 10,
+        children: [label, action],
+      );
+    }
+    return Row(
+      spacing: gap,
+      children: [
+        Expanded(child: label),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.58),
+          child: action,
+        ),
+      ],
+    );
+  },
 );
 
 Widget _pageShell(
@@ -3904,51 +3717,72 @@ class _SettingsHeading extends StatelessWidget {
   }
 }
 
-Widget _inlinePillToggle(
+Widget _choiceGroup(
   BuildContext context, {
   required List<(String, String)> options,
   required String selected,
   required ValueChanged<String> onSelected,
 }) {
-  final scheme = Theme.of(context).colorScheme;
-  return Container(
-    padding: const EdgeInsets.all(3),
-    decoration: BoxDecoration(
-      color: scheme.surfaceContainer,
-      borderRadius: BorderRadius.circular(999),
-    ),
-    child: Wrap(
-      children: [
-        for (final opt in options)
-          Material(
-            color: selected == opt.$1
-                ? scheme.surfaceContainerHighest
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => onSelected(opt.$1),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                child: Text(
-                  opt.$2,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    fontWeight: selected == opt.$1
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                    color: selected == opt.$1
-                        ? scheme.onSurface
-                        : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ),
+  final theme = Theme.of(context);
+  final scheme = theme.colorScheme;
+  final duration = MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : ExpressiveMotion.durationFast;
+
+  Widget choice(int index) {
+    final (value, label) = options[index];
+    final active = selected == value;
+    const outer = Radius.circular(24);
+    const inner = Radius.circular(6);
+    final shape = BorderRadiusDirectional.horizontal(
+      start: active || index == 0 ? outer : inner,
+      end: active || index == options.length - 1 ? outer : inner,
+    );
+    return Semantics(
+      selected: active,
+      inMutuallyExclusiveGroup: true,
+      child: FilledButton(
+        onPressed: () => onSelected(value),
+        style: ButtonStyle(
+          animationDuration: duration,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.standard,
+          minimumSize: const WidgetStatePropertyAll(Size(48, 36)),
+          padding: WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: active ? 8 : 18, vertical: 8),
           ),
-      ],
-    ),
+          backgroundColor: WidgetStatePropertyAll(
+            active ? scheme.primary : scheme.surfaceContainerHighest,
+          ),
+          foregroundColor: WidgetStatePropertyAll(
+            active ? scheme.onPrimary : scheme.onSurface,
+          ),
+          textStyle: WidgetStatePropertyAll(theme.textTheme.labelLarge),
+          shape: WidgetStateProperty.resolveWith((states) {
+            final pressed = states.contains(WidgetState.pressed);
+            return RoundedRectangleBorder(
+              borderRadius: pressed ? BorderRadius.circular(10) : shape,
+            );
+          }),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (active) ...[
+              const Icon(Icons.check_rounded, size: 16),
+              const SizedBox(width: 4),
+            ],
+            Flexible(child: Text(label, textAlign: TextAlign.center)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  return Wrap(
+    spacing: 2,
+    runSpacing: 4,
+    children: [for (var index = 0; index < options.length; index++) choice(index)],
   );
 }
 
@@ -3964,25 +3798,7 @@ Widget _switchTile(
     color: scheme.surfaceContainerLow,
     child: Row(
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-              Text(
-                subtitle,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-              ),
-            ],
-          ),
-        ),
+        Expanded(child: _settingLabel(context, title, subtitle)),
         const SizedBox(width: 12),
         Switch(value: value, onChanged: onChanged),
       ],
