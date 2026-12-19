@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -58,101 +59,140 @@ class _WorkspacePageState extends State<WorkspacePage> {
     final scheme = Theme.of(context).colorScheme;
     _syncEditorIfNeeded(ctrl);
 
-    return Row(
-      children: [
-        // Left Explorer / VCS sidebar
-        SizedBox(
-          width: 288,
-          child: Material(
-            color: scheme.surfaceContainerLow,
-            shape: Border(right: BorderSide(color: scheme.outlineVariant)),
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: _pickWorkspace,
-                          icon: const Icon(Icons.folder_open_rounded, size: 18),
-                          label: const Text('Open folder'),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton(
-                        tooltip: 'Refresh directory',
-                        onPressed: ctrl.currentDirUri != null
-                            ? () => ctrl.loadDirectory(ctrl.currentDirUri!)
-                            : null,
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                  child: SegmentedButton<int>(
-                    segments: [
-                      const ButtonSegment(
-                        value: 0,
-                        label: Text('Files'),
-                        icon: Icon(Icons.folder_outlined, size: 16),
-                      ),
-                      ButtonSegment(
-                        value: 1,
-                        label: Text(
-                          'Git (${ctrl.vcsState.workingChanges.length + ctrl.vcsState.stagedChanges.length})',
-                        ),
-                        icon: const Icon(Icons.commit_rounded, size: 16),
-                      ),
-                    ],
-                    selected: {_sidebarTab},
-                    onSelectionChanged: (s) =>
-                        setState(() => _sidebarTab = s.first),
-                  ),
-                ),
-                Expanded(
-                  child: _sidebarTab == 0
-                      ? _buildFilesSidebar(context, ctrl)
-                      : _buildVcsSidebar(context, ctrl),
-                ),
-              ],
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked = constraints.maxWidth < 620;
+        final actions = ColoredBox(
+          color: scheme.surfaceContainerLow,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            child: _sidebarActions(ctrl),
           ),
-        ),
+        );
+        final sidebar = Material(
+          color: scheme.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: CustomScrollView(
+            slivers: [
+              if (!stacked && constraints.maxHeight >= 320)
+                PinnedHeaderSliver(child: actions)
+              else
+                SliverToBoxAdapter(child: actions),
+              if (_sidebarTab == 0)
+                ..._buildFilesSidebar(context, ctrl)
+              else
+                _buildVcsSidebar(context, ctrl),
+            ],
+          ),
+        );
+        final editor = _WorkspaceEditor(ctrl, _editorCtrl);
+        const gap = ExpressiveSpacing.small;
+        return Padding(
+          padding: const EdgeInsets.all(gap),
+          child: Flex(
+            direction: stacked ? Axis.vertical : Axis.horizontal,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                flex: stacked ? 1 : 0,
+                child: SizedBox(width: stacked ? null : 288, child: sidebar),
+              ),
+              const SizedBox(width: gap, height: gap),
+              Expanded(child: editor),
+            ],
+          ),
+        );
+      },
+    );
+  }
 
-        Expanded(child: _WorkspaceEditor(ctrl, _editorCtrl)),
+  Widget _sidebarActions(AgyController ctrl) {
+    final changeCount =
+        ctrl.vcsState.workingChanges.length +
+        ctrl.vcsState.stagedChanges.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: FilledButton.tonalIcon(
+                onPressed: _pickWorkspace,
+                icon: const Icon(Icons.folder_open_rounded, size: 18),
+                label: const Text(
+                  'Open folder',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: ExpressiveSpacing.extraSmall),
+            IconButton(
+              tooltip: 'Refresh directory',
+              onPressed: ctrl.currentDirUri != null
+                  ? () => ctrl.loadDirectory(ctrl.currentDirUri!)
+                  : null,
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
+        ),
+        const SizedBox(height: ExpressiveSpacing.small),
+        SegmentedButton<int>(
+          segments: [
+            const ButtonSegment(
+              value: 0,
+              label: Text('Files'),
+              icon: Icon(Icons.folder_outlined, size: 16),
+            ),
+            ButtonSegment(
+              value: 1,
+              label: Text('Git ($changeCount)'),
+              icon: const Icon(Icons.commit_rounded, size: 16),
+            ),
+          ],
+          expandedInsets: EdgeInsets.zero,
+          showSelectedIcon: false,
+          selected: {_sidebarTab},
+          onSelectionChanged: (selection) =>
+              setState(() => _sidebarTab = selection.first),
+        ),
       ],
     );
   }
 
-  Widget _buildFilesSidebar(BuildContext context, AgyController ctrl) {
-    final scheme = Theme.of(context).colorScheme;
-    final currentPath =
-        ctrl.currentDirUri != null ? fileUriToPath(ctrl.currentDirUri!) : '';
+  List<Widget> _buildFilesSidebar(BuildContext context, AgyController ctrl) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final currentPath = ctrl.currentDirUri != null
+        ? fileUriToPath(ctrl.currentDirUri!)
+        : '';
     final parentDir = currentPath.isNotEmpty ? p.dirname(currentPath) : '';
     final canGoUp = parentDir.isNotEmpty && parentDir != currentPath;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+    return [
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        sliver: SliverToBoxAdapter(
           child: TextField(
             controller: _searchCtrl,
             onSubmitted: ctrl.searchFilesInWorkspace,
+            textAlignVertical: TextAlignVertical.center,
             decoration: InputDecoration(
               hintText: 'Search files…',
               prefixIcon: const Icon(Icons.search_rounded, size: 18),
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+              filled: true,
+              fillColor: scheme.surfaceContainer,
             ),
           ),
         ),
-        if (currentPath.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      ),
+      if (currentPath.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+          sliver: SliverToBoxAdapter(
             child: Row(
               children: [
                 if (canGoUp)
@@ -160,227 +200,246 @@ class _WorkspacePageState extends State<WorkspacePage> {
                     visualDensity: VisualDensity.compact,
                     iconSize: 18,
                     tooltip: 'Parent directory',
-                    onPressed: () => ctrl.loadDirectory(pathToFileUri(parentDir)),
+                    onPressed: () =>
+                        ctrl.loadDirectory(pathToFileUri(parentDir)),
                     icon: const Icon(Icons.arrow_upward_rounded),
                   ),
                 Expanded(
-                  child: Text(
-                    currentPath,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                          fontFamily: 'Consolas',
-                        ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        if (ctrl.searchResults.isNotEmpty)
-          Container(
-            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      'Search results (${ctrl.searchResults.length})',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 14,
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        ctrl.searchFilesInWorkspace('');
-                      },
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-                for (final uri in ctrl.searchResults.take(8))
-                  InkWell(
-                    onTap: () => ctrl.openFile(uri),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Text(
-                        fileUriToPath(uri),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontFamily: 'Consolas',
-                            ),
+                  child: Tooltip(
+                    message: currentPath,
+                    child: Text(
+                      currentPath,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                   ),
+                ),
               ],
             ),
           ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            itemCount: ctrl.dirEntries.length,
-            itemBuilder: (context, index) {
-              final e = ctrl.dirEntries[index];
-              final selected = e.uri == ctrl.openedFileUri;
-              return ListTile(
-                dense: true,
-                selected: selected,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                leading: Icon(
-                  e.isDirectory
-                      ? Icons.folder_rounded
-                      : Icons.insert_drive_file_outlined,
-                  size: 18,
-                  color: e.isDirectory ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-                title: Text(
-                  e.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                onTap: () {
-                  if (e.isDirectory) {
-                    ctrl.loadDirectory(e.uri);
-                  } else {
-                    ctrl.openFile(e.uri);
-                  }
-                },
-              );
-            },
+        ),
+      if (ctrl.searchResults.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          sliver: SliverToBoxAdapter(
+            child: Material(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Search results (${ctrl.searchResults.length})',
+                            style: theme.textTheme.labelMedium,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Clear search results',
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 18,
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            ctrl.searchFilesInWorkspace('');
+                          },
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                  ),
+                  for (final uri in ctrl.searchResults.take(8))
+                    ListTile(
+                      dense: true,
+                      title: Tooltip(
+                        message: fileUriToPath(uri),
+                        child: Text(
+                          fileUriToPath(uri),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ),
+                      onTap: () => ctrl.openFile(uri),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
-      ],
-    );
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+        sliver: SliverList.builder(
+          itemCount: ctrl.dirEntries.length,
+          itemBuilder: (context, index) {
+            final entry = ctrl.dirEntries[index];
+            final selected = entry.uri == ctrl.openedFileUri;
+            return ListTile(
+              dense: true,
+              selected: selected,
+              selectedTileColor: scheme.secondaryContainer,
+              selectedColor: scheme.onSecondaryContainer,
+              shape: RoundedRectangleBorder(
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+              ),
+              leading: Icon(
+                entry.isDirectory
+                    ? Icons.folder_rounded
+                    : Icons.insert_drive_file_outlined,
+                size: ExpressiveIconSize.small,
+              ),
+              title: Tooltip(
+                message: entry.name,
+                child: Text(
+                  entry.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              onTap: () {
+                if (entry.isDirectory) {
+                  ctrl.loadDirectory(entry.uri);
+                } else {
+                  ctrl.openFile(entry.uri);
+                }
+              },
+            );
+          },
+        ),
+      ),
+    ];
   }
 
   Widget _buildVcsSidebar(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final vcs = ctrl.vcsState;
-    return ListView(
+    return SliverPadding(
       padding: const EdgeInsets.all(12),
-      children: [
-        if (vcs.currentRef.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Row(
-              children: [
-                Icon(Icons.account_tree_rounded, size: 16, color: scheme.primary),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    vcs.currentRef,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+      sliver: SliverList.list(
+        children: [
+          if (vcs.currentRef.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.account_tree_rounded,
+                    size: 16,
+                    color: scheme.primary,
                   ),
-                ),
-                Text(
-                  '↑${vcs.commitsAhead} ↓${vcs.commitsBehind}',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      vcs.currentRef,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelLarge
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Text(
+                    '↑${vcs.commitsAhead} ↓${vcs.commitsBehind}',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          TextField(
+            controller: _commitMsgCtrl,
+            maxLines: 2,
+            decoration: InputDecoration(
+              hintText: 'Commit message…',
+              filled: true,
+              fillColor: scheme.surfaceContainer,
             ),
           ),
-        TextField(
-          controller: _commitMsgCtrl,
-          maxLines: 2,
-          decoration: InputDecoration(
-            hintText: 'Commit message…',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            isDense: true,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton(
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  onPressed: ctrl.serverStatus.isRunning
+                      ? () async {
+                          await ctrl.gitCommit(_commitMsgCtrl.text);
+                          _commitMsgCtrl.clear();
+                        }
+                      : null,
+                  child: const Text('Commit'),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: 'Generate commit message',
                 onPressed: ctrl.serverStatus.isRunning
                     ? () async {
-                        await ctrl.gitCommit(_commitMsgCtrl.text);
-                        _commitMsgCtrl.clear();
+                        final msg = await ctrl.generateCommitMessage();
+                        if (msg != null && msg.isNotEmpty) {
+                          _commitMsgCtrl.text = msg;
+                        }
                       }
                     : null,
-                child: const Text('Commit'),
+                icon: const Icon(Icons.auto_awesome_rounded, size: 18),
               ),
-            ),
-            const SizedBox(width: 6),
-            IconButton(
-              tooltip: 'Generate commit message',
-              onPressed: ctrl.serverStatus.isRunning
-                  ? () async {
-                      final msg = await ctrl.generateCommitMessage();
-                      if (msg != null && msg.isNotEmpty) {
-                        _commitMsgCtrl.text = msg;
-                      }
-                    }
-                  : null,
-              icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        Text(
-          'Staged (${vcs.stagedChanges.length})',
-          style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-        ),
-        for (final c in vcs.stagedChanges)
-          ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              c.path,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            trailing: IconButton(
-              iconSize: 16,
-              tooltip: 'Unstage',
-              onPressed: () => ctrl.gitUnstage(c.path),
-              icon: const Icon(Icons.remove_rounded),
-            ),
+            ],
           ),
-        const SizedBox(height: 10),
-        Text(
-          'Changes (${vcs.workingChanges.length})',
-          style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-        ),
-        for (final c in vcs.workingChanges)
-          ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              c.path,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            trailing: IconButton(
-              iconSize: 16,
-              tooltip: 'Stage',
-              onPressed: () => ctrl.gitStage(c.path),
-              icon: const Icon(Icons.add_rounded),
-            ),
+          const SizedBox(height: 14),
+          Text(
+            'Staged (${vcs.stagedChanges.length})',
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
           ),
-      ],
+          for (final c in vcs.stagedChanges)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                c.path,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              trailing: IconButton(
+                iconSize: 16,
+                tooltip: 'Unstage',
+                onPressed: () => ctrl.gitUnstage(c.path),
+                icon: const Icon(Icons.remove_rounded),
+              ),
+            ),
+          const SizedBox(height: 10),
+          Text(
+            'Changes (${vcs.workingChanges.length})',
+            style: Theme.of(context).textTheme.labelMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          for (final c in vcs.workingChanges)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                c.path,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              trailing: IconButton(
+                iconSize: 16,
+                tooltip: 'Stage',
+                onPressed: () => ctrl.gitStage(c.path),
+                icon: const Icon(Icons.add_rounded),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -398,85 +457,151 @@ class _WorkspaceEditor extends StatelessWidget {
   );
 
   Widget _buildEditor(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Column(
-      children: [
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: scheme.surface,
-            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                Icons.description_outlined,
-                size: 18,
-                color: scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  ctrl.openedFileUri != null
-                      ? fileUriToPath(ctrl.openedFileUri!)
-                      : 'Select a file to view or edit',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(fontFamily: 'Consolas'),
-                ),
-              ),
-              if (ctrl.openedFileDirty)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Text(
-                    'Modified',
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: scheme.primary),
-                  ),
-                ),
-              FilledButton.icon(
-                onPressed: ctrl.openedFileUri != null && ctrl.openedFileDirty
-                    ? () => ctrl.saveOpenedFile()
-                    : null,
-                icon: const Icon(Icons.save_outlined, size: 16),
-                label: const Text('Save'),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ctrl.openedFileUri == null
-              ? Center(
-                  child: Text(
-                    ctrl.settings.activeWorkspaceUri == null
-                        ? 'Open a workspace folder to browse files and Git status'
-                        : 'Choose a file from the left tree',
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                )
-              : Container(
-                  color: scheme.surfaceContainerLowest,
-                  padding: const EdgeInsets.all(16),
-                  child: TextField(
-                    controller: editorController,
-                    onChanged: ctrl.updateOpenedFileContent,
-                    expands: true,
-                    maxLines: null,
-                    minLines: null,
-                    textAlignVertical: TextAlignVertical.top,
-                    style: TextStyle(
-                      fontFamily: 'Consolas',
-                      fontSize: ctrl.settings.codeFontSize,
-                      height: 1.45,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final fileUri = ctrl.openedFileUri;
+    return Material(
+      color: scheme.surface,
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          _editorToolbar(context, fileUri),
+          Expanded(
+            child: fileUri == null
+                ? Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(ExpressiveSpacing.large),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const ExpressiveIconBadge(
+                            icon: Icons.description_outlined,
+                            accent: ExpressiveAccent.secondary,
+                            size: 48,
+                          ),
+                          const SizedBox(height: ExpressiveSpacing.medium),
+                          Text(
+                            ctrl.settings.activeWorkspaceUri == null
+                                ? 'Open a workspace folder to browse files and Git status'
+                                : 'Choose a file in the explorer',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    decoration: const InputDecoration(border: InputBorder.none),
+                  )
+                : ColoredBox(
+                    color: scheme.surfaceContainerLowest,
+                    child: Padding(
+                      padding: const EdgeInsets.all(ExpressiveSpacing.large),
+                      child: TextField(
+                        controller: editorController,
+                        onChanged: ctrl.updateOpenedFileContent,
+                        expands: true,
+                        maxLines: null,
+                        minLines: null,
+                        textAlignVertical: TextAlignVertical.top,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontFamily: 'Consolas',
+                          fontSize: ctrl.settings.codeFontSize,
+                          height: 1.45,
+                        ),
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _editorToolbar(BuildContext context, String? fileUri) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final filePath = fileUri == null ? null : fileUriToPath(fileUri);
+    return ColoredBox(
+      color: scheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final labelSize = MediaQuery.textScalerOf(context).scale(14);
+            final compact = constraints.maxWidth < 150 + labelSize * 11;
+            final title = Row(
+              children: [
+                Icon(
+                  Icons.description_outlined,
+                  size: ExpressiveIconSize.small,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: ExpressiveSpacing.small),
+                Expanded(
+                  child: Tooltip(
+                    message: filePath ?? '',
+                    child: Text(
+                      filePath == null
+                          ? 'Select a file to view or edit'
+                          : p.basename(filePath),
+                      maxLines: compact ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
                   ),
                 ),
+              ],
+            );
+            final save = FilledButton.tonalIcon(
+              onPressed: fileUri != null && ctrl.openedFileDirty
+                  ? ctrl.saveOpenedFile
+                  : null,
+              icon: const Icon(Icons.save_outlined, size: 16),
+              label: const Text('Save'),
+            );
+            final modified = ctrl.openedFileDirty
+                ? Text(
+                    'Modified',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: scheme.primary,
+                    ),
+                  )
+                : null;
+            if (compact) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  title,
+                  const SizedBox(height: ExpressiveSpacing.extraSmall),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: ExpressiveSpacing.small,
+                    children: [?modified, save],
+                  ),
+                ],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: title),
+                const SizedBox(width: ExpressiveSpacing.small),
+                if (modified != null) ...[
+                  modified,
+                  const SizedBox(width: ExpressiveSpacing.small),
+                ],
+                save,
+              ],
+            );
+          },
         ),
-      ],
+      ),
     );
   }
 }
