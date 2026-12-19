@@ -231,7 +231,7 @@ class _InspectorFilesTab extends StatelessWidget {
             focusNode: state._searchFocusNode,
             hintText: state._workspaceGrepMode
                 ? 'Grep text across workspace…'
-                : 'Search workspace files…',
+                : 'Search files…',
             icon: state._workspaceGrepMode
                 ? Icons.manage_search_rounded
                 : Icons.search_rounded,

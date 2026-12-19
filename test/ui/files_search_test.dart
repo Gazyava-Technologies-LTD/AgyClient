@@ -121,7 +121,7 @@ void main() {
       addTearDown(controller.dispose);
       await _pumpFiles(tester, controller, width: 340, textScale: scale);
 
-      const hint = 'Search workspace files…';
+      const hint = 'Search files…';
       final field = _field(hint);
       final icon = find.descendant(
         of: field,
@@ -282,7 +282,7 @@ void main() {
     await _pumpFiles(tester, controller);
     expect(find.text('visible.dart'), findsOneWidget);
 
-    final field = _field('Search workspace files…');
+    final field = _field('Search files…');
     Future<void> search(String query) async {
       await tester.enterText(field, query);
       await tester.testTextInput.receiveAction(TextInputAction.done);

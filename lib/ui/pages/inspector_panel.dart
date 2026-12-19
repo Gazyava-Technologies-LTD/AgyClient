@@ -605,11 +605,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
                           listenable: ctrl.workspaceChanges,
                           builder: (context, _) => _headerTabPill(
                             context,
-                            icon: Icons.description_outlined,
+                            icon: Icons.folder_outlined,
                             filePath: ctrl.openedFileUri,
                             label: ctrl.openedFileUri != null
                                 ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                                : 'Open File',
+                                : 'Files',
                             selected: widget.activeTab == InspectorTab.files,
                             onTap: () =>
                                 widget.onTabChanged(InspectorTab.files),
