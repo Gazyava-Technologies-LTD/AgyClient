@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/widgets/account_switcher_popover.dart';
@@ -140,6 +142,79 @@ void main() {
     await tester.tap(modelOption.first);
     await tester.pumpAndSettle();
     expect(picks, [model]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hovering Usage keeps the model menu in place at the right edge', (
+    tester,
+  ) async {
+    const model = ModelOption(label: 'Gemini Pro', id: 'one');
+    await _open(
+      tester,
+      ValueNotifier(Alignment.bottomRight),
+      ModelPickerButton(
+        compact: true,
+        models: const [model],
+        selected: model,
+        quotaGroups: const [],
+        onSelected: (_) {},
+      ),
+    );
+
+    final trigger = find.text('View Usage');
+    final initial = tester.getCenter(trigger);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: initial);
+    await tester.pumpAndSettle();
+
+    final flyout = find.byKey(const ValueKey('usage_flyout'));
+    expect(tester.getCenter(trigger), initial);
+    expect(tester.getRect(flyout).right, lessThan(initial.dx));
+
+    await mouse.moveTo(tester.getCenter(flyout));
+    await tester.pumpAndSettle();
+    expect(flyout.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await mouse.removePointer();
+  });
+
+  testWidgets('Usage can return to the model list in a narrow window', (
+    tester,
+  ) async {
+    const model = ModelOption(label: 'Gemini Pro', id: 'one');
+    await _open(
+      tester,
+      ValueNotifier(Alignment.bottomLeft),
+      ModelPickerButton(
+        compact: true,
+        models: const [model],
+        selected: model,
+        quotaGroups: const [],
+        onSelected: (_) {},
+      ),
+      size: const Size(315, 230),
+      textScale: 2.5,
+    );
+
+    final trigger = find.text('View Usage');
+    await tester.ensureVisible(trigger);
+    await tester.pumpAndSettle();
+    await tester.tap(trigger);
+    await tester.pumpAndSettle();
+
+    final flyout = find.byKey(const ValueKey('usage_flyout'));
+    final back = find.byTooltip('Back to models');
+    expect(flyout.hitTestable(), findsOneWidget);
+    final bounds = tester.getRect(flyout);
+    expect(bounds.left, greaterThanOrEqualTo(0));
+    expect(bounds.right, lessThanOrEqualTo(315));
+    expect(trigger, findsNothing);
+    expect(back.hitTestable(), findsOneWidget);
+
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(flyout, findsNothing);
+    expect(trigger, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
