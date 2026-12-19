@@ -39,7 +39,14 @@ Future<void> showAgyCommandPalette({
 }) {
   return showDialog<void>(
     context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.45),
+    barrierColor: Theme.of(context).colorScheme.scrim.withValues(alpha: 0.45),
+    animationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: ExpressiveMotion.durationFast,
+            curve: ExpressiveMotion.emphasizedDecelerate,
+            reverseCurve: ExpressiveMotion.emphasizedAccelerate,
+          ),
     builder: (ctx) => _CommandPaletteDialog(
       controller: controller,
       onNewConversation: onNewConversation,
@@ -240,133 +247,130 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     final textTheme = Theme.of(context).textTheme;
     final items = _buildItems();
     final safeIdx = items.isEmpty ? 0 : _selected.clamp(0, items.length - 1);
+    final size = MediaQuery.sizeOf(context);
 
     return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 64),
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: size.width < 400 ? 12 : 24,
+        vertical: size.height < 500 ? 12 : 48,
+      ),
       alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 520),
-        child: Material(
-          color: scheme.surfaceContainerHigh,
-          elevation: 16,
-          shadowColor: Colors.black.withValues(alpha: 0.45),
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-          clipBehavior: Clip.antiAlias,
-          child: Focus(
-            onKeyEvent: (_, event) {
-              if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-                return KeyEventResult.ignored;
-              }
-              if (event.logicalKey == LogicalKeyboardKey.tab) {
-                return KeyEventResult.handled;
-              }
-              if (isImeComposing(_queryCtrl.value)) {
-                return KeyEventResult.ignored;
-              }
-              if (items.isNotEmpty) {
-                if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                  final next = (safeIdx + 1) % items.length;
-                  _select(next, forward: next > safeIdx);
-                  return KeyEventResult.handled;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                  final next = (safeIdx - 1 + items.length) % items.length;
-                  _select(next, forward: next > safeIdx);
-                  return KeyEventResult.handled;
-                }
-                if (event is KeyDownEvent &&
-                    (event.logicalKey == LogicalKeyboardKey.enter ||
-                        event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-                  _execute(items[safeIdx]);
-                  return KeyEventResult.handled;
-                }
-              }
-              return KeyEventResult.ignored;
-            },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.search_rounded,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: _queryCtrl,
-                          focusNode: _focusNode,
-                          onChanged: (_) => _select(0, forward: false),
-                          style: textTheme.bodyMedium,
-                          decoration: InputDecoration(
-                            hintText:
-                                'Search chats, projects, files, or commands…',
-                            hintStyle: textTheme.bodyMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            border: InputBorder.none,
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          'ESC',
-                          style: textTheme.labelSmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                            fontSize: 10,
-                          ),
-                        ),
-                      ),
-                    ],
+      constraints: const BoxConstraints(maxWidth: 620, maxHeight: 520),
+      backgroundColor: scheme.surfaceContainerHigh,
+      elevation: 6,
+      shadowColor: scheme.shadow,
+      surfaceTintColor: Colors.transparent,
+      shape: ExpressiveShape.border(ExpressiveShape.extraLarge),
+      clipBehavior: Clip.antiAlias,
+      child: Focus(
+        onKeyEvent: (_, event) {
+          if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+            return KeyEventResult.ignored;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.tab) {
+            return KeyEventResult.handled;
+          }
+          if (isImeComposing(_queryCtrl.value)) {
+            return KeyEventResult.ignored;
+          }
+          if (items.isNotEmpty) {
+            if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+              final next = (safeIdx + 1) % items.length;
+              _select(next, forward: next > safeIdx);
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+              final next = (safeIdx - 1 + items.length) % items.length;
+              _select(next, forward: next > safeIdx);
+              return KeyEventResult.handled;
+            }
+            if (event is KeyDownEvent &&
+                (event.logicalKey == LogicalKeyboardKey.enter ||
+                    event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+              _execute(items[safeIdx]);
+              return KeyEventResult.handled;
+            }
+          }
+          return KeyEventResult.ignored;
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 16, 12),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.search_rounded,
+                    size: 20,
+                    color: scheme.onSurfaceVariant,
                   ),
-                ),
-                Divider(
-                  height: 1,
-                  color: scheme.outlineVariant.withValues(alpha: 0.35),
-                ),
-                Flexible(
-                  child: items.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            'No matching items.',
-                            style: textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        )
-                      : SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Column(
-                            children: [
-                              for (final (index, item) in items.indexed)
-                                _buildResult(
-                                  context,
-                                  item,
-                                  index,
-                                  active: index == safeIdx,
-                                ),
-                            ],
-                          ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TextField(
+                      controller: _queryCtrl,
+                      focusNode: _focusNode,
+                      onChanged: (_) => _select(0, forward: false),
+                      style: textTheme.bodyLarge,
+                      decoration: InputDecoration(
+                        hintText: 'Search chats, projects, files, or commands…',
+                        hintStyle: textTheme.bodyLarge?.copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
-                ),
-              ],
+                        border: InputBorder.none,
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  if (size.width >= 360) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerHighest,
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.extraSmall,
+                        ),
+                      ),
+                      child: Text(
+                        'ESC',
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
+            Divider(height: 1, color: scheme.outlineVariant),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.all(items.isEmpty ? 24 : 8),
+                child: items.isEmpty
+                    ? Text(
+                        'No matching items.',
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      )
+                    : Column(
+                        children: [
+                          for (final (index, item) in items.indexed)
+                            _buildResult(
+                              context,
+                              item,
+                              index,
+                              active: index == safeIdx,
+                            ),
+                        ],
+                      ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -380,68 +384,86 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final foreground = active ? scheme.onSecondaryContainer : scheme.onSurface;
     return MouseRegion(
       key: _rowKeys[index],
       onHover: (_) {
         if (_selected != index) setState(() => _selected = index);
       },
-      child: InkWell(
-        canRequestFocus: false,
-        onTap: () => _execute(item),
-        child: Container(
-          color: active
-              ? scheme.surfaceContainerHighest.withValues(alpha: 0.75)
-              : Colors.transparent,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-          child: Row(
-            children: [
-              Icon(
-                item.icon,
-                size: 16,
-                color: active ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    if (item.subtitle.isNotEmpty)
-                      Text(
-                        item.subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  item.category,
-                  style: textTheme.labelSmall?.copyWith(
-                    fontSize: 10.5,
-                    color: scheme.onSurfaceVariant,
+      child: Material(
+        color: active ? scheme.secondaryContainer : Colors.transparent,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        clipBehavior: Clip.antiAlias,
+        child: Semantics(
+          selected: active,
+          child: InkWell(
+            canRequestFocus: false,
+            onTap: () => _execute(item),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    item.icon,
+                    size: 20,
+                    color: active ? foreground : scheme.onSurfaceVariant,
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final category = Text(
+                          item.category,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: active
+                                ? foreground
+                                : scheme.onSurfaceVariant,
+                          ),
+                        );
+                        final showTrailingCategory =
+                            constraints.maxWidth >=
+                            225 * MediaQuery.textScalerOf(context).scale(1);
+                        final label = Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!showTrailingCategory) category,
+                            Text(
+                              item.title,
+                              style: textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: foreground,
+                              ),
+                            ),
+                            if (item.subtitle.isNotEmpty)
+                              Text(
+                                item.subtitle,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: active
+                                      ? foreground
+                                      : scheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        );
+                        if (!showTrailingCategory) return label;
+                        return Row(
+                          children: [
+                            Expanded(child: label),
+                            const SizedBox(width: 12),
+                            category,
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
