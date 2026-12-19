@@ -124,6 +124,16 @@ void main() {
       addTearDown(ctrl.dispose);
       await _pumpPage(tester, _inspector(ctrl, entry.key, 340), textScale: 2);
       expect(find.text(entry.value), findsOneWidget);
+      if (entry.key == InspectorTab.diffs) {
+        final commit = find.text('Commit');
+        final options = find.byTooltip('Commit & Git options');
+        final expand = find.byTooltip('Expand all lines');
+        final collapse = find.byTooltip('Collapse all files');
+        final center = tester.getCenter(commit).dy;
+        for (final control in [options, expand, collapse]) {
+          expect(tester.getCenter(control).dy, closeTo(center, 1));
+        }
+      }
       if (entry.key == InspectorTab.overview) {
         await tester.ensureVisible(find.text('Background Tasks'));
         await tester.tap(find.text('Background Tasks'));

@@ -190,60 +190,64 @@ class _InspectorReviewTab extends StatelessWidget {
               added: reviewTotalAdded,
               removed: reviewTotalRemoved,
             ),
-          _commitButton(context),
-          IconButton(
-            tooltip: state._expandAllDiffHunks
-                ? 'Collapse unchanged lines'
-                : 'Expand all lines',
-            visualDensity: VisualDensity.compact,
-            iconSize: 16,
-            onPressed: () => state._update(
-              () => state._expandAllDiffHunks = !state._expandAllDiffHunks,
-            ),
-            icon: Icon(
-              state._expandAllDiffHunks
-                  ? Icons.unfold_less_rounded
-                  : Icons.unfold_more_rounded,
-              color: state._expandAllDiffHunks
-                  ? scheme.primary
-                  : scheme.onSurfaceVariant,
-            ),
-          ),
-          IconButton(
-            tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
-            visualDensity: VisualDensity.compact,
-            iconSize: 16,
-            onPressed: () => state._update(() {
-              if (allCollapsed) {
-                state._collapsedDiffUris.clear();
-              } else {
-                state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
-              }
-            }),
-            icon: Icon(
-              allCollapsed
-                  ? Icons.expand_more_rounded
-                  : Icons.expand_less_rounded,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-          if (canShowSidebar)
-            IconButton(
-              tooltip: state._showReviewSidebar
-                  ? 'Hide Agent Edits sidebar'
-                  : 'Show Agent Edits sidebar',
-              visualDensity: VisualDensity.compact,
-              iconSize: 16,
-              onPressed: () => state._update(
-                () => state._showReviewSidebar = !state._showReviewSidebar,
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _commitButton(context),
+              IconButton(
+                tooltip: state._expandAllDiffHunks
+                    ? 'Collapse unchanged lines'
+                    : 'Expand all lines',
+                iconSize: 16,
+                onPressed: () => state._update(
+                  () => state._expandAllDiffHunks = !state._expandAllDiffHunks,
+                ),
+                icon: Icon(
+                  state._expandAllDiffHunks
+                      ? Icons.unfold_less_rounded
+                      : Icons.unfold_more_rounded,
+                  color: state._expandAllDiffHunks
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                ),
               ),
-              icon: Icon(
-                Icons.view_sidebar_outlined,
-                color: state._showReviewSidebar
-                    ? scheme.primary
-                    : scheme.onSurfaceVariant,
+              IconButton(
+                tooltip: allCollapsed ? 'Expand all files' : 'Collapse all files',
+                iconSize: 16,
+                onPressed: () => state._update(() {
+                  if (allCollapsed) {
+                    state._collapsedDiffUris.clear();
+                  } else {
+                    state._collapsedDiffUris.addAll(diffs.map((d) => d.uri));
+                  }
+                }),
+                icon: Icon(
+                  allCollapsed
+                      ? Icons.expand_more_rounded
+                      : Icons.expand_less_rounded,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
-            ),
+              if (canShowSidebar)
+                IconButton(
+                  tooltip: state._showReviewSidebar
+                      ? 'Hide Agent Edits sidebar'
+                      : 'Show Agent Edits sidebar',
+                  iconSize: 16,
+                  onPressed: () => state._update(
+                    () => state._showReviewSidebar = !state._showReviewSidebar,
+                  ),
+                  icon: Icon(
+                    Icons.view_sidebar_outlined,
+                    color: state._showReviewSidebar
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
     );
