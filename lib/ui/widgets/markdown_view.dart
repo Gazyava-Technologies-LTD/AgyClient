@@ -736,7 +736,7 @@ class _MermaidDiagramCardState extends State<_MermaidDiagramCard> {
 
     return Material(
       color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1076,7 +1076,7 @@ class _MarkdownCodeBlock extends StatelessWidget {
     }
     return Material(
       color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
