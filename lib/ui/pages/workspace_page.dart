@@ -5,7 +5,9 @@ import 'package:path/path.dart' as p;
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
-import '../theme.dart' show kCodeFontFamily;
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
+import '../widgets/agy_search_field.dart';
+import '../widgets/file_icon.dart';
 
 class WorkspacePage extends StatefulWidget {
   const WorkspacePage({super.key, required this.controller});
@@ -22,6 +24,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
   final TextEditingController _commitMsgCtrl = TextEditingController();
   String? _lastSyncedFileUri;
   int _sidebarTab = 0; // 0 = Files, 1 = Git/VCS
+  bool _gitActionPending = false;
 
   @override
   void dispose() {
@@ -35,8 +38,45 @@ class _WorkspacePageState extends State<WorkspacePage> {
     final uri = await FilePicker.pickDirectory(
       dialogTitle: 'Select workspace folder',
     );
-    if (uri != null) {
+    if (mounted && uri != null) {
       await widget.controller.openWorkspace(uri.toString());
+    }
+  }
+
+  Future<void> _commit(AgyController ctrl) async {
+    final message = _commitMsgCtrl.text;
+    if (_gitActionPending || message.trim().isEmpty) return;
+    setState(() => _gitActionPending = true);
+    try {
+      final committed = await ctrl.gitCommit(message);
+      if (mounted &&
+          identical(widget.controller, ctrl) &&
+          committed &&
+          _commitMsgCtrl.text == message) {
+        _commitMsgCtrl.clear();
+      }
+    } finally {
+      if (mounted) setState(() => _gitActionPending = false);
+    }
+  }
+
+  Future<void> _generateCommitMessage(AgyController ctrl) async {
+    if (_gitActionPending) return;
+    final workspace = ctrl.settings.activeWorkspaceUri;
+    final original = _commitMsgCtrl.text;
+    setState(() => _gitActionPending = true);
+    try {
+      final message = await ctrl.generateCommitMessage();
+      if (mounted &&
+          identical(widget.controller, ctrl) &&
+          ctrl.settings.activeWorkspaceUri == workspace &&
+          _commitMsgCtrl.text == original &&
+          message != null &&
+          message.isNotEmpty) {
+        _commitMsgCtrl.text = message;
+      }
+    } finally {
+      if (mounted) setState(() => _gitActionPending = false);
     }
   }
 
@@ -66,33 +106,40 @@ class _WorkspacePageState extends State<WorkspacePage> {
         final actions = ColoredBox(
           color: scheme.surfaceContainerLow,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
             child: _sidebarActions(ctrl),
           ),
         );
+        final divider = Divider.createBorderSide(context);
         final sidebar = Material(
           color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: CustomScrollView(
-            slivers: [
-              if (!stacked && constraints.maxHeight >= 320)
-                PinnedHeaderSliver(child: actions)
-              else
-                SliverToBoxAdapter(child: actions),
-              if (_sidebarTab == 0)
-                ..._buildFilesSidebar(context, ctrl)
-              else
-                _buildVcsSidebar(context, ctrl),
-            ],
+          child: Container(
+            foregroundDecoration: BoxDecoration(
+              border: stacked
+                  ? Border(bottom: divider)
+                  : Border(right: divider),
+            ),
+            padding: stacked
+                ? EdgeInsets.only(bottom: divider.width)
+                : EdgeInsets.only(right: divider.width),
+            child: CustomScrollView(
+              slivers: [
+                if (!stacked && constraints.maxHeight >= 320)
+                  PinnedHeaderSliver(child: actions)
+                else
+                  SliverToBoxAdapter(child: actions),
+                if (_sidebarTab == 0)
+                  ..._buildFilesSidebar(context, ctrl)
+                else
+                  _buildVcsSidebar(context, ctrl),
+              ],
+            ),
           ),
         );
-        final editor = _WorkspaceEditor(ctrl, _editorCtrl);
-        const gap = ExpressiveSpacing.small;
-        return Padding(
-          padding: const EdgeInsets.all(gap),
+        return Material(
+          color: scheme.surface,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          clipBehavior: Clip.antiAlias,
           child: Flex(
             direction: stacked ? Axis.vertical : Axis.horizontal,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -101,8 +148,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
                 flex: stacked ? 1 : 0,
                 child: SizedBox(width: stacked ? null : 288, child: sidebar),
               ),
-              const SizedBox(width: gap, height: gap),
-              Expanded(child: editor),
+              Expanded(child: _WorkspaceEditor(ctrl, _editorCtrl)),
             ],
           ),
         );
@@ -120,7 +166,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
         Row(
           children: [
             Expanded(
-              child: FilledButton.tonalIcon(
+              child: TextButton.icon(
                 onPressed: _pickWorkspace,
                 icon: const Icon(Icons.folder_open_rounded, size: 18),
                 label: const Text(
@@ -140,7 +186,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
             ),
           ],
         ),
-        const SizedBox(height: ExpressiveSpacing.small),
+        const SizedBox(height: ExpressiveSpacing.extraSmall),
         SegmentedButton<int>(
           segments: [
             const ButtonSegment(
@@ -175,18 +221,15 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
     return [
       SliverPadding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
         sliver: SliverToBoxAdapter(
-          child: TextField(
+          child: AgySearchField(
             controller: _searchCtrl,
+            hintText: 'Search files…',
             onSubmitted: ctrl.searchFilesInWorkspace,
-            textAlignVertical: TextAlignVertical.center,
-            decoration: InputDecoration(
-              hintText: 'Search files…',
-              prefixIcon: const Icon(Icons.search_rounded, size: 18),
-              filled: true,
-              fillColor: scheme.surfaceContainer,
-            ),
+            onChanged: (value) {
+              if (value.isEmpty) ctrl.searchFilesInWorkspace('');
+            },
           ),
         ),
       ),
@@ -224,86 +267,42 @@ class _WorkspacePageState extends State<WorkspacePage> {
         ),
       if (ctrl.searchResults.isNotEmpty)
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-          sliver: SliverToBoxAdapter(
-            child: Material(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsetsDirectional.only(start: 12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Search results (${ctrl.searchResults.length})',
-                            style: theme.textTheme.labelMedium,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Clear search results',
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 18,
-                          onPressed: () {
-                            _searchCtrl.clear();
-                            ctrl.searchFilesInWorkspace('');
-                          },
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ],
-                    ),
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+          sliver: SliverList.list(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+                child: Text(
+                  'Search results (${ctrl.searchResults.length})',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
-                  for (final uri in ctrl.searchResults.take(8))
-                    ListTile(
-                      dense: true,
-                      title: Tooltip(
-                        message: fileUriToPath(uri),
-                        child: Text(
-                          fileUriToPath(uri),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                      onTap: () => ctrl.openFile(uri),
-                    ),
-                ],
+                ),
               ),
-            ),
+              for (final uri in ctrl.searchResults.take(8))
+                _fileRow(
+                  context,
+                  uri: uri,
+                  label: fileUriToPath(uri),
+                  selected: uri == ctrl.openedFileUri,
+                  onTap: () => ctrl.openFile(uri),
+                ),
+              const Divider(height: 8),
+            ],
           ),
         ),
       SliverPadding(
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
         sliver: SliverList.builder(
           itemCount: ctrl.dirEntries.length,
           itemBuilder: (context, index) {
             final entry = ctrl.dirEntries[index];
-            final selected = entry.uri == ctrl.openedFileUri;
-            return ListTile(
-              dense: true,
-              selected: selected,
-              selectedTileColor: scheme.secondaryContainer,
-              selectedColor: scheme.onSecondaryContainer,
-              shape: RoundedRectangleBorder(
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-              ),
-              leading: Icon(
-                entry.isDirectory
-                    ? Icons.folder_rounded
-                    : Icons.insert_drive_file_outlined,
-                size: ExpressiveIconSize.small,
-              ),
-              title: Tooltip(
-                message: entry.name,
-                child: Text(
-                  entry.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+            return _fileRow(
+              context,
+              uri: entry.uri,
+              label: entry.name,
+              isDirectory: entry.isDirectory,
+              selected: entry.uri == ctrl.openedFileUri,
               onTap: () {
                 if (entry.isDirectory) {
                   ctrl.loadDirectory(entry.uri);
@@ -318,16 +317,67 @@ class _WorkspacePageState extends State<WorkspacePage> {
     ];
   }
 
+  Widget _fileRow(
+    BuildContext context, {
+    required String uri,
+    required String label,
+    required bool selected,
+    bool isDirectory = false,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    const radius = BorderRadius.all(Radius.circular(6));
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Tooltip(
+        message: fileUriToPath(uri),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: selected ? scheme.secondaryContainer : null,
+            borderRadius: radius,
+          ),
+          child: InkWell(
+            borderRadius: radius,
+            onTap: onTap,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 28),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Row(
+                children: [
+                  AgyFileIcon(uri, isDirectory: isDirectory),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: selected ? scheme.onSecondaryContainer : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildVcsSidebar(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     final vcs = ctrl.vcsState;
+    final canCommit = ctrl.serverStatus.isRunning && !_gitActionPending;
     return SliverPadding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(8),
       sliver: SliverList.list(
         children: [
           if (vcs.currentRef.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.only(bottom: 6),
               child: Row(
                 children: [
                   Icon(
@@ -357,43 +407,33 @@ class _WorkspacePageState extends State<WorkspacePage> {
             ),
           TextField(
             controller: _commitMsgCtrl,
+            minLines: 1,
             maxLines: 2,
-            decoration: InputDecoration(
+            decoration: agyFieldDecoration(
+              context,
               hintText: 'Commit message…',
-              filled: true,
-              fillColor: scheme.surfaceContainer,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Row(
             children: [
               Expanded(
                 child: FilledButton(
-                  onPressed: ctrl.serverStatus.isRunning
-                      ? () async {
-                          await ctrl.gitCommit(_commitMsgCtrl.text);
-                          _commitMsgCtrl.clear();
-                        }
-                      : null,
+                  onPressed: canCommit ? () => _commit(ctrl) : null,
                   child: const Text('Commit'),
                 ),
               ),
               const SizedBox(width: 6),
               IconButton(
                 tooltip: 'Generate commit message',
-                onPressed: ctrl.serverStatus.isRunning
-                    ? () async {
-                        final msg = await ctrl.generateCommitMessage();
-                        if (msg != null && msg.isNotEmpty) {
-                          _commitMsgCtrl.text = msg;
-                        }
-                      }
+                onPressed: canCommit
+                    ? () => _generateCommitMessage(ctrl)
                     : null,
                 icon: const Icon(Icons.auto_awesome_rounded, size: 18),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Text(
             'Staged (${vcs.stagedChanges.length})',
             style: Theme.of(context).textTheme.labelMedium
@@ -402,6 +442,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           for (final c in vcs.stagedChanges)
             ListTile(
               dense: true,
+              minTileHeight: 32,
               contentPadding: EdgeInsets.zero,
               title: Text(
                 c.path,
@@ -416,7 +457,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
                 icon: const Icon(Icons.remove_rounded),
               ),
             ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Text(
             'Changes (${vcs.workingChanges.length})',
             style: Theme.of(context).textTheme.labelMedium
@@ -425,6 +466,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           for (final c in vcs.workingChanges)
             ListTile(
               dense: true,
+              minTileHeight: 32,
               contentPadding: EdgeInsets.zero,
               title: Text(
                 c.path,
@@ -461,66 +503,61 @@ class _WorkspaceEditor extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final fileUri = ctrl.openedFileUri;
-    return Material(
-      color: scheme.surface,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          _editorToolbar(context, fileUri),
-          Expanded(
-            child: fileUri == null
-                ? Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(ExpressiveSpacing.large),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const ExpressiveIconBadge(
-                            icon: Icons.description_outlined,
-                            accent: ExpressiveAccent.secondary,
-                            size: 48,
+    return Column(
+      children: [
+        _editorToolbar(context, fileUri),
+        Expanded(
+          child: fileUri == null
+              ? Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(ExpressiveSpacing.large),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.description_outlined,
+                          color: scheme.onSurfaceVariant,
+                          size: 28,
+                        ),
+                        const SizedBox(height: ExpressiveSpacing.medium),
+                        Text(
+                          ctrl.settings.activeWorkspaceUri == null
+                              ? 'Open a workspace folder to browse files and Git status'
+                              : 'Choose a file in the explorer',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
                           ),
-                          const SizedBox(height: ExpressiveSpacing.medium),
-                          Text(
-                            ctrl.settings.activeWorkspaceUri == null
-                                ? 'Open a workspace folder to browse files and Git status'
-                                : 'Choose a file in the explorer',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                  )
-                : ColoredBox(
-                    color: scheme.surfaceContainerLowest,
-                    child: Padding(
-                      padding: const EdgeInsets.all(ExpressiveSpacing.large),
-                      child: TextField(
-                        controller: editorController,
-                        onChanged: ctrl.updateOpenedFileContent,
-                        expands: true,
-                        maxLines: null,
-                        minLines: null,
-                        textAlignVertical: TextAlignVertical.top,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontFamily: kCodeFontFamily,
-                          fontSize: ctrl.settings.codeFontSize,
-                          height: 1.45,
-                        ),
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                        ),
+                  ),
+                )
+              : ColoredBox(
+                  color: scheme.surfaceContainerLowest,
+                  child: Padding(
+                    padding: const EdgeInsets.all(ExpressiveSpacing.medium),
+                    child: TextField(
+                      controller: editorController,
+                      onChanged: ctrl.updateOpenedFileContent,
+                      expands: true,
+                      maxLines: null,
+                      minLines: null,
+                      textAlignVertical: TextAlignVertical.top,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontFamily: kCodeFontFamily,
+                        fontSize: ctrl.settings.codeFontSize,
+                        height: 1.45,
+                      ),
+                      decoration: const InputDecoration(
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.zero,
                       ),
                     ),
                   ),
-          ),
-        ],
-      ),
+                ),
+        ),
+      ],
     );
   }
 
@@ -528,21 +565,27 @@ class _WorkspaceEditor extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final filePath = fileUri == null ? null : fileUriToPath(fileUri);
-    return ColoredBox(
-      color: scheme.surfaceContainerLow,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        border: Border(bottom: Divider.createBorderSide(context)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final labelSize = MediaQuery.textScalerOf(context).scale(14);
             final compact = constraints.maxWidth < 150 + labelSize * 11;
             final title = Row(
               children: [
-                Icon(
-                  Icons.description_outlined,
-                  size: ExpressiveIconSize.small,
-                  color: scheme.onSurfaceVariant,
-                ),
+                if (fileUri != null)
+                  AgyFileIcon(fileUri)
+                else
+                  Icon(
+                    Icons.description_outlined,
+                    size: ExpressiveIconSize.inline,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 const SizedBox(width: ExpressiveSpacing.small),
                 Expanded(
                   child: Tooltip(

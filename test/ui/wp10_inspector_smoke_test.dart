@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agy_client/core/agy_controller.dart';
 import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/inspector_panel.dart';
@@ -217,7 +219,10 @@ void main() {
       tester.widget<EditableText>(editableSearch).focusNode.hasFocus,
       isTrue,
     );
-    expect(tester.getRect(openFolder).right, lessThan(tester.getRect(save).left));
+    expect(
+      tester.getRect(openFolder).right,
+      lessThan(tester.getRect(save).left),
+    );
 
     tester.view.physicalSize = const Size(340, 540);
     await tester.pumpAndSettle();
@@ -226,11 +231,165 @@ void main() {
       isTrue,
     );
     expect(tester.widget<TextField>(search).controller!.text, 'notes');
-    expect(tester.getRect(openFolder).bottom, lessThan(tester.getRect(save).top));
+    expect(
+      tester.getRect(openFolder).bottom,
+      lessThan(tester.getRect(save).top),
+    );
     expect(save.hitTestable(), findsOneWidget);
     expect(find.text('Modified').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Workspace search and commit fields keep a rounded focus outline',
+    (tester) async {
+      final ctrl = _WorkspaceGitController();
+      addTearDown(ctrl.dispose);
+      await _pumpPage(tester, WorkspacePage(controller: ctrl));
+
+      final search = find.widgetWithText(TextField, 'Search files…');
+      final commit = find.widgetWithText(TextField, 'Commit message…');
+      void expectRoundedOutline(Finder finder) {
+        final field = tester.widget<TextField>(finder);
+        for (final border in [
+          field.decoration?.enabledBorder,
+          field.decoration?.focusedBorder,
+        ]) {
+          expect(
+            border,
+            isA<OutlineInputBorder>()
+                .having(
+                  (b) => b.borderRadius.topLeft.x,
+                  'radius',
+                  greaterThan(0),
+                )
+                .having((b) => b.borderSide.width, 'width', greaterThan(0)),
+          );
+        }
+      }
+
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      expectRoundedOutline(search);
+
+      await tester.tap(find.text('Git (0)'));
+      await tester.pumpAndSettle();
+      await tester.tap(commit);
+      await tester.pumpAndSettle();
+      expectRoundedOutline(commit);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Workspace keeps rejected or revised commit messages', (
+    tester,
+  ) async {
+    final ctrl = _WorkspaceGitController();
+    addTearDown(ctrl.dispose);
+    await _pumpPage(tester, WorkspacePage(controller: ctrl));
+    await tester.tap(find.text('Git (0)'));
+    await tester.pumpAndSettle();
+
+    final field = find.widgetWithText(TextField, 'Commit message…');
+    final submit = find.widgetWithText(FilledButton, 'Commit');
+    final message = tester.widget<TextField>(field).controller!;
+    await tester.enterText(field, 'Original message');
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    ctrl.commitResult.complete(false);
+    await tester.pumpAndSettle();
+    expect(message.text, 'Original message');
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+
+    ctrl.commitResult = Completer<bool>();
+    await tester.tap(submit);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    await tester.enterText(field, 'Revised while waiting');
+    ctrl.commitResult.complete(true);
+    await tester.pumpAndSettle();
+    expect(message.text, 'Revised while waiting');
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+
+    ctrl.commitResult = Completer<bool>();
+    await tester.tap(submit);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+    expect(ctrl.commitMessages, [
+      'Original message',
+      'Original message',
+      'Revised while waiting',
+    ]);
+    ctrl.commitResult.complete(true);
+    await tester.pumpAndSettle();
+    expect(message.text, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Workspace ignores stale generated messages and disposed requests',
+    (tester) async {
+      final ctrl = _WorkspaceGitController();
+      addTearDown(ctrl.dispose);
+      await _pumpPage(tester, WorkspacePage(controller: ctrl));
+      await tester.tap(find.text('Git (0)'));
+      await tester.pumpAndSettle();
+
+      final field = find.widgetWithText(TextField, 'Commit message…');
+      final generate = find.byTooltip('Generate commit message');
+      await tester.tap(generate);
+      expect(ctrl.generationRequests, 1);
+      await tester.enterText(field, 'Manual message');
+      ctrl.generatedResult.complete('Generated message');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'Manual message',
+      );
+
+      ctrl.generatedResult = Completer<String?>();
+      await tester.tap(generate);
+      expect(ctrl.generationRequests, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+      ctrl.generatedResult.complete('Late message');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Terminal applies code font settings and keeps focus after Enter',
+    (tester) async {
+      final ctrl = _WorkspaceGitController()
+        ..showTerminals(const [
+          TerminalSession(terminalId: 'one', title: 'Checks', output: 'ready'),
+        ]);
+      addTearDown(ctrl.dispose);
+      await _pumpPage(tester, TerminalPage(controller: ctrl));
+
+      final output = find.widgetWithText(SelectableText, 'ready');
+      final command = find.widgetWithText(
+        TextField,
+        'Type command and press Enter…',
+      );
+      final fontSize = ctrl.settings.codeFontSize + 2;
+      ctrl.updateClientSettings(ctrl.settings.copyWith(codeFontSize: fontSize));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SelectableText>(output).style?.fontSize, fontSize);
+      expect(tester.widget<TextField>(command).style?.fontSize, fontSize);
+
+      await tester.enterText(command, 'pwd');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(command);
+      expect(ctrl.terminalInputs, [('one', 'pwd\r\n')]);
+      expect(field.controller!.text, isEmpty);
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('layout: opened notebook with unsaved edits at 2x', (
     tester,
@@ -305,6 +464,35 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+class _WorkspaceGitController extends _InspectorController {
+  Completer<bool> commitResult = Completer<bool>();
+  Completer<String?> generatedResult = Completer<String?>();
+  final commitMessages = <String>[];
+  final terminalInputs = <(String, String)>[];
+  int generationRequests = 0;
+
+  @override
+  ServerStatus get serverStatus =>
+      const ServerStatus(state: 'running', port: 7671);
+
+  @override
+  Future<bool> gitCommit(String message) {
+    commitMessages.add(message);
+    return commitResult.future;
+  }
+
+  @override
+  Future<String?> generateCommitMessage() {
+    generationRequests++;
+    return generatedResult.future;
+  }
+
+  @override
+  Future<void> sendTerminalInput(String terminalId, String input) async {
+    terminalInputs.add((terminalId, input));
+  }
 }
 
 Widget _inspector(AgyController ctrl, InspectorTab tab, double width) => Align(
