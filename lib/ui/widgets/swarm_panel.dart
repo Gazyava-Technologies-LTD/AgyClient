@@ -499,22 +499,33 @@ class _SwarmPanelState extends State<SwarmPanel> {
   Widget _pillTab(BuildContext context, int idx, String label) {
     final scheme = Theme.of(context).colorScheme;
     final active = _subTab == idx;
-    return Material(
-      color: active ? scheme.secondaryContainer : scheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(999),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => setState(() => _subTab = idx),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+    final shape = ExpressiveShape.radius(ExpressiveShape.full);
+    return Semantics(
+      selected: active,
+      child: Material(
+        color: active ? scheme.secondaryContainer : scheme.surfaceContainerLow,
+        borderRadius: shape,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        child: InkWell(
+          borderRadius: shape,
+          onTap: () => setState(() => _subTab = idx),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text(
+                label,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   color: active
                       ? scheme.onSecondaryContainer
                       : scheme.onSurfaceVariant,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                 ),
+              ),
+            ),
           ),
         ),
       ),
@@ -679,13 +690,14 @@ class _SwarmPanelState extends State<SwarmPanel> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
             child: Row(
               children: [
-                Text(
-                  'Filtered by @$_filterWorker',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: scheme.primary,
-                      ),
+                Expanded(
+                  child: Text(
+                    'Filtered by @$_filterWorker',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: scheme.primary,
+                    ),
+                  ),
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: () => setState(() => _filterWorker = ''),
                   child: const Text('Clear'),
@@ -719,7 +731,10 @@ class _SwarmPanelState extends State<SwarmPanel> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
                                 '@${m.author}',
@@ -731,7 +746,6 @@ class _SwarmPanelState extends State<SwarmPanel> {
                                       fontWeight: FontWeight.w600,
                                     ),
                               ),
-                              const Spacer(),
                               if (m.timestamp.isNotEmpty)
                                 Text(
                                   m.timestamp,
@@ -830,15 +844,12 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 ),
               Padding(
                 padding: const EdgeInsets.all(10),
-                child: Row(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Text(
-                        s.caption,
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
+                    Text(s.caption, style: Theme.of(context).textTheme.labelMedium),
                     Text(
                       '@${s.author}',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -932,11 +943,14 @@ class _SwarmWorkerTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  worker.state,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: stateColor,
-                    fontWeight: FontWeight.w600,
+                Flexible(
+                  child: Text(
+                    worker.state,
+                    textAlign: TextAlign.end,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: stateColor,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ],
