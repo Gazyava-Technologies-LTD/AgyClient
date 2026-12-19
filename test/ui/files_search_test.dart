@@ -183,6 +183,12 @@ void main() {
     final src = find.text('src');
     final documentRow = find.text('nested.dart');
     expect(lib, findsOneWidget);
+    final chevron = find.descendant(
+      of: find.byKey(ValueKey(libUri)),
+      matching: find.byIcon(Icons.keyboard_arrow_right_rounded),
+    );
+    final iconSize = tester.widget<Icon>(chevron).size!;
+    expect(tester.getSize(chevron), Size.square(iconSize));
     expect(
       tester.getSize(find.byKey(ValueKey(libUri))).height,
       inInclusiveRange(26, 28),

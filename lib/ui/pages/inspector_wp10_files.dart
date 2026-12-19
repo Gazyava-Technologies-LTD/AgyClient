@@ -539,7 +539,7 @@ class _InspectorFilesTab extends StatelessWidget {
                   spacing: 5,
                   children: [
                     SizedBox.square(
-                      dimension: 14,
+                      dimension: 15,
                       child: entry.isDirectory
                           ? Icon(
                               expanded
