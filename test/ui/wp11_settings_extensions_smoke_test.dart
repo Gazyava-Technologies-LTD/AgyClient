@@ -155,6 +155,32 @@ void main() {
     expect(last.dx, closeTo(first.dx, 1));
     expect(action.dx, closeTo(last.dx, 1));
     expect(action.dy, greaterThan(tester.getBottomLeft(label).dy));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Settings keep scroll during a transition and on return', (tester) async {
+    await _pumpPage(tester, size: const Size(1024, 600), scale: 1.3);
+    final general = find.text('Queued messages');
+    final content = find.byType(ListView).last;
+    final scroll = find.descendant(of: content, matching: find.byType(Scrollable)).first;
+    double offset() => tester.state<ScrollableState>(scroll).position.pixels;
+    await tester.drag(content, const Offset(0, -180));
+    await tester.pumpAndSettle();
+    final previous = offset();
+    expect(previous, greaterThan(0));
+    final top = tester.getTopLeft(general).dy;
+
+    await tester.tap(find.text('Application').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(tester.getTopLeft(general).dy, closeTo(top, 1));
+    await tester.pumpAndSettle();
+    expect(offset(), 0);
+
+    await tester.tap(find.text('General').first);
+    await tester.pumpAndSettle();
+    expect(offset(), closeTo(previous, 1));
+    expect(tester.takeException(), isNull);
   });
 
   const sections = {

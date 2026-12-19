@@ -129,15 +129,22 @@ class _SettingsPageState extends State<SettingsPage> {
                     layoutBuilder: (current, previous) => Stack(
                       fit: StackFit.expand,
                       children: [
-                        for (final page in previous)
+                        for (final page in [...previous, ?current])
                           ExcludeFocus(
-                            child: ExcludeSemantics(child: IgnorePointer(child: page)),
+                            key: page.key,
+                            excluding: page != current,
+                            child: ExcludeSemantics(
+                              excluding: page != current,
+                              child: IgnorePointer(
+                                ignoring: page != current,
+                                child: page,
+                              ),
+                            ),
                           ),
-                        ?current,
                       ],
                     ),
                     child: KeyedSubtree(
-                      key: ValueKey('$_activePage:$_selectedProjectId'),
+                      key: PageStorageKey('$_activePage:$_selectedProjectId'),
                       child: _buildActivePageContent(ctrl),
                     ),
                   ),
