@@ -9,6 +9,28 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart' show kCodeFontFamily;
 
+const _codeHeight = 1.45;
+
+double _codeLineHeight(BuildContext context, double fontSize) =>
+    (MediaQuery.textScalerOf(context).scale(fontSize) * _codeHeight).ceilToDouble();
+
+double _diffSignWidth(BuildContext context, double fontSize) =>
+    math.max(20, MediaQuery.textScalerOf(context).scale(fontSize - 1) * 0.65 + 4);
+
+// The monospace gutter must fit the largest possible line number at the
+// current text scale. Measure once for the viewer, never per visible line.
+double _lineNumberWidth(BuildContext context, int count, double fontSize) {
+  final width = TextPainter.computeWidth(
+    text: TextSpan(
+      text: count.toString(),
+      style: TextStyle(fontFamily: kCodeFontFamily, fontSize: fontSize),
+    ),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+  );
+  return math.max(38, width.ceilToDouble() + 6);
+}
+
 Color diffAddedForeground(Brightness brightness) =>
     brightness == Brightness.dark
         ? const Color(0xFF91DAA3)
@@ -1084,31 +1106,37 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Spacer(),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: () => setState(() => _expandedHunks.add(row.hunkId)),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.unfold_more_rounded,
-                    size: 13,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
-                    style: textTheme.labelSmall?.copyWith(
+          Flexible(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => setState(() => _expandedHunks.add(row.hunkId)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.unfold_more_rounded,
+                      size: 13,
                       color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1131,7 +1159,6 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 onTap: () => _expandPartial(row.hunkId, fromTop: false),
               ),
           ],
-          const Spacer(),
         ],
       ),
     );
@@ -1177,6 +1204,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
     required String lang,
     required Color addedBg,
     required Color removedBg,
+    required double gutterWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
   }) {
@@ -1221,6 +1249,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
           isCommenting: isCommenting,
           brightness: brightness,
           lang: lang,
+          gutterWidth: gutterWidth,
           gutterStyle: gutterStyle,
           codeStyle: codeStyle,
           onToggleComment: canComment
@@ -1308,16 +1337,21 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
     final gutterStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
-      height: 1.45,
+      height: _codeHeight,
       color: scheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
-      height: 1.45,
+      height: _codeHeight,
     );
 
+    final gutterWidth = _lineNumberWidth(
+      context,
+      _diff.rawRows.length,
+      widget.fontSize - 1,
+    );
     if (widget.embedded) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1340,6 +1374,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                       lang: lang,
                       addedBg: addedBg,
                       removedBg: removedBg,
+                      gutterWidth: gutterWidth,
                       gutterStyle: gutterStyle,
                       codeStyle: codeStyle,
                     ),
@@ -1367,6 +1402,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                 lang: lang,
                 addedBg: addedBg,
                 removedBg: removedBg,
+                gutterWidth: gutterWidth,
                 gutterStyle: gutterStyle,
                 codeStyle: codeStyle,
               ),
@@ -1410,7 +1446,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
   final TextEditingController _commentCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
-  double get _lineHeight => (widget.fontSize * 1.45).ceilToDouble() + 1.0;
+  double get _lineHeight => _codeLineHeight(context, widget.fontSize);
 
   @override
   void initState() {
@@ -1467,21 +1503,21 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
     final brightness = Theme.of(context).brightness;
     final lang = languageFromPath(widget.filePath);
     final lines = widget.content.split('\n');
-    final gutterWidth = math.max(34.0, (lines.length.toString().length * 9.0) + 12);
+    final gutterWidth = _lineNumberWidth(context, lines.length, widget.fontSize - 1);
     final hiStart = widget.highlightStartLine;
     final hiEnd = widget.highlightEndLine ?? hiStart;
 
     final gutterStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
-      height: 1.45,
+      height: _codeHeight,
       color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
-      height: 1.45,
+      height: _codeHeight,
     );
 
     return SelectionArea(
@@ -1512,7 +1548,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                         children: [
                           Container(
                             width: 3,
-                            height: _lineHeight - 1,
+                            height: _lineHeight,
                             margin: const EdgeInsets.only(right: 4),
                             decoration: BoxDecoration(
                               color: isAdded
@@ -1604,6 +1640,7 @@ class _DiffLineRow extends StatefulWidget {
     required this.isCommenting,
     required this.brightness,
     required this.lang,
+    required this.gutterWidth,
     required this.gutterStyle,
     required this.codeStyle,
     this.wordHighlightBg,
@@ -1621,6 +1658,7 @@ class _DiffLineRow extends StatefulWidget {
   final bool isCommenting;
   final Brightness brightness;
   final String lang;
+  final double gutterWidth;
   final TextStyle gutterStyle;
   final TextStyle codeStyle;
   final Color? wordHighlightBg;
@@ -1679,15 +1717,16 @@ class _DiffLineRowState extends State<_DiffLineRow> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SizedBox(
-                    width: 38,
+                    width: widget.gutterWidth,
                     child: Text(
                       widget.lineNo?.toString() ?? '',
+                      maxLines: 1,
                       textAlign: TextAlign.right,
                       style: widget.gutterStyle,
                     ),
                   ),
                   SizedBox(
-                    width: 20,
+                    width: _diffSignWidth(context, widget.codeStyle.fontSize!),
                     child: showAddBtn
                         ? Tooltip(
                             message: 'Comment on line ${widget.lineNo}',
@@ -1818,8 +1857,10 @@ class VirtualizedReviewDiffList extends StatefulWidget {
 }
 
 class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
-  static const double _kHeaderHeight = 36.0;
-  static const double _kCollapsedBarHeight = 28.0;
+  double get _headerHeight =>
+      math.max(36, MediaQuery.textScalerOf(context).scale(16) + 8);
+  double get _collapsedBarHeight =>
+      math.max(28, MediaQuery.textScalerOf(context).scale(16) + 10);
   static const double _kFileGap = 10.0;
 
   late final ScrollController _scrollCtrl;
@@ -1838,7 +1879,15 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   final TextEditingController _commentCtrl = TextEditingController();
   final ValueNotifier<double> _hScrollOffset = ValueNotifier<double>(0.0);
 
-  double get _rowHeight => (widget.fontSize * 1.45).ceilToDouble() + 2.0;
+  double get _rowHeight => _codeLineHeight(context, widget.fontSize) + 2;
+
+  double get _gutterWidth {
+    final longest = widget.files.fold<int>(
+      0,
+      (count, file) => math.max(count, file.diff.rawRows.length),
+    );
+    return _lineNumberWidth(context, longest, widget.fontSize - 1);
+  }
 
   @override
   void initState() {
@@ -1918,7 +1967,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
           TextStyle(
             fontFamily: kCodeFontFamily,
             fontSize: widget.fontSize,
-            height: 1.45,
+            height: _codeHeight,
           ),
         );
     final painter = TextPainter(
@@ -1934,8 +1983,10 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     if (boxWidth == null || !boxWidth.isFinite) {
       return math.max(1600.0, contentWidth);
     }
+    // Per row: horizontal padding (12), gutter, diff sign and code gap (4).
+    final rowInsets = 16 + _gutterWidth + _diffSignWidth(context, widget.fontSize);
     final viewportCodeWidth =
-        math.max(0.0, boxWidth - widget.padding.horizontal - 74.0);
+        math.max(0.0, boxWidth - widget.padding.horizontal - rowInsets);
     return math.max(0.0, contentWidth - viewportCodeWidth + 24.0);
   }
 
@@ -1947,11 +1998,11 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     final rowH = _rowHeight;
     for (final f in widget.files) {
       if (f.uri == uri) break;
-      offset += _kHeaderHeight;
+      offset += _headerHeight;
       if (!f.collapsed) {
         final rows = _visibleRowsFor(f);
         for (final r in rows) {
-          offset += r.kind == DiffRowKind.collapsed ? _kCollapsedBarHeight : rowH;
+          offset += r.kind == DiffRowKind.collapsed ? _collapsedBarHeight : rowH;
         }
         offset += 8.0; // bottom card padding
       }
@@ -2002,7 +2053,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       child: InkWell(
         onTap: () => widget.onToggleFileCollapse(f.uri),
         child: SizedBox(
-          height: _kHeaderHeight,
+          height: _headerHeight,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Row(
@@ -2097,40 +2148,46 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     final showStepButtons = row.collapsedCount > 10;
 
     return Container(
-      height: _kCollapsedBarHeight,
+      height: _collapsedBarHeight,
       color: scheme.surface,
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Container(
         color: scheme.surfaceContainerHigh.withValues(alpha: 0.55),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Spacer(),
-            InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => setState(() {
-                _expandedHunksByUri.putIfAbsent(uri, () => {}).add(row.hunkId);
-              }),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.unfold_more_rounded,
-                      size: 13,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
-                      style: textTheme.labelSmall?.copyWith(
+            Flexible(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => setState(() {
+                  _expandedHunksByUri.putIfAbsent(uri, () => {}).add(row.hunkId);
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.unfold_more_rounded,
+                        size: 13,
                         color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          '+${row.collapsedCount} more ${row.collapsedCount == 1 ? 'line' : 'lines'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -2153,7 +2210,6 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                   onTap: () => _expandPartial(uri, row.hunkId, fromTop: false),
                 ),
             ],
-            const Spacer(),
           ],
         ),
       ),
@@ -2204,6 +2260,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       Color removed,
     })
     colors,
+    required double gutterWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
     required double rowH,
@@ -2302,6 +2359,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                     (acceptedHunkIndices?.contains(hunk) ?? false),
                 lang: lang,
                 colors: colors,
+                gutterWidth: gutterWidth,
                 gutterStyle: gutterStyle,
                 codeStyle: codeStyle,
                 rowH: rowH,
@@ -2343,6 +2401,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       Color removed,
     })
     colors,
+    required double gutterWidth,
     required TextStyle gutterStyle,
     required TextStyle codeStyle,
     required double rowH,
@@ -2414,6 +2473,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
             isCommenting: isCommenting,
             brightness: colors.brightness,
             lang: lang,
+            gutterWidth: gutterWidth,
             gutterStyle: gutterStyle,
             codeStyle: codeStyle,
             height: rowH,
@@ -2459,16 +2519,17 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
     final gutterStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
-      height: 1.45,
+      height: _codeHeight,
       color: scheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize,
-      height: 1.45,
+      height: _codeHeight,
     );
     final rowH = _rowHeight;
+    final gutterWidth = _gutterWidth;
     final hPad = EdgeInsets.only(
       left: widget.padding.left,
       right: widget.padding.right,
@@ -2492,6 +2553,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
         slivers,
         hPad: hPad,
         colors: colors,
+        gutterWidth: gutterWidth,
         gutterStyle: gutterStyle,
         codeStyle: codeStyle,
         rowH: rowH,
