@@ -9,6 +9,32 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart' show kCodeFontFamily;
 
+Color diffAddedForeground(Brightness brightness) =>
+    brightness == Brightness.dark
+        ? const Color(0xFF91DAA3)
+        : const Color(0xFF136332);
+
+Color diffRemovedForeground(Brightness brightness) =>
+    brightness == Brightness.dark
+        ? const Color(0xFFFFB4AB)
+        : const Color(0xFFA82329);
+
+Color _addedDiffBackground(ColorScheme scheme) =>
+    scheme.brightness == Brightness.dark
+        ? Color.alphaBlend(
+            const Color(0xFF1D4D2E).withValues(alpha: 0.45),
+            scheme.surface,
+          )
+        : const Color(0xFFDCFCE7);
+
+Color _removedDiffBackground(ColorScheme scheme) =>
+    scheme.brightness == Brightness.dark
+        ? Color.alphaBlend(
+            const Color(0xFF5F1E24).withValues(alpha: 0.45),
+            scheme.surface,
+          )
+        : const Color(0xFFFEE2E2);
+
 // =============================================================================
 // 1. Lightweight Native Syntax Highlighter (VS Code Dark+ / Light+ palette)
 // =============================================================================
@@ -715,17 +741,56 @@ void _annotateWordDiffRanges(List<DiffRow> rows) {
   }
 }
 
-/// Applies an intraline background highlight over `[start, end)` on top of
-/// already syntax-highlighted [TextSpan]s without mutating cached spans.
-List<TextSpan> _applyWordHighlight(
+const _diffTokenColorCacheMax = 256;
+final _diffTokenColors = <(Color, Color), Color>{};
+
+Color _contrastingDiffToken(Color foreground, Color background) {
+  final key = (foreground, background);
+  final cached = _diffTokenColors[key];
+  if (cached != null) return cached;
+  if (_diffTokenColors.length >= _diffTokenColorCacheMax) {
+    _diffTokenColors.remove(_diffTokenColors.keys.first);
+  }
+  return _diffTokenColors[key] = _adjustDiffTokenContrast(foreground, background);
+}
+
+Color _adjustDiffTokenContrast(Color foreground, Color background) {
+  final luminance = background.computeLuminance();
+  final withOffset = luminance + 0.05;
+  bool passes(Color color, double contrast) {
+    final foregroundLuminance = color.computeLuminance() + 0.05;
+    return foregroundLuminance <= withOffset / contrast ||
+        foregroundLuminance >= withOffset * contrast;
+  }
+
+  if (passes(foreground, 4.5)) return foreground;
+  // Keep a small margin for rounding the adjusted color to display channels.
+  const adjustedContrast = 4.55;
+  final target = luminance > 0.18 ? Colors.black : Colors.white;
+  var low = 0.0;
+  var high = 1.0;
+  for (var i = 0; i < 10; i++) {
+    final factor = (low + high) / 2;
+    if (passes(Color.lerp(foreground, target, factor)!, adjustedContrast)) {
+      high = factor;
+    } else {
+      low = factor;
+    }
+  }
+  return Color.lerp(foreground, target, high)!;
+}
+
+/// Keeps syntax colors readable against the actual row and intraline colors.
+List<TextSpan> _applyDiffHighlight(
   List<TextSpan> spans,
   int? start,
   int? end,
+  Color rowBackground,
   Color? highlightBg,
 ) {
-  if (start == null || end == null || highlightBg == null || start >= end) {
-    return spans;
-  }
+  final wordBackground = highlightBg == null
+      ? null
+      : Color.alphaBlend(highlightBg, rowBackground);
   final out = <TextSpan>[];
   var offset = 0;
   for (final sp in spans) {
@@ -733,23 +798,35 @@ List<TextSpan> _applyWordHighlight(
     final spStart = offset;
     final spEnd = offset + t.length;
     offset = spEnd;
-    if (t.isEmpty || spEnd <= start || spStart >= end) {
+    final color = sp.style?.color;
+    if (t.isEmpty || color == null) {
       out.add(sp);
+      continue;
+    }
+    final rowColor = _contrastingDiffToken(color, rowBackground);
+    final style = sp.style!;
+    final rowStyle = rowColor == color ? style : style.copyWith(color: rowColor);
+    if (start == null ||
+        end == null ||
+        start >= end ||
+        wordBackground == null ||
+        spEnd <= start ||
+        spStart >= end) {
+      out.add(rowColor == color ? sp : TextSpan(text: t, style: rowStyle));
       continue;
     }
     final hiStart = math.max(spStart, start) - spStart;
     final hiEnd = math.min(spEnd, end) - spStart;
     if (hiStart > 0) {
-      out.add(TextSpan(text: t.substring(0, hiStart), style: sp.style));
+      out.add(TextSpan(text: t.substring(0, hiStart), style: rowStyle));
     }
+    final wordColor = _contrastingDiffToken(color, wordBackground);
     out.add(TextSpan(
       text: t.substring(hiStart, hiEnd),
-      style: (sp.style ?? const TextStyle()).copyWith(
-        backgroundColor: highlightBg,
-      ),
+      style: style.copyWith(color: wordColor, backgroundColor: highlightBg),
     ));
     if (hiEnd < t.length) {
-      out.add(TextSpan(text: t.substring(hiEnd), style: sp.style));
+      out.add(TextSpan(text: t.substring(hiEnd), style: rowStyle));
     }
   }
   return out;
@@ -938,7 +1015,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                   style: textTheme.labelSmall?.copyWith(
                     fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF4CAF50),
+                    color: diffAddedForeground(scheme.brightness),
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -949,7 +1026,7 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
                   style: textTheme.labelSmall?.copyWith(
                     fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
-                    color: scheme.error,
+                    color: diffRemovedForeground(scheme.brightness),
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -1119,8 +1196,8 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
       _ => ' ',
     };
     final signColor = switch (row.kind) {
-      DiffRowKind.added => const Color(0xFF4CAF50),
-      DiffRowKind.removed => scheme.error,
+      DiffRowKind.added => diffAddedForeground(brightness),
+      DiffRowKind.removed => diffRemovedForeground(brightness),
       _ => Colors.transparent,
     };
     final lineNo = row.newLine ?? row.oldLine;
@@ -1218,7 +1295,6 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
-    final isDark = brightness == Brightness.dark;
     final lang = languageFromPath(widget.filePath);
     final visible = widget.expandAllHunks
         ? _diff.rawRows
@@ -1227,17 +1303,13 @@ class _UnifiedDiffViewerState extends State<UnifiedDiffViewer> {
             partialHunkExpansions: _partialHunks,
           );
 
-    final addedBg = isDark
-        ? const Color(0xFF1D4D2E).withValues(alpha: 0.45)
-        : const Color(0xFFDCFCE7);
-    final removedBg = isDark
-        ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
-        : const Color(0xFFFEE2E2);
+    final addedBg = _addedDiffBackground(scheme);
+    final removedBg = _removedDiffBackground(scheme);
     final gutterStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
       height: 1.45,
-      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      color: scheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
@@ -1444,7 +1516,7 @@ class _HighlightedCodeViewerState extends State<HighlightedCodeViewer> {
                             margin: const EdgeInsets.only(right: 4),
                             decoration: BoxDecoration(
                               color: isAdded
-                                  ? const Color(0xFF4CAF50)
+                                  ? diffAddedForeground(scheme.brightness)
                                   : (isHighlighted
                                       ? scheme.primary
                                       : Colors.transparent),
@@ -1573,12 +1645,16 @@ class _DiffLineRowState extends State<_DiffLineRow> {
       baseStyle: widget.codeStyle,
       language: widget.lang,
     );
-    final spans = _applyWordHighlight(
-      baseSpans,
-      widget.row.changedStart,
-      widget.row.changedEnd,
-      widget.wordHighlightBg,
-    );
+    final spans = switch (widget.row.kind) {
+      DiffRowKind.added || DiffRowKind.removed => _applyDiffHighlight(
+        baseSpans,
+        widget.row.changedStart,
+        widget.row.changedEnd,
+        widget.bg!,
+        widget.wordHighlightBg,
+      ),
+      _ => baseSpans,
+    };
 
     final codeWidget = Text.rich(
       TextSpan(children: spans),
@@ -1980,7 +2056,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                     style: textTheme.labelSmall?.copyWith(
                       fontFamily: kCodeFontFamily,
                       fontWeight: FontWeight.w600,
-                      color: const Color(0xFF4CAF50),
+                      color: diffAddedForeground(scheme.brightness),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -1991,7 +2067,7 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
                     style: textTheme.labelSmall?.copyWith(
                       fontFamily: kCodeFontFamily,
                       fontWeight: FontWeight.w600,
-                      color: scheme.error,
+                      color: diffRemovedForeground(scheme.brightness),
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
@@ -2283,19 +2359,19 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
       _ => ' ',
     };
     final signColor = switch (row.kind) {
-      DiffRowKind.added => const Color(0xFF4CAF50),
-      DiffRowKind.removed => scheme.error,
+      DiffRowKind.added => diffAddedForeground(colors.brightness),
+      DiffRowKind.removed => diffRemovedForeground(colors.brightness),
       _ => Colors.transparent,
     };
     final wordHiBg = switch (row.kind) {
       DiffRowKind.added =>
         colors.brightness == Brightness.dark
-            ? const Color(0xFF2EA043).withValues(alpha: 0.42)
-            : const Color(0xFF86EFAC),
+            ? const Color(0xFF2EA043).withValues(alpha: 0.30)
+            : const Color(0xFF86EFAC).withValues(alpha: 0.72),
       DiffRowKind.removed =>
         colors.brightness == Brightness.dark
-            ? const Color(0xFFF85149).withValues(alpha: 0.42)
-            : const Color(0xFFFCA5A5),
+            ? const Color(0xFFF85149).withValues(alpha: 0.30)
+            : const Color(0xFFFCA5A5).withValues(alpha: 0.72),
       _ => null,
     };
     final lineNo = row.newLine ?? row.oldLine;
@@ -2378,18 +2454,13 @@ class VirtualizedReviewDiffListState extends State<VirtualizedReviewDiffList> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final brightness = Theme.of(context).brightness;
-    final isDark = brightness == Brightness.dark;
-    final addedBg = isDark
-        ? const Color(0xFF1D4D2E).withValues(alpha: 0.45)
-        : const Color(0xFFDCFCE7);
-    final removedBg = isDark
-        ? const Color(0xFF5F1E24).withValues(alpha: 0.45)
-        : const Color(0xFFFEE2E2);
+    final addedBg = _addedDiffBackground(scheme);
+    final removedBg = _removedDiffBackground(scheme);
     final gutterStyle = TextStyle(
       fontFamily: kCodeFontFamily,
       fontSize: widget.fontSize - 1,
       height: 1.45,
-      color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+      color: scheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final codeStyle = TextStyle(
@@ -2552,7 +2623,7 @@ class _ReviewFileActions extends StatelessWidget {
                   f.accepted ? Icons.check_circle_rounded : Icons.check_rounded,
                   size: 14,
                   color: f.accepted
-                      ? const Color(0xFF4CAF50)
+                      ? diffAddedForeground(scheme.brightness)
                       : scheme.onSurfaceVariant,
                 ),
               ),
@@ -2630,6 +2701,8 @@ class _ReviewHunkActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final added = diffAddedForeground(scheme.brightness);
+    final removed = diffRemovedForeground(scheme.brightness);
     return SelectionContainer.disabled(
       child: Container(
         color: scheme.surfaceContainerLow,
@@ -2658,14 +2731,14 @@ class _ReviewHunkActions extends StatelessWidget {
                           ? Icons.check_circle_rounded
                           : Icons.check_rounded,
                       size: 12,
-                      color: const Color(0xFF4CAF50),
+                      color: added,
                     ),
                     const SizedBox(width: 3),
                     Text(
                       hunkAccepted ? 'Accepted' : 'Accept',
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         fontSize: 10.5,
-                        color: const Color(0xFF4CAF50),
+                        color: added,
                       ),
                     ),
                   ],
@@ -2680,12 +2753,12 @@ class _ReviewHunkActions extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.undo_rounded, size: 12, color: scheme.error),
+                    Icon(Icons.undo_rounded, size: 12, color: removed),
                     const SizedBox(width: 3),
                     Text(
                       'Revert',
                       style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(fontSize: 10.5, color: scheme.error),
+                          ?.copyWith(fontSize: 10.5, color: removed),
                     ),
                   ],
                 ),

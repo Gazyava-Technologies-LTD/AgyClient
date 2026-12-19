@@ -399,6 +399,10 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
 
     if (step.kind == ChatStepKind.codeAction) {
       final lines = step.codeOrOutput.split('\n');
+      final added = diffAddedForeground(scheme.brightness);
+      final removed = diffRemovedForeground(scheme.brightness);
+      final addedBackground = added.withValues(alpha: 0.14);
+      final removedBackground = removed.withValues(alpha: 0.14);
       return Container(
         constraints: const BoxConstraints(maxHeight: 260),
         decoration: BoxDecoration(
@@ -414,9 +418,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
               for (final line in lines)
                 Container(
                   color: line.startsWith('+ ')
-                      ? const Color(0xFF2E7D32).withValues(alpha: 0.18)
+                      ? addedBackground
                       : (line.startsWith('- ')
-                          ? scheme.error.withValues(alpha: 0.16)
+                          ? removedBackground
                           : Colors.transparent),
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
                   child: SelectableText(
@@ -426,9 +430,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                       fontSize: widget.codeFontSize - 1,
                       height: 1.38,
                       color: line.startsWith('+ ')
-                          ? const Color(0xFF81C784)
+                          ? added
                           : (line.startsWith('- ')
-                              ? scheme.error
+                              ? removed
                               : scheme.onSurfaceVariant),
                     ),
                   ),
@@ -719,9 +723,9 @@ class _CompactStepHeader extends StatelessWidget {
                     fontFamily: kCodeFontFamily,
                     fontWeight: FontWeight.w600,
                     color: part.startsWith('+')
-                        ? const Color(0xFF4CAF50)
+                        ? diffAddedForeground(scheme.brightness)
                         : (part.startsWith('-')
-                              ? scheme.error
+                              ? diffRemovedForeground(scheme.brightness)
                               : scheme.onSurfaceVariant),
                   ),
                 ),
