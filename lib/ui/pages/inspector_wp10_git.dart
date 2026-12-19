@@ -71,12 +71,17 @@ class _InspectorGitTab extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     return Row(
+      spacing: 8,
       children: [
-        Icon(Icons.account_tree_rounded, size: 17, color: scheme.primary),
-        const SizedBox(width: 8),
+        const ExpressiveIconBadge(
+          icon: Icons.account_tree_rounded,
+          size: 32,
+          iconSize: 18,
+        ),
         Expanded(
           child: PopupMenuButton<String>(
             tooltip: 'Switch or manage branches',
+            position: PopupMenuPosition.under,
             onSelected: (val) async {
               if (!isCurrent()) return;
               if (val == '__create__') {
@@ -105,7 +110,7 @@ class _InspectorGitTab extends StatelessWidget {
                   children: [
                     Icon(Icons.add_rounded, size: 16),
                     SizedBox(width: 8),
-                    Text('New branch…'),
+                    Expanded(child: Text('New branch…')),
                   ],
                 ),
               ),
@@ -135,7 +140,7 @@ class _InspectorGitTab extends StatelessWidget {
                     vcs.currentRef.isNotEmpty
                         ? vcs.currentRef
                         : 'No Git repo detected',
-                    maxLines: 1,
+                    maxLines: vcs.currentRef.isEmpty ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.titleSmall
                         ?.copyWith(fontWeight: FontWeight.w600),
@@ -154,11 +159,23 @@ class _InspectorGitTab extends StatelessWidget {
           ),
         ),
         if (vcs.currentRef.isNotEmpty)
-          Text(
-            '↑${vcs.commitsAhead} ↓${vcs.commitsBehind}',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          Tooltip(
+            message: '${vcs.commitsAhead} ahead, ${vcs.commitsBehind} behind',
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainer,
+                borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Text(
+                  '↑${vcs.commitsAhead} ↓${vcs.commitsBehind}',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
             ),
           ),
       ],
@@ -166,81 +183,87 @@ class _InspectorGitTab extends StatelessWidget {
   }
 
   Widget _remoteActions(BuildContext context, bool Function() isCurrent) {
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          avatar: const Icon(Icons.sync_rounded, size: 14),
-          label: const Text('Fetch'),
-          onPressed: state._gitBusy
-              ? null
-              : () {
-                  if (isCurrent()) {
-                    state._runGitAction(context, ctrl, 'Fetch', ctrl.gitFetch);
-                  }
-                },
-        ),
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          avatar: const Icon(Icons.download_rounded, size: 14),
-          label: const Text('Pull'),
-          onPressed: state._gitBusy
-              ? null
-              : () {
-                  if (isCurrent()) {
-                    state._runGitAction(context, ctrl, 'Pull', ctrl.gitPull);
-                  }
-                },
-        ),
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          avatar: const Icon(Icons.upload_rounded, size: 14),
-          label: const Text('Push'),
-          onPressed: state._gitBusy
-              ? null
-              : () {
-                  if (isCurrent()) {
-                    state._runGitAction(context, ctrl, 'Push', ctrl.gitPush);
-                  }
-                },
-        ),
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          avatar: const Icon(Icons.inventory_2_outlined, size: 14),
-          label: const Text('Stash'),
-          onPressed: state._gitBusy
-              ? null
-              : () {
-                  if (isCurrent()) {
-                    state._runGitAction(
-                      context,
-                      ctrl,
-                      'Stash',
-                      ctrl.gitStashPush,
-                    );
-                  }
-                },
-        ),
-        ActionChip(
-          visualDensity: VisualDensity.compact,
-          avatar: const Icon(Icons.unarchive_outlined, size: 14),
-          label: const Text('Pop'),
-          onPressed: state._gitBusy
-              ? null
-              : () {
-                  if (isCurrent()) {
-                    state._runGitAction(
-                      context,
-                      ctrl,
-                      'Stash pop',
-                      ctrl.gitStashPop,
-                    );
-                  }
-                },
-        ),
-      ],
+    return ChipTheme(
+      data: ChipTheme.of(context).copyWith(
+        labelStyle: Theme.of(context).textTheme.labelMedium,
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.sync_rounded, size: 14),
+            label: const Text('Fetch'),
+            onPressed: state._gitBusy
+                ? null
+                : () {
+                    if (isCurrent()) {
+                      state._runGitAction(context, ctrl, 'Fetch', ctrl.gitFetch);
+                    }
+                  },
+          ),
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.download_rounded, size: 14),
+            label: const Text('Pull'),
+            onPressed: state._gitBusy
+                ? null
+                : () {
+                    if (isCurrent()) {
+                      state._runGitAction(context, ctrl, 'Pull', ctrl.gitPull);
+                    }
+                  },
+          ),
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.upload_rounded, size: 14),
+            label: const Text('Push'),
+            onPressed: state._gitBusy
+                ? null
+                : () {
+                    if (isCurrent()) {
+                      state._runGitAction(context, ctrl, 'Push', ctrl.gitPush);
+                    }
+                  },
+          ),
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.inventory_2_outlined, size: 14),
+            label: const Text('Stash'),
+            onPressed: state._gitBusy
+                ? null
+                : () {
+                    if (isCurrent()) {
+                      state._runGitAction(
+                        context,
+                        ctrl,
+                        'Stash',
+                        ctrl.gitStashPush,
+                      );
+                    }
+                  },
+          ),
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.unarchive_outlined, size: 14),
+            label: const Text('Pop'),
+            onPressed: state._gitBusy
+                ? null
+                : () {
+                    if (isCurrent()) {
+                      state._runGitAction(
+                        context,
+                        ctrl,
+                        'Stash pop',
+                        ctrl.gitStashPop,
+                      );
+                    }
+                  },
+          ),
+        ],
+      ),
     );
   }
 
@@ -307,7 +330,9 @@ class _InspectorGitTab extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          FilledButton.tonal(
+          IconButton.filledTonal(
+            tooltip: 'Generate commit message',
+            style: IconButton.styleFrom(minimumSize: const Size.square(48)),
             onPressed: ctrl.serverStatus.isRunning && !state._gitBusy
                 ? () async {
                     if (!isCurrent()) return;
@@ -321,7 +346,7 @@ class _InspectorGitTab extends StatelessWidget {
                     }
                   }
                 : null,
-            child: const Icon(Icons.auto_awesome_rounded, size: 18),
+            icon: const Icon(Icons.auto_awesome_rounded, size: 18),
           ),
         ],
       ),
@@ -353,8 +378,9 @@ class _InspectorGitTab extends StatelessWidget {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Close inline diff',
                     visualDensity: VisualDensity.compact,
-                    iconSize: 15,
+                    iconSize: 16,
                     onPressed: () => state._update(() {
                       state._gitInlineDiffRequest++;
                       state._gitInlineDiffPath = null;
@@ -366,7 +392,16 @@ class _InspectorGitTab extends StatelessWidget {
             ),
             Expanded(
               child: state._gitInlineDiffMessage != null
-                  ? Center(child: Text(state._gitInlineDiffMessage!))
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          state._gitInlineDiffMessage!,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    )
                   : UnifiedDiffViewer(
                       filePath: state._gitInlineDiffPath!,
                       original: state._gitInlineDiffOrig,
@@ -404,14 +439,7 @@ class _InspectorGitTab extends StatelessWidget {
                 onTap: () => state._openGitInlineDiff(ctrl, vcs, c),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        c.path,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
+                    Expanded(child: _changePath(context, c.path)),
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       iconSize: 15,
@@ -507,14 +535,7 @@ class _InspectorGitTab extends StatelessWidget {
               onTap: () => state._openGitInlineDiff(ctrl, vcs, c),
               child: Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      c.path,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
+                  Expanded(child: _changePath(context, c.path)),
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     iconSize: 16,
@@ -551,8 +572,39 @@ class _InspectorGitTab extends StatelessWidget {
     ];
   }
 
+  Widget _changePath(BuildContext context, String path) {
+    final theme = Theme.of(context);
+    final directory = p.dirname(path);
+    return Tooltip(
+      message: path,
+      excludeFromSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            p.basename(path),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium,
+          ),
+          if (directory != '.')
+            Text(
+              directory,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _recentCommits(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final textTheme = theme.textTheme;
     return [
       ExpressiveSectionHeader('Recent Commits (${state._gitCommits.length})'),
       ExpressiveGroup(
@@ -561,31 +613,40 @@ class _InspectorGitTab extends StatelessWidget {
           for (final cm in state._gitCommits)
             ExpressiveGroupTile(
               color: scheme.surface,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              child: Row(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    cm.hash,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontFamily: 'Consolas',
-                      color: scheme.primary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
+                  Tooltip(
+                    message: cm.subject,
+                    excludeFromSemantics: true,
                     child: Text(
                       cm.subject,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: textTheme.bodyMedium,
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Text(
-                    cm.when,
-                    style: Theme.of(context).textTheme.labelSmall
-                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        cm.hash,
+                        style: textTheme.labelSmall?.copyWith(
+                          fontFamily: 'Consolas',
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        cm.when,
+                        style: textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
