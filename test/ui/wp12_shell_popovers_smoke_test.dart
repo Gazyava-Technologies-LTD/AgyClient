@@ -185,6 +185,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('sidebar rows use compact desktop heights at default scale', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl), textScale: 1);
+    for (final label in ['New Conversation', 'Smoke project']) {
+      final row = find.widgetWithText(InkWell, label).first;
+      expect(tester.getSize(row).height, lessThan(40), reason: label);
+      expect(row.hitTestable(), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a closing sidebar can reopen with its search intact', (
     tester,
   ) async {

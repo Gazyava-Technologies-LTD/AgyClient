@@ -12,7 +12,9 @@ import 'pages/chat_page.dart';
 import 'pages/extensions_page.dart';
 import 'pages/inspector_panel.dart';
 import 'pages/settings_page.dart';
+import 'theme.dart' show agyFieldDecoration;
 import 'widgets/account_switcher_popover.dart';
+import 'widgets/agy_search_field.dart';
 import 'widgets/command_palette_dialog.dart';
 import 'widgets/conversation_delete_dialog.dart';
 import 'widgets/create_project_dialog.dart';
@@ -39,12 +41,7 @@ class _WorkspaceWidthsTween extends Tween<_WorkspaceWidths> {
   );
 }
 
-/// Antigravity 2.0 desktop layout reimagined in borderless Material 3 Expressive (`kequi`):
-/// - Tonal canvas around the main workspace and side panels
-/// - Single collapsible left sidebar with New Conversation pill, section pills,
-///   Projects & Conversations list, and bottom Account/Server pill
-/// - Floating rounded main surface sheet (`borderRadius: 28px`, zero 1px borders)
-/// - Optional floating rounded right Inspector sheet (Files / Diffs / Git / Terminal)
+/// Desktop shell with a collapsible sidebar, chat, and optional auxiliary panes.
 class AgyAppShell extends StatefulWidget {
   const AgyAppShell({
     super.key,
@@ -62,6 +59,12 @@ class AgyAppShell extends StatefulWidget {
 }
 
 class _AgyAppShellState extends State<AgyAppShell> {
+  static const _sidebarWidth = 278.0;
+  static const _chatMin = 270.0;
+  static const _panelMin = 340.0;
+  static const _splitGap = 8.0;
+  static const _handleWidth = 12.0;
+
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _sidebarSearchFocus = FocusNode();
   FocusNode? _focusBeforeSidebarSearch;
@@ -76,7 +79,6 @@ class _AgyAppShellState extends State<AgyAppShell> {
   bool _hideEmptyProjects = false;
   bool _inspectorOpen = false;
   String? _inspectorPreferredSplitId;
-  bool _auxPanelsShareSlot = false;
   InspectorTab _inspectorTab = InspectorTab.files;
   final ValueNotifier<double?> _inspectorWidthNotifier = ValueNotifier(null);
   final ValueNotifier<({bool hover, bool dragging})> _inspectorHandleNotifier =
@@ -184,7 +186,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
             elevation: 20,
             shadowColor: Colors.black.withValues(alpha: 0.55),
             shape: RoundedRectangleBorder(
-              borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+              borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
             ),
             clipBehavior: Clip.antiAlias,
             child: ListenableBuilder(
@@ -273,11 +275,8 @@ class _AgyAppShellState extends State<AgyAppShell> {
   void _openInspectorTab(InspectorTab tab) {
     final ctrl = widget.controller;
     final wasSelected =
-        _section == _ShellSection.chat &&
-        _inspectorOpen &&
         _inspectorTab == tab &&
-        (!_auxPanelsShareSlot ||
-            _inspectorPreferredSplitId == ctrl.splitCascadeId);
+        _workspaceLayout(_lastLayoutWidth ?? double.infinity).showInspector;
     setState(() {
       _section = _ShellSection.chat;
       _inspectorOpen = !wasSelected;
@@ -376,7 +375,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 _ShellBanner(ctrl),
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(8),
                     child: LayoutBuilder(
                       builder: (context, constraints) =>
                           ValueListenableBuilder<double?>(
@@ -400,49 +399,70 @@ class _AgyAppShellState extends State<AgyAppShell> {
     );
   }
 
+  ({
+    String? splitId,
+    bool hideSidebar,
+    double available,
+    bool shareAuxiliarySlot,
+    bool showSplit,
+    bool showInspector,
+  }) _workspaceLayout(double width) {
+    final isChat = _section == _ShellSection.chat;
+    final splitId = isChat ? widget.controller.splitCascadeId : null;
+    final hasInspector = isChat && _inspectorOpen;
+    final minWorkspaceWidth = splitId != null || hasInspector
+        ? _chatMin + _panelMin + _handleWidth
+        : _chatMin;
+    final hideSidebar =
+        _sidebarCollapsed || width - _sidebarWidth < minWorkspaceWidth;
+    final available = width - (hideSidebar ? 0 : _sidebarWidth);
+    final shareAuxiliarySlot = splitId != null &&
+        hasInspector &&
+        available < _chatMin + 2 * _panelMin + _splitGap + _handleWidth;
+    final favorInspector = _inspectorPreferredSplitId == splitId;
+    return (
+      splitId: splitId,
+      hideSidebar: hideSidebar,
+      available: available,
+      shareAuxiliarySlot: shareAuxiliarySlot,
+      showSplit: splitId != null && (!shareAuxiliarySlot || !favorInspector),
+      showInspector: hasInspector && (!shareAuxiliarySlot || favorInspector),
+    );
+  }
+
+  bool _isTerminalVisible() =>
+      !_settingsOpen &&
+      _inspectorTab == InspectorTab.terminal &&
+      _workspaceLayout(_lastLayoutWidth ?? double.infinity).showInspector;
+
   Widget _buildWorkspace(
     BuildContext context,
     AgyController ctrl,
     double width,
     double? draggedWidth,
   ) {
-    const sidebarWidth = 278.0;
-    const chatMin = 270.0;
-    const panelMin = 340.0;
-    const splitGap = 10.0;
-    const handleWidth = 12.0;
-    final isChat = _section == _ShellSection.chat;
-    final splitId = isChat ? ctrl.splitCascadeId : null;
-    final hasInspector = isChat && _inspectorOpen;
-    final minWorkspaceWidth = splitId != null || hasInspector
-        ? chatMin + panelMin + handleWidth
-        : chatMin;
-    final hideSidebar =
-        _sidebarCollapsed || width - sidebarWidth < minWorkspaceWidth;
-    final available = width - (hideSidebar ? 0 : sidebarWidth);
-    final showBoth =
-        available >= chatMin + 2 * panelMin + splitGap + handleWidth;
-    _auxPanelsShareSlot = splitId != null && hasInspector && !showBoth;
-    final favorInspector = _inspectorPreferredSplitId == splitId;
-    final showSplit =
-        splitId != null && (!_auxPanelsShareSlot || !favorInspector);
-    final showInspector =
-        hasInspector && (!_auxPanelsShareSlot || favorInspector);
-
-    final preferredSplitWidth = (width * 0.34).clamp(panelMin, 560.0);
+    final (
+      :splitId,
+      :hideSidebar,
+      :available,
+      :shareAuxiliarySlot,
+      :showSplit,
+      :showInspector,
+    ) = _workspaceLayout(width);
+    final preferredSplitWidth = (width * 0.34).clamp(_panelMin, 560.0);
     final inspectorMax =
         (available -
-                chatMin -
-                handleWidth -
-                (showSplit ? panelMin + splitGap : 0))
+                _chatMin -
+                _handleWidth -
+                (showSplit ? _panelMin + _splitGap : 0))
             .clamp(0.0, available);
-    final inspectorMin = panelMin.clamp(0.0, inspectorMax);
+    final inspectorMin = _panelMin.clamp(0.0, inspectorMax);
     final preferredInspectorWidth = _inspectorExpanded
         ? available * 0.72
         : draggedWidth ??
               (_inspectorTab == InspectorTab.diffs
                   ? (available -
-                            (showSplit ? preferredSplitWidth + splitGap : 0)) *
+                            (showSplit ? preferredSplitWidth + _splitGap : 0)) *
                         0.54
                   : width >= 1300
                   ? 460.0
@@ -452,16 +472,16 @@ class _AgyAppShellState extends State<AgyAppShell> {
         : 0.0;
     final splitMax =
         (available -
-                chatMin -
-                splitGap -
-                (showInspector ? inspectorWidth + handleWidth : 0))
+                _chatMin -
+                _splitGap -
+                (showInspector ? inspectorWidth + _handleWidth : 0))
             .clamp(0.0, 560.0);
     final splitWidth = showSplit
         ? preferredSplitWidth.clamp(0.0, splitMax)
         : 0.0;
 
     Widget panelSwitcher({required bool inspectorSelected}) =>
-        _auxPanelsShareSlot
+        shareAuxiliarySlot
         ? _WorkspacePanelSwitcher(
             inspectorSelected: inspectorSelected,
             onSelect: (inspector) => setState(
@@ -481,19 +501,19 @@ class _AgyAppShellState extends State<AgyAppShell> {
         : ExpressiveMotion.durationDefault;
 
     final widths = (
-      sidebar: hideSidebar ? 0.0 : sidebarWidth,
-      split: showSplit ? splitWidth + splitGap : 0.0,
-      inspector: showInspector ? inspectorWidth + handleWidth : 0.0,
+      sidebar: hideSidebar ? 0.0 : _sidebarWidth,
+      split: showSplit ? splitWidth + _splitGap : 0.0,
+      inspector: showInspector ? inspectorWidth + _handleWidth : 0.0,
     );
     final sidebar = hideSidebar
         ? null
         : Padding(
-            padding: const EdgeInsets.only(right: splitGap),
+            padding: const EdgeInsets.only(right: _splitGap),
             child: _Sidebar(this, ctrl),
           );
     final split = showSplit
         ? Padding(
-            padding: const EdgeInsets.only(left: splitGap),
+            padding: const EdgeInsets.only(left: _splitGap),
             child: Column(
               children: [
                 panelSwitcher(inspectorSelected: false),
@@ -527,7 +547,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                 inspectorWidth,
                 inspectorMin,
                 inspectorMax,
-                handleWidth,
+                _handleWidth,
               ),
               _InspectorWorkspace(
                 this,
@@ -705,7 +725,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
     }
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 38),
+      constraints: const BoxConstraints(minHeight: 32),
       child: Row(
         children: [
           Expanded(
@@ -720,7 +740,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                     final textSize = MediaQuery.textScalerOf(context).scale(14);
                     final showSearchLabel =
                         constraints.maxWidth >= textSize * 16;
-                    final shape = ExpressiveShape.radius(ExpressiveShape.full);
+                    final shape = ExpressiveShape.radius(ExpressiveShape.small);
                     return Row(
                       children: [
                         Flexible(
@@ -746,7 +766,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
-                                  vertical: 5,
+                                  vertical: 3,
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -821,7 +841,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
             : scheme.surfaceContainerHigh,
         child: SizedBox(
           width: 44,
-          height: 38,
+          height: 32,
           child: Icon(icon, size: 15, color: scheme.onSurfaceVariant),
         ),
       ),
@@ -840,21 +860,11 @@ class _AgyAppShellState extends State<AgyAppShell> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Rename conversation'),
-        content: Material(
-          color: Theme.of(ctx).colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(14),
-          child: TextField(
-            controller: textCtrl,
-            autofocus: true,
-            decoration: const InputDecoration(
-              hintText: 'Title',
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 12,
-              ),
-            ),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-          ),
+        content: TextField(
+          controller: textCtrl,
+          autofocus: true,
+          decoration: agyFieldDecoration(ctx, hintText: 'Title'),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
         ),
         actions: [
           TextButton(
@@ -1079,7 +1089,7 @@ class _MainWorkspace extends StatelessWidget {
     return RepaintBoundary(
       child: Material(
         color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
         clipBehavior: Clip.hardEdge,
         child: AnimatedSwitcher(
           duration: _motionDuration(context),
@@ -1179,13 +1189,8 @@ class _WorkspacePanelSwitcher extends StatelessWidget {
       );
     }
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: ExpressiveSpacing.small),
-      padding: const EdgeInsets.all(ExpressiveSpacing.extraSmall),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-      ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: ExpressiveSpacing.extraSmall),
       child: Row(
         children: [
           tab('Split view', inspector: false),
@@ -1227,14 +1232,7 @@ class _InspectorWorkspace extends StatelessWidget {
               builder: (context, _) => InspectorPanel(
                 controller: ctrl,
                 activeTab: shell._inspectorTab,
-                isTerminalVisible: () =>
-                    shell._section == _ShellSection.chat &&
-                    shell._inspectorOpen &&
-                    shell._inspectorTab == InspectorTab.terminal &&
-                    !shell._settingsOpen &&
-                    (!shell._auxPanelsShareSlot ||
-                        shell._inspectorPreferredSplitId ==
-                            ctrl.splitCascadeId),
+                isTerminalVisible: shell._isTerminalVisible,
                 focusDiffUri: shell._focusDiffUri,
                 isExpandedWidth: shell._inspectorExpanded,
                 onToggleExpandWidth: () => shell._updateShell(
@@ -1488,38 +1486,13 @@ class _SidebarToolbar extends StatelessWidget {
           alignment: Alignment.topCenter,
           child: shell._searchOpen
               ? Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                  child: Material(
-                    color: scheme.surfaceContainer,
-                    borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-                    child: TextField(
-                      controller: shell._searchCtrl,
-                      focusNode: shell._sidebarSearchFocus,
-                      textAlignVertical: TextAlignVertical.center,
-                      onChanged: (v) => shell._updateShell(
-                        () => shell._searchQuery = v.trim(),
-                      ),
-                      style: Theme.of(context).textTheme.bodySmall,
-                      decoration: InputDecoration(
-                        hintText: 'Search conversations…',
-                        hintStyle: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
-                        prefixIcon: Icon(
-                          Icons.search_rounded,
-                          size: ExpressiveIconSize.inline,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                        prefixIconConstraints: const BoxConstraints(
-                          minWidth: 40,
-                          minHeight: 40,
-                        ),
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 9,
-                        ),
-                      ),
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+                  child: AgySearchField(
+                    controller: shell._searchCtrl,
+                    focusNode: shell._sidebarSearchFocus,
+                    hintText: 'Search conversations…',
+                    onChanged: (v) => shell._updateShell(
+                      () => shell._searchQuery = v.trim(),
                     ),
                   ),
                 )
@@ -1986,10 +1959,10 @@ Widget _sectionHeaderRow(
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: InkWell(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(6),
               onTap: onToggle,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -2042,14 +2015,14 @@ Widget _navRow(
   final theme = Theme.of(context);
   final scheme = theme.colorScheme;
   final foreground = switch ((primary, selected)) {
-    (true, true) => scheme.onPrimary,
-    (true, false) => scheme.onPrimaryContainer,
+    (true, true) => scheme.onPrimaryContainer,
+    (true, false) => scheme.primary,
     (false, true) => scheme.onSecondaryContainer,
     (false, false) => scheme.onSurface,
   };
   final background = switch ((primary, selected)) {
-    (true, true) => scheme.primary,
-    (true, false) => scheme.primaryContainer,
+    (true, true) => scheme.primaryContainer,
+    (true, false) => scheme.surfaceContainerLow,
     (false, true) => scheme.secondaryContainer,
     (false, false) => Colors.transparent,
   };
@@ -2059,34 +2032,30 @@ Widget _navRow(
     child: Material(
       color: background,
       animationDuration: _motionDuration(context),
-      borderRadius: ExpressiveShape.radius(
-        primary ? ExpressiveShape.full : ExpressiveShape.large,
-      ),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: primary ? 48 : 40),
+          constraints: const BoxConstraints(minHeight: 32),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             child: Row(
               children: [
                 Icon(
                   icon,
-                  size: primary
-                      ? ExpressiveIconSize.medium
-                      : ExpressiveIconSize.small,
+                  size: ExpressiveIconSize.small,
                   color: primary || selected
                       ? foreground
                       : scheme.onSurfaceVariant,
                 ),
-                const SizedBox(width: ExpressiveSpacing.medium),
+                const SizedBox(width: ExpressiveSpacing.small),
                 Expanded(
                   child: Text(
                     label,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge?.copyWith(
+                    style: theme.textTheme.labelMedium?.copyWith(
                       fontWeight: primary || selected
                           ? FontWeight.w700
                           : FontWeight.w500,
@@ -2227,14 +2196,14 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
         onSecondaryTapDown: (d) => _openContextMenu(d.globalPosition),
         child: Material(
           color: _hovered ? scheme.surfaceContainerLow : Colors.transparent,
-          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          borderRadius: const BorderRadius.all(Radius.circular(6)),
           animationDuration: _motionDuration(context),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: widget.onToggleExpand,
             child: Container(
-              constraints: const BoxConstraints(minHeight: 40),
-              padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+              constraints: const BoxConstraints(minHeight: 32),
+              padding: const EdgeInsets.fromLTRB(8, 3, 6, 3),
               child: Row(
                 children: [
                   AnimatedRotation(
@@ -2273,7 +2242,7 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
                       builder: (btnCtx) => Tooltip(
                         message: 'Project actions',
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(999),
+                          borderRadius: BorderRadius.circular(6),
                           onTap: () {
                             final box = btnCtx.findRenderObject() as RenderBox?;
                             if (box != null) {
@@ -2284,8 +2253,8 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
                             }
                           },
                           child: SizedBox(
-                            width: 28,
-                            height: 28,
+                            width: 26,
+                            height: 26,
                             child: Icon(
                               Icons.more_vert_rounded,
                               size: ExpressiveIconSize.inline,
@@ -2298,33 +2267,25 @@ class _SidebarProjectRowState extends State<_SidebarProjectRow> {
                     const SizedBox(width: 2),
                     Tooltip(
                       message: 'New Conversation in Project',
-                      child: Material(
-                        color: scheme.surfaceContainerHigh,
-                        shape: const CircleBorder(),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: widget.onNewConversation,
-                          child: SizedBox(
-                            width: 28,
-                            height: 28,
-                            child: Icon(
-                              Icons.add_rounded,
-                              size: ExpressiveIconSize.inline,
-                              color: scheme.onSurface,
-                            ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: widget.onNewConversation,
+                        child: SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: Icon(
+                            Icons.add_rounded,
+                            size: ExpressiveIconSize.inline,
+                            color: scheme.onSurfaceVariant,
                           ),
                         ),
                       ),
                     ),
                   ] else if (widget.conversationCount > 0) ...[
-                    Container(
+                    Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
                         vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(999),
                       ),
                       child: Text(
                         '${widget.conversationCount}',
@@ -2478,6 +2439,9 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final secondary = widget.selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -2490,17 +2454,17 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
             color: widget.selected
                 ? scheme.secondaryContainer
                 : (_hovered ? scheme.surfaceContainerLow : Colors.transparent),
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+            borderRadius: const BorderRadius.all(Radius.circular(6)),
             animationDuration: _motionDuration(context),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.onTap,
               onDoubleTap: widget.onRename,
               child: Container(
-                constraints: const BoxConstraints(minHeight: 40),
+                constraints: const BoxConstraints(minHeight: 32),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
-                  vertical: 6,
+                  vertical: 3,
                 ),
                 child: Row(
                   children: [
@@ -2508,7 +2472,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                       Icon(
                         Icons.push_pin_rounded,
                         size: 12,
-                        color: scheme.primary,
+                        color: widget.selected ? secondary : scheme.primary,
                       ),
                       const SizedBox(width: 6),
                     ],
@@ -2536,7 +2500,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                             Icon(
                               Icons.cloud_outlined,
                               size: 13,
-                              color: scheme.onSurfaceVariant,
+                              color: secondary,
                             ),
                           ],
                         ],
@@ -2548,7 +2512,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                         builder: (btnCtx) => Tooltip(
                           message: 'Conversation actions',
                           child: InkWell(
-                            borderRadius: BorderRadius.circular(999),
+                            borderRadius: BorderRadius.circular(6),
                             onTap: () {
                               final box =
                                   btnCtx.findRenderObject() as RenderBox?;
@@ -2560,12 +2524,12 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                               }
                             },
                             child: SizedBox(
-                              width: 28,
-                              height: 28,
+                              width: 26,
+                              height: 26,
                               child: Icon(
                                 Icons.more_vert_rounded,
                                 size: 15,
-                                color: scheme.onSurfaceVariant,
+                                color: secondary,
                               ),
                             ),
                           ),
@@ -2583,7 +2547,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: widget.item.isRunning
-                                ? scheme.primary
+                                ? (widget.selected ? secondary : scheme.primary)
                                 : AppTheme.orange(context),
                           ),
                         ),
@@ -2592,9 +2556,7 @@ class _SidebarConversationTileState extends State<_SidebarConversationTile> {
                       Text(
                         widget.item.shortAgeLabel,
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: widget.selected
-                              ? scheme.onSecondaryContainer
-                              : scheme.onSurfaceVariant,
+                          color: secondary,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
