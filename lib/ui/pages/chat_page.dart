@@ -12,7 +12,7 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
-import '../theme.dart' show kCodeFontFamily;
+import '../theme.dart' show agyFieldDecoration, kCodeFontFamily;
 import '../widgets/agy_animated_size.dart';
 import '../widgets/agy_search_field.dart';
 import '../widgets/chat_composer_shortcuts.dart';
@@ -1484,6 +1484,9 @@ class _ChatPageState extends State<ChatPage> {
     var text = step.text;
     final updated = await showDialog<String>(
       context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (dCtx) => AlertDialog(
         title: const Text('Edit & Resend Message'),
         content: SizedBox(
@@ -1494,7 +1497,10 @@ class _ChatPageState extends State<ChatPage> {
             autofocus: true,
             minLines: 2,
             maxLines: 8,
-            decoration: const InputDecoration(hintText: 'Edit your message…'),
+            decoration: agyFieldDecoration(
+              dCtx,
+              hintText: 'Edit your message…',
+            ),
           ),
         ),
         actions: [
@@ -1530,6 +1536,9 @@ class _ChatPageState extends State<ChatPage> {
     try {
       updated = await showDialog<String>(
         context: context,
+        animationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
         builder: (dCtx) => AlertDialog(
           title: const Text('Edit Queued Message'),
           content: SizedBox(
@@ -1540,6 +1549,10 @@ class _ChatPageState extends State<ChatPage> {
               autofocus: true,
               minLines: 2,
               maxLines: 6,
+              decoration: agyFieldDecoration(
+                dCtx,
+                hintText: 'Edit queued message…',
+              ),
             ),
           ),
           actions: [
@@ -1567,6 +1580,9 @@ class _ChatPageState extends State<ChatPage> {
     final conversation = ctrl.activeCascadeId;
     final confirmed = await showDialog<bool>(
       context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (ctx) => AlertDialog(
         title: const Text('Revert conversation?'),
         content: const Text(
