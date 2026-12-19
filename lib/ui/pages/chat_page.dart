@@ -1207,8 +1207,9 @@ class _ChatPageState extends State<ChatPage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact =
-            constraints.maxWidth < 480 || constraints.maxHeight < 360;
+        final scaler = MediaQuery.textScalerOf(context);
+        final compact = constraints.maxWidth < scaler.scale(480) ||
+            constraints.maxHeight < scaler.scale(360);
         final emblemSize = compact ? 64.0 : 80.0;
         final starting = ctrl.serverStatus.isStarting;
         final running = ctrl.serverStatus.isRunning;
