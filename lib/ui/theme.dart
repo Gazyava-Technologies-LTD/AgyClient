@@ -30,13 +30,16 @@ ThemeData buildAgyTheme({
   );
   final scheme = _refineSurfaceHierarchy(raw, brightness);
 
-  final textTheme = buildExpressiveTextTheme(brightness);
+  final textTheme = buildExpressiveTextTheme(brightness).apply(
+    fontFamily: 'Google Sans',
+  );
   final components = buildExpressiveComponentThemes(scheme);
 
   return ThemeData(
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
+    fontFamily: 'Google Sans',
     textTheme: textTheme,
     scaffoldBackgroundColor: scheme.surfaceContainerLowest,
     dividerColor: scheme.outlineVariant.withValues(alpha: 0.45),

@@ -1147,8 +1147,8 @@ class _LatexNodeView extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final baseStyle = TextStyle(
-      fontFamily: 'Cambria Math',
-      fontFamilyFallback: const ['Georgia', 'Times New Roman', 'Segoe UI'],
+      fontFamily: 'Noto Sans Math',
+      fontFamilyFallback: const ['Google Sans'],
       fontSize: size,
       height: 1.2,
       color: scheme.onSurface,

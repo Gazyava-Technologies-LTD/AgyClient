@@ -27,3 +27,21 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/fonts/googlesans-OFL.txt
+    - assets/fonts/robotomono-OFL.txt
+    - assets/fonts/notosansmath-OFL.txt
+  fonts:
+    - family: Google Sans
+      fonts:
+        - asset: assets/fonts/GoogleSans.ttf
+        - asset: assets/fonts/GoogleSans-Italic.ttf
+          style: italic
+    - family: Roboto Mono
+      fonts:
+        - asset: assets/fonts/RobotoMono.ttf
+        - asset: assets/fonts/RobotoMono-Italic.ttf
+          style: italic
+    - family: Noto Sans Math
+      fonts:
+        - asset: assets/fonts/NotoSansMath-Regular.ttf
