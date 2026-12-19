@@ -55,6 +55,7 @@ class _InspectorFilesTab extends StatelessWidget {
               onChanged: (_) => state._update(state._resetWorkspaceSearch),
               onSubmitted: (q) => state._runWorkspaceSearch(ctrl, q),
               style: Theme.of(context).textTheme.bodySmall,
+              textAlignVertical: TextAlignVertical.center,
               decoration: InputDecoration(
                 hintText: state._workspaceGrepMode
                     ? 'Grep text across workspace…'

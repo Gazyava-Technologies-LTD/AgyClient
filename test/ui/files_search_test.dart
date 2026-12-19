@@ -51,22 +51,34 @@ class _FilesController extends AgyController {
       lastOpen = super.openFile(uri, recordHistory: recordHistory);
 }
 
-Future<void> _pumpFiles(WidgetTester tester, AgyController controller) =>
-    tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ListenableBuilder(
-            listenable: controller,
-            builder: (context, child) => InspectorPanel(
-              controller: controller,
-              activeTab: InspectorTab.files,
-              onTabChanged: (_) {},
-              onClose: () {},
-            ),
+Future<void> _pumpFiles(
+  WidgetTester tester,
+  AgyController controller, {
+  double width = double.infinity,
+  double textScale = 1,
+}) => tester.pumpWidget(
+  MaterialApp(
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
+    ),
+    home: Scaffold(
+      body: SizedBox(
+        width: width,
+        child: ListenableBuilder(
+          listenable: controller,
+          builder: (context, child) => InspectorPanel(
+            controller: controller,
+            activeTab: InspectorTab.files,
+            onTabChanged: (_) {},
+            onClose: () {},
           ),
         ),
       ),
-    );
+    ),
+  ),
+);
 
 Finder _field(String hint) => find.byWidgetPredicate(
   (widget) => widget is TextField && widget.decoration?.hintText == hint,
@@ -83,6 +95,40 @@ void main() {
     expect(editor.text, '\n\nhello');
     expect(editor.selection.baseOffset, 1);
   });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('Workspace search aligns text at ${scale}x', (tester) async {
+      final controller = _FilesController();
+      addTearDown(controller.dispose);
+      await _pumpFiles(tester, controller, width: 340, textScale: scale);
+
+      const hint = 'Search workspace files…';
+      final field = _field(hint);
+      final icon = find.descendant(
+        of: field,
+        matching: find.byIcon(Icons.search_rounded),
+      );
+      final editable = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      double centerY(Finder finder) => tester.getCenter(finder).dy;
+
+      expect(centerY(find.text(hint)), closeTo(centerY(icon), 1));
+
+      await tester.enterText(field, 'notes');
+      await tester.pumpAndSettle();
+      final input = tester.widget<EditableText>(editable);
+      expect(input.focusNode.hasFocus, isTrue);
+      expect(centerY(editable), closeTo(centerY(icon), 1));
+
+      tester.testTextInput.enterText('');
+      await tester.pumpAndSettle();
+      expect(input.focusNode.hasFocus, isTrue);
+      expect(centerY(find.text(hint)), closeTo(centerY(icon), 1));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Filename search shows and opens the latest workspace results', (
     tester,
