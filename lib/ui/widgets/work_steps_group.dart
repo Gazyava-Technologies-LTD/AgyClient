@@ -6,7 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models.dart';
 import '../theme.dart' show kCodeFontFamily;
-import 'code_syntax.dart';
+import 'code_syntax.dart' show diffAddedForeground, diffRemovedForeground;
+import 'file_icon.dart';
 
 /// Compact, Antigravity 2.0 1:1 collapsible group of intermediate agent work
 /// steps (`Worked for Xs ⌄` / `Explored N files, edited M files, ran K commands`).
@@ -554,11 +555,9 @@ class _CompactStepHeader extends StatelessWidget {
 
     final (primaryLabel, secondaryLabel) = _labels(hasCommandSummary);
 
-    final fileBadge =
-        (step.kind == ChatStepKind.viewFile ||
-            step.kind == ChatStepKind.codeAction)
-        ? fileTypeBadge(step.text, scheme)
-        : null;
+    final isFileStep =
+        step.kind == ChatStepKind.viewFile ||
+        step.kind == ChatStepKind.codeAction;
     return Row(
       children: [
         if (step.isRunning) ...[
@@ -571,7 +570,7 @@ class _CompactStepHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-        ] else if (fileBadge == null &&
+        ] else if (!isFileStep &&
             step.kind != ChatStepKind.runCommand) ...[
           Icon(
             icon,
@@ -595,9 +594,9 @@ class _CompactStepHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (fileBadge != null) ...[
+          if (isFileStep) ...[
             const SizedBox(width: 6),
-            Icon(fileBadge.icon, size: 13.5, color: fileBadge.color),
+            AgyFileIcon(step.fileUri ?? step.text, size: 13.5),
           ],
           if (secondaryLabel.isNotEmpty) const SizedBox(width: 5),
         ],

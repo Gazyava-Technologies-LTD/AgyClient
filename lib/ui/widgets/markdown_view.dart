@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/agy_controller.dart' show launchSafeExternalUri;
 import '../theme.dart' show kCodeFontFamily;
 import 'code_syntax.dart';
+import 'file_icon.dart';
 import 'rich_renderers.dart';
 
 final LinkedHashMap<String, List<_MdBlock>> _mdBlockCache =
@@ -402,7 +403,6 @@ class AgyMarkdownView extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final isFile = target.startsWith('file://');
-    final fileBadge = isFile ? _fileIconFor(label, target) : null;
 
     return WidgetSpan(
       alignment: PlaceholderAlignment.middle,
@@ -418,12 +418,8 @@ class AgyMarkdownView extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (fileBadge != null) ...[
-                    Icon(
-                      fileBadge.$1,
-                      size: 13.5,
-                      color: fileBadge.$2,
-                    ),
+                  if (isFile) ...[
+                    AgyFileIcon(target, size: 13.5),
                     const SizedBox(width: 3.5),
                   ],
                   Flexible(
@@ -454,34 +450,6 @@ class AgyMarkdownView extends StatelessWidget {
   Future<void> _handleLinkTap(String target) =>
       launchSafeMarkdownLink(target, onOpenFile: onOpenFile);
 
-  (IconData, Color) _fileIconFor(String label, String target) {
-    final lower = '${label.toLowerCase()} ${target.toLowerCase()}';
-    if (lower.contains('.rs')) {
-      return (Icons.settings_suggest_rounded, const Color(0xFFDEA584));
-    }
-    if (lower.contains('.dart')) {
-      return (Icons.flutter_dash_rounded, const Color(0xFF40C4FF));
-    }
-    if (lower.contains('.py')) {
-      return (Icons.code_rounded, const Color(0xFF81C784));
-    }
-    if (lower.contains('.ts') || lower.contains('.tsx')) {
-      return (Icons.code_rounded, const Color(0xFF64B5F6));
-    }
-    if (lower.contains('.js') || lower.contains('.jsx')) {
-      return (Icons.code_rounded, const Color(0xFFFFD54F));
-    }
-    if (lower.contains('.json') || lower.contains('.yaml') || lower.contains('.yml') || lower.contains('.toml')) {
-      return (Icons.data_object_rounded, const Color(0xFFFFB74D));
-    }
-    if (lower.contains('.md')) {
-      return (Icons.article_outlined, const Color(0xFFCE93D8));
-    }
-    if (lower.contains('.exe') || lower.contains('.dll') || lower.contains('.so')) {
-      return (Icons.memory_rounded, const Color(0xFF90A4AE));
-    }
-    return (Icons.description_outlined, const Color(0xFF90CAF9));
-  }
 }
 
 enum _MdKind { paragraph, heading, code, math, image, listItem, quote, divider, table }
