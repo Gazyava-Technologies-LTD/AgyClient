@@ -18,20 +18,16 @@ class _InspectorGitTab extends StatelessWidget {
 
   Widget _buildContent(BuildContext context) {
     final vcs = ctrl.vcsState;
-    final generation = ctrl.workspaceGeneration;
-    final workspace = ctrl.settings.activeWorkspaceUri;
-    bool isCurrent() =>
-        state.mounted &&
-        identical(state.widget.controller, ctrl) &&
-        generation == ctrl.workspaceGeneration &&
-        workspace == ctrl.settings.activeWorkspaceUri;
+    final scope = state._gitScope!;
+    if (!scope.matches(ctrl)) return const SizedBox.shrink();
     if (vcs.repoPath.isNotEmpty &&
         !state._gitMetaRequested &&
         !state._gitBusy) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (isCurrent() && !state._gitMetaRequested && !state._gitBusy) {
-          state._gitMetaRequested = true;
-          state._refreshGitMeta(ctrl);
+        if (state._isGitScopeCurrent(scope) &&
+            !state._gitMetaRequested &&
+            !state._gitBusy) {
+          state._refreshGitMeta(scope);
         }
       });
     }
@@ -39,30 +35,25 @@ class _InspectorGitTab extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
       children: [
-        _branchSelector(context, vcs, isCurrent),
+        _branchSelector(context, vcs, scope),
         if (vcs.currentRef.isNotEmpty) ...[
           const SizedBox(height: 4),
-          _remoteActions(context, isCurrent),
+          _remoteActions(context, scope),
         ],
         const SizedBox(height: 8),
-        ..._commitControls(context, isCurrent),
+        ..._commitControls(context, scope),
         if (state._gitInlineDiffPath != null) ...[
           const SizedBox(height: 10),
           _inlineDiff(context),
         ],
-        ..._changedFiles(context, vcs, isCurrent),
+        ..._changedFiles(context, vcs, scope),
         if (state._gitCommits.isNotEmpty) ..._recentCommits(context),
-        if (vcs.repoPath.isNotEmpty)
-          ..._worktreeSection(context, vcs, isCurrent),
+        if (vcs.repoPath.isNotEmpty) ..._worktreeSection(context, vcs, scope),
       ],
     );
   }
 
-  Widget _branchSelector(
-    BuildContext context,
-    VcsState vcs,
-    bool Function() isCurrent,
-  ) {
+  Widget _branchSelector(BuildContext context, VcsState vcs, _GitScope scope) {
     final scheme = Theme.of(context).colorScheme;
     return Row(
       spacing: 8,
@@ -79,19 +70,19 @@ class _InspectorGitTab extends StatelessWidget {
             enabled: vcs.currentRef.isNotEmpty && !state._gitBusy,
             onSelected: (val) async {
               if (!context.mounted ||
-                  !isCurrent() ||
+                  !state._isGitScopeCurrent(scope) ||
                   state._gitBusy ||
                   ctrl.vcsState.currentRef.isEmpty) {
                 return;
               }
               if (val == '__create__') {
-                await state._showCreateBranchDialog(context, ctrl);
+                await state._showCreateBranchDialog(context, scope);
               } else {
                 await state._runGitAction(
                   context,
-                  ctrl,
+                  scope,
                   'Checkout $val',
-                  () => ctrl.gitCheckoutBranch(val),
+                  (_) => ctrl.gitCheckoutBranch(val),
                 );
               }
             },
@@ -179,7 +170,26 @@ class _InspectorGitTab extends StatelessWidget {
     );
   }
 
-  Widget _remoteActions(BuildContext context, bool Function() isCurrent) {
+  Widget _remoteActions(BuildContext context, _GitScope scope) {
+    Widget action(
+      IconData icon,
+      String label,
+      Future<({bool ok, String output})> Function() run, {
+      String? resultLabel,
+    }) => ActionChip(
+      visualDensity: VisualDensity.compact,
+      avatar: Icon(icon, size: 14),
+      label: Text(label),
+      onPressed: state._gitBusy
+          ? null
+          : () => state._runGitAction(
+              context,
+              scope,
+              resultLabel ?? label,
+              (_) => run(),
+            ),
+    );
+
     return ChipTheme(
       data: ChipTheme.of(context).copyWith(
         labelStyle: Theme.of(context).textTheme.labelMedium,
@@ -189,85 +199,23 @@ class _InspectorGitTab extends StatelessWidget {
         spacing: 6,
         runSpacing: 6,
         children: [
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            avatar: const Icon(Icons.sync_rounded, size: 14),
-            label: const Text('Fetch'),
-            onPressed: state._gitBusy
-                ? null
-                : () {
-                    if (isCurrent()) {
-                      state._runGitAction(context, ctrl, 'Fetch', ctrl.gitFetch);
-                    }
-                  },
-          ),
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            avatar: const Icon(Icons.download_rounded, size: 14),
-            label: const Text('Pull'),
-            onPressed: state._gitBusy
-                ? null
-                : () {
-                    if (isCurrent()) {
-                      state._runGitAction(context, ctrl, 'Pull', ctrl.gitPull);
-                    }
-                  },
-          ),
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            avatar: const Icon(Icons.upload_rounded, size: 14),
-            label: const Text('Push'),
-            onPressed: state._gitBusy
-                ? null
-                : () {
-                    if (isCurrent()) {
-                      state._runGitAction(context, ctrl, 'Push', ctrl.gitPush);
-                    }
-                  },
-          ),
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            avatar: const Icon(Icons.inventory_2_outlined, size: 14),
-            label: const Text('Stash'),
-            onPressed: state._gitBusy
-                ? null
-                : () {
-                    if (isCurrent()) {
-                      state._runGitAction(
-                        context,
-                        ctrl,
-                        'Stash',
-                        ctrl.gitStashPush,
-                      );
-                    }
-                  },
-          ),
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            avatar: const Icon(Icons.unarchive_outlined, size: 14),
-            label: const Text('Pop'),
-            onPressed: state._gitBusy
-                ? null
-                : () {
-                    if (isCurrent()) {
-                      state._runGitAction(
-                        context,
-                        ctrl,
-                        'Stash pop',
-                        ctrl.gitStashPop,
-                      );
-                    }
-                  },
+          action(Icons.sync_rounded, 'Fetch', ctrl.gitFetch),
+          action(Icons.download_rounded, 'Pull', ctrl.gitPull),
+          action(Icons.upload_rounded, 'Push', ctrl.gitPush),
+          action(Icons.inventory_2_outlined, 'Stash', ctrl.gitStashPush),
+          action(
+            Icons.unarchive_outlined,
+            'Pop',
+            ctrl.gitStashPop,
+            resultLabel: 'Stash pop',
           ),
         ],
       ),
     );
   }
 
-  List<Widget> _commitControls(
-    BuildContext context,
-    bool Function() isCurrent,
-  ) {
+  List<Widget> _commitControls(BuildContext context, _GitScope scope) {
+    final canSubmit = ctrl.serverStatus.isRunning && !state._gitBusy;
     return [
       TextField(
         controller: state._commitCtrl,
@@ -281,77 +229,65 @@ class _InspectorGitTab extends StatelessWidget {
       Row(
         children: [
           Expanded(
-            child: FilledButton(
-              onPressed: ctrl.serverStatus.isRunning && !state._gitBusy
-                  ? () async {
-                      if (!isCurrent() || state._gitBusy) return;
-                      final message = state._commitCtrl.text;
-                      state._update(() => state._gitBusy = true);
-                      var ok = false;
-                      String? err;
-                      try {
-                        ok = await ctrl.gitCommit(message);
-                        if (!ok) {
-                          err = ctrl.lastError ?? 'Commit failed';
-                        }
-                      } catch (e) {
-                        err = e.toString();
-                      } finally {
-                        if (state.mounted) {
-                          state._update(() => state._gitBusy = false);
-                        }
-                      }
-                      if (!isCurrent()) return;
-                      if (ok) {
-                        if (state._commitCtrl.text == message) {
-                          state._commitCtrl.clear();
-                        }
-                        await state._refreshGitMeta(ctrl);
-                      } else if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Commit failed: ${err ?? 'unknown error'}',
-                            ),
-                            duration: const Duration(seconds: 3),
-                          ),
-                        );
-                      }
-                    }
-                  : null,
-              child: const Text('Commit'),
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: state._commitCtrl,
+              builder: (context, value, _) => FilledButton(
+                onPressed: canSubmit && value.text.trim().isNotEmpty
+                    ? () => _commit(context, scope)
+                    : null,
+                child: const Text('Commit'),
+              ),
             ),
           ),
           const SizedBox(width: 8),
           IconButton(
             tooltip: 'Generate commit message',
-            onPressed: ctrl.serverStatus.isRunning && !state._gitBusy
-                ? () async {
-                    if (!isCurrent() || state._gitBusy) return;
-                    final draft = state._commitCtrl.text;
-                    state._update(() => state._gitBusy = true);
-                    try {
-                      final msg = await ctrl.generateCommitMessage();
-                      if (isCurrent() &&
-                          state._commitCtrl.text == draft &&
-                          msg != null &&
-                          msg.isNotEmpty) {
-                        state._commitCtrl.text = msg;
-                      }
-                    } catch (e) {
-                      reportCaughtError('GEN_COMMIT_MSG', e);
-                    } finally {
-                      if (state.mounted) {
-                        state._update(() => state._gitBusy = false);
-                      }
-                    }
-                  }
-                : null,
+            onPressed: canSubmit ? () => _generateCommitMessage(scope) : null,
             icon: const Icon(Icons.auto_awesome_rounded, size: 18),
           ),
         ],
       ),
     ];
+  }
+
+  Future<void> _commit(BuildContext context, _GitScope scope) async {
+    final draft = state._commitCtrl.text;
+    final message = draft.trim();
+    if (message.isEmpty || !ctrl.serverStatus.isRunning) return;
+    await state._withGitAction(scope, (isCurrent) async {
+      final error = await runGitActionForFeedback(
+        ctrl,
+        'Commit',
+        () => ctrl.gitCommit(message),
+      );
+      if (!isCurrent()) return;
+      if (error == null) {
+        if (state._commitCtrl.text == draft) state._commitCtrl.clear();
+        await state._refreshGitMeta(scope);
+      } else if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error), duration: const Duration(seconds: 3)),
+        );
+      }
+    });
+  }
+
+  Future<void> _generateCommitMessage(_GitScope scope) async {
+    if (!ctrl.serverStatus.isRunning) return;
+    await state._withGitAction(scope, (isCurrent) async {
+      final draft = state._commitCtrl.text;
+      try {
+        final message = await ctrl.generateCommitMessage();
+        if (isCurrent() &&
+            state._commitCtrl.text == draft &&
+            message != null &&
+            message.isNotEmpty) {
+          state._commitCtrl.text = message;
+        }
+      } catch (error) {
+        reportCaughtError('GEN_COMMIT_MSG', error);
+      }
+    });
   }
 
   Widget _inlineDiff(BuildContext context) => SizedBox(
@@ -410,19 +346,16 @@ class _InspectorGitTab extends StatelessWidget {
   List<Widget> _changedFiles(
     BuildContext context,
     VcsState vcs,
-    bool Function() isCurrent,
+    _GitScope scope,
   ) {
     return [
-      if (vcs.stagedChanges.isNotEmpty)
-        ..._stagedFiles(context, vcs, isCurrent),
+      if (vcs.stagedChanges.isNotEmpty) ..._stagedFiles(context, vcs, scope),
       if (vcs.workingChanges.isNotEmpty) ...[
         ExpressiveSectionHeader('Changes (${vcs.workingChanges.length})'),
         _gitRows(context, [
           for (final change in vcs.workingChanges)
             _gitRow(
-              onTap: () {
-                if (isCurrent()) state._openGitInlineDiff(ctrl, vcs, change);
-              },
+              onTap: () => state._openGitInlineDiff(scope, vcs, change),
               child: Row(
                 children: [
                   Expanded(child: _changePath(context, change.path)),
@@ -431,7 +364,7 @@ class _InspectorGitTab extends StatelessWidget {
                     tooltip: 'Discard changes',
                     onPressed: state._gitBusy
                         ? null
-                        : () => _discardFile(context, vcs, change, isCurrent),
+                        : () => _discardFile(context, vcs, change, scope),
                     style: IconButton.styleFrom(
                       foregroundColor: Theme.of(context).colorScheme.error,
                     ),
@@ -440,13 +373,13 @@ class _InspectorGitTab extends StatelessWidget {
                   IconButton(
                     iconSize: 16,
                     tooltip: 'Stage',
-                    onPressed: state._gitBusy
+                    onPressed: state._gitBusy || !ctrl.serverStatus.isRunning
                         ? null
                         : () => _changeStaging(
                             context,
                             vcs,
                             change,
-                            isCurrent,
+                            scope,
                             stage: true,
                           ),
                     icon: const Icon(Icons.add_rounded),
@@ -463,14 +396,14 @@ class _InspectorGitTab extends StatelessWidget {
     BuildContext context,
     VcsState vcs,
     VcsChangeItem change,
-    bool Function() isCurrent,
+    _GitScope scope,
   ) async {
-    if (!isCurrent() || !context.mounted || state._gitBusy) return;
+    if (!context.mounted) return;
     await state._runGitAction(
       context,
-      ctrl,
+      scope,
       'Discard ${p.basename(change.path)}',
-      () => ctrl.gitDiscardFile(
+      (isCurrent) => ctrl.gitDiscardFile(
         change.path,
         snapshot: vcs,
         confirmDelete: () async {
@@ -501,28 +434,26 @@ class _InspectorGitTab extends StatelessWidget {
   List<Widget> _stagedFiles(
     BuildContext context,
     VcsState vcs,
-    bool Function() isCurrent,
+    _GitScope scope,
   ) => [
     ExpressiveSectionHeader('Staged (${vcs.stagedChanges.length})'),
     _gitRows(context, [
       for (final change in vcs.stagedChanges)
         _gitRow(
-          onTap: () {
-            if (isCurrent()) state._openGitInlineDiff(ctrl, vcs, change);
-          },
+          onTap: () => state._openGitInlineDiff(scope, vcs, change),
           child: Row(
             children: [
               Expanded(child: _changePath(context, change.path)),
               IconButton(
                 iconSize: 16,
                 tooltip: 'Unstage',
-                onPressed: state._gitBusy
+                onPressed: state._gitBusy || !ctrl.serverStatus.isRunning
                     ? null
                     : () => _changeStaging(
                         context,
                         vcs,
                         change,
-                        isCurrent,
+                        scope,
                         stage: false,
                       ),
                 icon: const Icon(Icons.remove_rounded),
@@ -537,29 +468,24 @@ class _InspectorGitTab extends StatelessWidget {
     BuildContext context,
     VcsState vcs,
     VcsChangeItem change,
-    bool Function() isCurrent, {
+    _GitScope scope, {
     required bool stage,
   }) async {
-    if (!isCurrent() || state._gitBusy) return;
-    state._update(() => state._gitBusy = true);
-    String? error;
-    try {
-      final ok = stage
-          ? await ctrl.gitStage(change.path, snapshot: vcs)
-          : await ctrl.gitUnstage(change.path, snapshot: vcs);
-      if (!ok) error = ctrl.lastError;
-    } catch (e) {
-      error = e.toString();
-    } finally {
-      if (state.mounted) state._update(() => state._gitBusy = false);
-    }
-    if (error == null || !isCurrent() || !context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('${stage ? 'Stage' : 'Unstage'} failed: $error'),
-        duration: const Duration(seconds: 3),
-      ),
-    );
+    if (!ctrl.serverStatus.isRunning) return;
+    await state._withGitAction(scope, (isCurrent) async {
+      final error = await runGitActionForFeedback(
+        ctrl,
+        stage ? 'Stage' : 'Unstage',
+        () => stage
+            ? ctrl.gitStage(change.path, snapshot: vcs)
+            : ctrl.gitUnstage(change.path, snapshot: vcs),
+      );
+      if (error != null && isCurrent() && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error), duration: const Duration(seconds: 3)),
+        );
+      }
+    });
   }
 
   Widget _gitDivider(BuildContext context) => Divider(
@@ -678,7 +604,7 @@ class _InspectorGitTab extends StatelessWidget {
   List<Widget> _worktreeSection(
     BuildContext context,
     VcsState vcs,
-    bool Function() isCurrent,
+    _GitScope scope,
   ) {
     final scheme = Theme.of(context).colorScheme;
     return [
@@ -687,7 +613,7 @@ class _InspectorGitTab extends StatelessWidget {
           if (state._worktreesRepoPath != vcs.repoPath &&
               !state._loadingWorktrees) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (isCurrent()) state._loadGitWorktrees(vcs.repoPath);
+              state._loadGitWorktrees(scope, vcs.repoPath);
             });
           }
           return Column(
@@ -699,10 +625,11 @@ class _InspectorGitTab extends StatelessWidget {
                   onPressed: state._gitBusy
                       ? null
                       : () {
-                          if (isCurrent() && !state._gitBusy) {
+                          if (state._isGitScopeCurrent(scope) &&
+                              !state._gitBusy) {
                             state._createWorktreeDialog(
                               context,
-                              ctrl,
+                              scope,
                               vcs.repoPath,
                             );
                           }
@@ -716,7 +643,9 @@ class _InspectorGitTab extends StatelessWidget {
                   for (final wt in state._worktrees)
                     _gitRow(
                       onTap: () {
-                        if (isCurrent()) ctrl.openWorkspace(wt.path);
+                        if (state._isGitScopeCurrent(scope)) {
+                          ctrl.openWorkspace(wt.path);
+                        }
                       },
                       child: Row(
                         children: [

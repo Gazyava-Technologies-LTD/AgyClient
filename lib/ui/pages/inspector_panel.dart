@@ -24,6 +24,7 @@ import '../widgets/file_icon.dart';
 import '../widgets/markdown_view.dart';
 import '../widgets/sidecar_panel.dart';
 import '../widgets/swarm_panel.dart';
+import 'git_action_feedback.dart';
 
 part 'inspector_wp10_overview.dart';
 part 'inspector_wp10_files.dart';
@@ -78,6 +79,21 @@ class _ReviewDiffCacheEntry {
 
   final _ReviewDiffSnapshot snapshot;
   ComputedDiff? diff;
+}
+
+class _GitScope {
+  _GitScope(this.controller)
+    : generation = controller.workspaceGeneration,
+      workspace = controller.settings.activeWorkspaceUri;
+
+  final AgyController controller;
+  final int generation;
+  final String? workspace;
+
+  bool matches(AgyController ctrl) =>
+      identical(controller, ctrl) &&
+      generation == ctrl.workspaceGeneration &&
+      workspace == ctrl.settings.activeWorkspaceUri;
 }
 
 /// Computes the replacement content for reverting [hunkIdx] in [target],
@@ -160,13 +176,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
   String _gitInlineDiffMod = '';
   String? _gitInlineDiffMessage;
   int _gitInlineDiffRequest = 0;
-  (AgyController, int, String?)? _gitScope;
-  bool _gitBusy = false;
+  _GitScope? _gitScope;
+  Object? _gitActionRequest;
+  bool get _gitBusy => _gitActionRequest != null;
 
   @override
   void initState() {
     super.initState();
     widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
+    widget.controller.settingsChanges.addListener(_syncScopes);
     widget.controller.conversationChanges.addListener(_syncReviewScope);
     _syncScopes();
     _syncOpenedFileIntoEditor(notify: false);
@@ -184,8 +202,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
     super.didUpdateWidget(oldWidget);
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
+      oldWidget.controller.settingsChanges.removeListener(_syncScopes);
       oldWidget.controller.conversationChanges.removeListener(_syncReviewScope);
       widget.controller.workspaceChanges.addListener(_onWorkspaceChanged);
+      widget.controller.settingsChanges.addListener(_syncScopes);
       widget.controller.conversationChanges.addListener(_syncReviewScope);
     }
     _syncScopes();
@@ -214,6 +234,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
   @override
   void dispose() {
     widget.controller.workspaceChanges.removeListener(_onWorkspaceChanged);
+    widget.controller.settingsChanges.removeListener(_syncScopes);
     widget.controller.conversationChanges.removeListener(_syncReviewScope);
     _editorCtrl.dispose();
     _editorFocusNode.dispose();
@@ -237,13 +258,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   void _syncScopes() {
     final ctrl = widget.controller;
-    final gitScope = (
-      ctrl,
-      ctrl.workspaceGeneration,
-      ctrl.settings.activeWorkspaceUri,
-    );
-    if (_gitScope != gitScope) {
-      _gitScope = gitScope;
+    if (_gitScope?.matches(ctrl) != true) {
+      _gitScope = _GitScope(ctrl);
+      _gitActionRequest = null;
       _gitInlineDiffRequest++;
       _gitInlineDiffPath = null;
       _gitCommits = const [];
@@ -262,6 +279,25 @@ class _InspectorPanelState extends State<InspectorPanel> {
       _resetWorkspaceSearch();
     }
     _syncReviewScope();
+  }
+
+  bool _isGitScopeCurrent(_GitScope scope) =>
+      mounted && identical(_gitScope, scope) && scope.matches(widget.controller);
+
+  Future<void> _withGitAction(
+    _GitScope scope,
+    Future<void> Function(bool Function() isCurrent) action,
+  ) async {
+    if (!_isGitScopeCurrent(scope) || _gitBusy) return;
+    final request = Object();
+    setState(() => _gitActionRequest = request);
+    bool isCurrent() =>
+        identical(_gitActionRequest, request) && _isGitScopeCurrent(scope);
+    try {
+      await action(isCurrent);
+    } finally {
+      if (isCurrent()) setState(() => _gitActionRequest = null);
+    }
   }
 
   void _syncReviewScope() {
@@ -1368,12 +1404,82 @@ class _InspectorPanelState extends State<InspectorPanel> {
     return turns;
   }
 
-  Future<void> _showQuickCommitDialog(BuildContext context, AgyController ctrl) async {
-    final msgCtrl = TextEditingController(text: _commitCtrl.text);
+  Future<void> _showQuickCommitDialog(
+    BuildContext context,
+    AgyController ctrl,
+  ) async {
+    final scope = _gitScope!;
+    if (!scope.matches(ctrl) || !_isGitScopeCurrent(scope) || _gitBusy) return;
+    final initialDraft = _commitCtrl.text;
+    final msgCtrl = TextEditingController(text: initialDraft);
     var generating = false;
     var committing = false;
     String? commitError;
-    final generation = ctrl.workspaceGeneration;
+
+    Future<void> generate(BuildContext dialog, StateSetter update) async {
+      if (!ctrl.serverStatus.isRunning) return;
+      await _withGitAction(scope, (isCurrent) async {
+        final draft = msgCtrl.text;
+        update(() {
+          generating = true;
+          commitError = null;
+        });
+        try {
+          final generated = await ctrl.generateCommitMessage();
+          if (isCurrent() &&
+              dialog.mounted &&
+              msgCtrl.text == draft &&
+              generated != null &&
+              generated.isNotEmpty) {
+            msgCtrl.text = generated;
+          }
+        } catch (error) {
+          reportCaughtError('GEN_COMMIT_MSG', error);
+          if (isCurrent() && dialog.mounted) {
+            commitError = 'Could not generate commit message: $error';
+          }
+        } finally {
+          if (dialog.mounted) update(() => generating = false);
+        }
+      });
+    }
+
+    Future<void> commit(BuildContext dialog, StateSetter update) async {
+      if (!_isGitScopeCurrent(scope)) {
+        Navigator.of(dialog).pop();
+        return;
+      }
+      final message = msgCtrl.text.trim();
+      if (message.isEmpty || !ctrl.serverStatus.isRunning) return;
+      await _withGitAction(scope, (isCurrent) async {
+        update(() {
+          committing = true;
+          commitError = null;
+        });
+        try {
+          final error = await runGitActionForFeedback(
+            ctrl,
+            'Commit',
+            () => ctrl.gitCommit(message),
+          );
+          if (!isCurrent() || !dialog.mounted) return;
+          if (error != null) {
+            commitError = error;
+            return;
+          }
+          if (_commitCtrl.text == initialDraft) _commitCtrl.clear();
+          Navigator.of(dialog).pop();
+          try {
+            await ctrl.refreshActiveDiffs();
+          } catch (error) {
+            reportCaughtError('DIFFS', error);
+          }
+        } finally {
+          if (dialog.mounted) update(() => committing = false);
+        }
+      });
+    }
+
     await showManagedDialog<void>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
@@ -1408,36 +1514,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     child: TextButton.icon(
                       onPressed: generating || committing
                           ? null
-                          : () async {
-                              setDialogState(() {
-                                generating = true;
-                                commitError = null;
-                              });
-                              String? generated;
-                              String? genError;
-                              try {
-                                generated = await ctrl.generateCommitMessage();
-                              } catch (e) {
-                                reportCaughtError('GEN_COMMIT_MSG', e);
-                                genError = 'Could not generate commit message: $e';
-                              } finally {
-                                if (dialogCtx.mounted) {
-                                  setDialogState(() {
-                                    generating = false;
-                                    if (genError != null) {
-                                      commitError = genError;
-                                    } else if (generated != null &&
-                                        generated.isNotEmpty) {
-                                      msgCtrl.text = generated;
-                                    }
-                                  });
-                                }
-                              }
-                            },
+                          : () => generate(dialogCtx, setDialogState),
                       icon: generating
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
+                          ? const SizedBox.square(
+                              dimension: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.auto_awesome_outlined, size: 16),
@@ -1459,53 +1539,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ),
             actions: [
               TextButton(
-                onPressed: committing ? null : () => Navigator.of(dialogCtx).pop(),
+                onPressed: committing
+                    ? null
+                    : () => Navigator.of(dialogCtx).pop(),
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: committing
+                onPressed: generating || committing
                     ? null
-                    : () async {
-                        if (generation != ctrl.workspaceGeneration) {
-                          Navigator.of(dialogCtx).pop();
-                          return;
-                        }
-                        final text = msgCtrl.text.trim();
-                        if (text.isEmpty) return;
-                        setDialogState(() {
-                          committing = true;
-                          commitError = null;
-                        });
-                        var ok = false;
-                        String? err;
-                        try {
-                          ok = await ctrl.gitCommit(text);
-                          if (!ok) {
-                            err = ctrl.lastError ?? 'Commit failed';
-                          }
-                        } catch (e) {
-                          err = e.toString();
-                        } finally {
-                          if (dialogCtx.mounted) {
-                            setDialogState(() {
-                              committing = false;
-                              commitError = ok ? null : err;
-                            });
-                          }
-                        }
-                        if (!ok || !mounted || !dialogCtx.mounted) return;
-                        _commitCtrl.clear();
-                        Navigator.of(dialogCtx).pop();
-                        try {
-                          await ctrl.refreshActiveDiffs();
-                        } catch (e) {
-                          reportCaughtError('DIFFS', e);
-                        }
-                      },
+                    : () => commit(dialogCtx, setDialogState),
                 child: committing
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
+                    ? const SizedBox.square(
+                        dimension: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Text('Commit'),
@@ -1518,9 +1563,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
     msgCtrl.dispose();
   }
 
-  Future<void> _loadGitWorktrees(String repoPath, {bool force = false}) async {
-    if (repoPath.isEmpty || _loadingWorktrees) return;
-    if (!force && _worktreesRepoPath == repoPath) return;
+  Future<void> _loadGitWorktrees(
+    _GitScope scope,
+    String repoPath, {
+    bool force = false,
+  }) async {
+    if (!_isGitScopeCurrent(scope) ||
+        repoPath.isEmpty ||
+        repoPath != scope.controller.vcsState.repoPath ||
+        (!force && (_loadingWorktrees || _worktreesRepoPath == repoPath))) {
+      return;
+    }
     final request = ++_worktreesRequest;
     _worktreesRepoPath = repoPath;
     _loadingWorktrees = true;
@@ -1530,7 +1583,12 @@ class _InspectorPanelState extends State<InspectorPanel> {
         ['worktree', 'list', '--porcelain'],
         workingDirectory: fileUriToPath(repoPath),
       );
-      if (res.exitCode != 0 || !mounted || request != _worktreesRequest) return;
+      if (res.exitCode != 0 ||
+          !_isGitScopeCurrent(scope) ||
+          request != _worktreesRequest ||
+          repoPath != scope.controller.vcsState.repoPath) {
+        return;
+      }
       final parsed = <({String path, String branch})>[];
       String? curPath;
       String curBranch = '';
@@ -1554,9 +1612,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
       if (curPath != null) {
         parsed.add((path: curPath, branch: curBranch));
       }
-      if (mounted) {
-        setState(() => _worktrees = parsed);
-      }
+      setState(() => _worktrees = parsed);
     } catch (e) {
       reportCaughtError('GIT_WORKTREES', e, null, 'DEBUG');
     } finally {
@@ -1566,11 +1622,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   Future<void> _createWorktreeDialog(
     BuildContext context,
-    AgyController ctrl,
+    _GitScope scope,
     String repoPath,
   ) async {
+    final ctrl = scope.controller;
+    if (!_isGitScopeCurrent(scope) ||
+        _gitBusy ||
+        ctrl.vcsState.repoPath != repoPath) {
+      return;
+    }
     final branchCtrl = TextEditingController();
-    final generation = ctrl.workspaceGeneration;
     final branch = await showManagedDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1597,114 +1658,111 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
     );
     branchCtrl.dispose();
-    if (!mounted || generation != ctrl.workspaceGeneration || branch == null || branch.isEmpty) {
+    if (!context.mounted ||
+        !_isGitScopeCurrent(scope) ||
+        branch == null ||
+        branch.isEmpty ||
+        ctrl.vcsState.repoPath != repoPath) {
       return;
     }
     final root = fileUriToPath(repoPath);
     final safeDir = branch.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final targetDir = p.join(
-      p.dirname(root),
-      '${p.basename(root)}-$safeDir',
-    );
-    try {
-      final res = await Process.run(
-        'git',
-        ['worktree', 'add', '-b', branch, targetDir],
-        workingDirectory: root,
-      );
-      if (res.exitCode == 0) {
-        if (!mounted || generation != ctrl.workspaceGeneration) return;
-        await _loadGitWorktrees(repoPath, force: true);
-        if (mounted && generation == ctrl.workspaceGeneration) {
-          await ctrl.openWorkspace(targetDir);
+    final targetDir = p.join(p.dirname(root), '${p.basename(root)}-$safeDir');
+    await _withGitAction(scope, (isCurrent) async {
+      bool isCurrentRepo() =>
+          isCurrent() && ctrl.vcsState.repoPath == repoPath;
+      String error;
+      try {
+        final result = await Process.run(
+          'git',
+          ['worktree', 'add', '-b', branch, targetDir],
+          workingDirectory: root,
+        );
+        if (!isCurrentRepo()) return;
+        if (result.exitCode == 0) {
+          await _loadGitWorktrees(scope, repoPath, force: true);
+          if (isCurrentRepo()) await ctrl.openWorkspace(targetDir);
+          return;
         }
-      } else if (context.mounted) {
+        error = result.stderr.toString().trim();
+      } catch (exception) {
+        error = exception.toString();
+      }
+      if (isCurrentRepo() && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('git worktree failed: ${res.stderr}')),
+          SnackBar(content: Text('git worktree failed: $error')),
         );
       }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('git worktree failed: $e')),
-        );
-      }
-    }
+    });
   }
 
-  Future<void> _refreshGitMeta(AgyController ctrl) async {
-    final generation = ctrl.workspaceGeneration;
+  Future<void> _refreshGitMeta(_GitScope scope) async {
+    if (!_isGitScopeCurrent(scope)) return;
+    _gitMetaRequested = true;
     final request = ++_gitMetaRequest;
-    final branches = await ctrl.gitListBranches();
-    if (!mounted || ctrl != widget.controller || generation != ctrl.workspaceGeneration ||
-        request != _gitMetaRequest) {
-      return;
+    final ctrl = scope.controller;
+
+    bool isCurrent() =>
+        _isGitScopeCurrent(scope) && request == _gitMetaRequest;
+    try {
+      final branches = await ctrl.gitListBranches();
+      if (!isCurrent()) return;
+      final commits = await ctrl.gitLog(limit: 12);
+      if (!isCurrent()) return;
+      setState(() {
+        _gitBranches = branches;
+        _gitCommits = commits;
+      });
+    } catch (error) {
+      reportCaughtError('GIT_META', error, null, 'DEBUG');
     }
-    final commits = await ctrl.gitLog(limit: 12);
-    if (!mounted || ctrl != widget.controller || generation != ctrl.workspaceGeneration ||
-        request != _gitMetaRequest) {
-      return;
-    }
-    setState(() {
-      _gitBranches = branches;
-      _gitCommits = commits;
-    });
   }
 
   Future<void> _runGitAction(
     BuildContext context,
-    AgyController ctrl,
+    _GitScope scope,
     String label,
-    Future<({bool ok, String output})> Function() fn,
-  ) async {
-    if (_gitBusy) return;
-    final generation = ctrl.workspaceGeneration;
-    final workspace = ctrl.settings.activeWorkspaceUri;
-    bool isCurrent() =>
-        mounted &&
-        identical(widget.controller, ctrl) &&
-        generation == ctrl.workspaceGeneration &&
-        workspace == ctrl.settings.activeWorkspaceUri;
-    setState(() => _gitBusy = true);
-    ({bool ok, String output}) res;
+    Future<({bool ok, String output})> Function(bool Function() isCurrent) run,
+  ) => _withGitAction(scope, (isCurrent) async {
+    ({bool ok, String output}) result;
     try {
-      res = await fn();
-    } catch (e) {
-      res = (ok: false, output: e.toString());
+      result = await run(isCurrent);
+    } catch (error) {
+      result = (ok: false, output: error.toString());
     }
-    if (!mounted) return;
-    setState(() => _gitBusy = false);
     if (!isCurrent()) return;
-    await _refreshGitMeta(ctrl);
+    await _refreshGitMeta(scope);
     if (isCurrent() && context.mounted) {
+      final firstLine = const LineSplitter().convert(result.output).firstOrNull;
+      final details = firstLine == null ? '' : ': $firstLine';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            res.ok
-                ? '$label succeeded${res.output.isNotEmpty ? ': ${res.output.split('\n').first}' : ''}'
-                : '$label failed: ${res.output}',
+            result.ok
+                ? '$label succeeded$details'
+                : '$label failed: ${result.output}',
           ),
           duration: const Duration(seconds: 3),
         ),
       );
     }
-  }
+  });
 
   Future<void> _openGitInlineDiff(
-    AgyController ctrl,
+    _GitScope scope,
     VcsState snapshot,
     VcsChangeItem change,
   ) async {
+    if (!_isGitScopeCurrent(scope)) return;
     final request = ++_gitInlineDiffRequest;
-    final generation = ctrl.workspaceGeneration;
+    final ctrl = scope.controller;
     ({List<int>? original, List<int>? modified})? contents;
     try {
       contents = await ctrl.gitChangeDiff(snapshot, change);
     } on FileSystemException {
       // The working file may have moved or been deleted after reading Git.
     }
-    if (!mounted || request != _gitInlineDiffRequest ||
-        generation != ctrl.workspaceGeneration || widget.controller != ctrl) {
+    if (!_isGitScopeCurrent(scope) || request != _gitInlineDiffRequest) {
       return;
     }
     final before = contents?.original;
@@ -1733,10 +1791,10 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
   Future<void> _showCreateBranchDialog(
     BuildContext context,
-    AgyController ctrl,
+    _GitScope scope,
   ) async {
+    if (!_isGitScopeCurrent(scope) || _gitBusy) return;
     final nameCtrl = TextEditingController();
-    final generation = ctrl.workspaceGeneration;
     final name = await showManagedDialog<String>(
       context: context,
       builder: (dCtx) => AlertDialog(
@@ -1760,8 +1818,13 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
     );
     nameCtrl.dispose();
-    if (name != null && name.isNotEmpty && context.mounted && generation == ctrl.workspaceGeneration) {
-      await _runGitAction(context, ctrl, 'Create branch $name', () => ctrl.gitCreateBranch(name));
+    if (name != null && name.isNotEmpty && context.mounted) {
+      await _runGitAction(
+        context,
+        scope,
+        'Create branch $name',
+        (_) => scope.controller.gitCreateBranch(name),
+      );
     }
   }
 }
