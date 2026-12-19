@@ -143,7 +143,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                     child: KeyedSubtree(
-                      key: PageStorageKey('$_activePage:$_selectedProjectId'),
+                      key: ValueKey((_activePage, _selectedProjectId)),
                       child: _buildActivePageContent(ctrl),
                     ),
                   ),
@@ -235,6 +235,7 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
     return _pageShell(
       context,
+      page: _SettingsPageId.shortcuts,
       title: 'Shortcuts',
       subtitle: 'Keyboard shortcuts across Repultion.',
       children: [
@@ -277,6 +278,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final gus = ctrl.geminiUserSettings;
     return _pageShell(
       context,
+      page: _SettingsPageId.notifications,
       title: 'Notifications',
       subtitle: 'Choose when Repultion alerts you.',
       children: [
@@ -342,6 +344,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return _pageShell(
       context,
+      page: _SettingsPageId.models,
       title: 'Models',
       subtitle: 'Inspect live quota usage and choose your default model.',
       children: [
@@ -460,6 +463,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _buildEnvironmentPage(BuildContext context, AgyController ctrl) {
     return _pageShell(
       context,
+      page: _SettingsPageId.environment,
       title: 'Environment',
       subtitle: 'Execution targets, Cloud availability, and language_server diagnostics.',
       children: [
@@ -505,7 +509,7 @@ class _SettingsPageState extends State<SettingsPage> {
             label: const Text('Download Logs for Support', textAlign: TextAlign.center),
           ),
         ),
-        _logsCard(context, ctrl),
+        _logsCard(context, ctrl, _SettingsPageId.environment),
       ],
     );
   }
@@ -517,6 +521,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final gus = ctrl.geminiUserSettings;
     return _pageShell(
       context,
+      page: _SettingsPageId.browser,
       title: 'Browser & Billing',
       subtitle: 'Real standalone backend flags stored in ~/.gemini/config/config.json.',
       children: [
@@ -556,6 +561,8 @@ class _SettingsPageState extends State<SettingsPage> {
     if (proj == null) {
       return _pageShell(
         context,
+        page: _SettingsPageId.project,
+        projectId: _selectedProjectId,
         title: 'Project',
         subtitle: 'Select a project from the left menu.',
         children: const [],
@@ -567,6 +574,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return _pageShell(
       context,
+      page: _SettingsPageId.project,
+      projectId: _selectedProjectId,
       title: proj.name,
       subtitle: fsPath.isNotEmpty ? fsPath : 'Project configuration',
       children: [
@@ -998,6 +1007,7 @@ class _GeneralSettings extends StatelessWidget {
   Widget _buildContent(BuildContext context) {
     return _pageShell(
       context,
+      page: _SettingsPageId.general,
       title: 'General',
       subtitle:
           'Configure agent execution, queued message delivery, and permissions.',
@@ -1459,6 +1469,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
 
     return _pageShell(
       context,
+      page: _SettingsPageId.application,
       title: 'Application',
       subtitle: 'Manage Antigravity app settings.',
       children: [
@@ -1898,7 +1909,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
         child: draft.showAdvancedLogs
             ? Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: _logsCard(context, ctrl),
+                child: _logsCard(context, ctrl, _SettingsPageId.application),
               )
             : const SizedBox.shrink(),
       ),
@@ -2357,6 +2368,8 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
             borderRadius: BorderRadius.circular(14),
           ),
           child: SingleChildScrollView(
+            key: PageStorageKey(('changelog', selected)),
+            primary: false,
             padding: const EdgeInsets.all(12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2499,6 +2512,7 @@ class _AppearanceSettings extends StatelessWidget {
   Widget _buildContent(BuildContext context) {
     return _pageShell(
       context,
+      page: _SettingsPageId.appearance,
       title: 'Appearance',
       subtitle: 'Customize theme mode, dynamic color, and chat presentation.',
       children: [
@@ -2777,6 +2791,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
 
     return _pageShell(
       context,
+      page: _SettingsPageId.conversations,
       title: 'Conversations',
       subtitle: 'Settings for conversations outside of projects.',
       children: [
@@ -3143,6 +3158,7 @@ class _AccountSettings extends StatelessWidget {
 
     return _pageShell(
       context,
+      page: _SettingsPageId.account,
       title: 'Account & Authentication',
       subtitle: 'Switch locally between saved Google / Pro accounts in 1 click.',
       children: [
@@ -3562,39 +3578,47 @@ Widget _settingsActionRow({
 
 Widget _pageShell(
   BuildContext context, {
+  required _SettingsPageId page,
+  String? projectId,
   required String title,
   required String subtitle,
   required List<Widget> children,
 }) {
   final theme = Theme.of(context);
   return ListView(
+    key: PageStorageKey((page, projectId)),
     // Leave the close button its own gutter, including while scrolling.
     padding: const EdgeInsetsDirectional.fromSTEB(24, 18, 48, 24),
     children: [
-      Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 700),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Semantics(
-                header: true,
-                child: Text(
-                  title,
-                  style: theme.textTheme.emphasized(theme.textTheme.titleLarge),
+      // Stop unkeyed scrollables (including text fields) from inheriting
+      // the list's storage key. Logs and release notes have their own keys.
+      PageStorage(
+        bucket: PageStorage.of(context),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 700),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: theme.textTheme.emphasized(theme.textTheme.titleLarge),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
                 ),
-              ),
-              if (children.isNotEmpty && children.first is! _SettingsHeading)
-                const SizedBox(height: 20),
-              ...children,
-            ],
+                if (children.isNotEmpty && children.first is! _SettingsHeading)
+                  const SizedBox(height: 20),
+                ...children,
+              ],
+            ),
           ),
         ),
       ),
@@ -3787,7 +3811,7 @@ Future<void> _exportSupportLogs(BuildContext context, AgyController ctrl) async 
   }
 }
 
-Widget _logsCard(BuildContext context, AgyController ctrl) {
+Widget _logsCard(BuildContext context, AgyController ctrl, _SettingsPageId page) {
   final theme = Theme.of(context);
   final scheme = theme.colorScheme;
   final lines = ctrl.logs;
@@ -3805,6 +3829,8 @@ Widget _logsCard(BuildContext context, AgyController ctrl) {
         : ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 220),
             child: SingleChildScrollView(
+              key: PageStorageKey(('serverLogs', page)),
+              primary: false,
               reverse: true,
               child: SelectableText(
                 lines.join('\n'),

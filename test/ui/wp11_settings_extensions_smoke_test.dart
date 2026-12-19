@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:agy_client/core/models.dart';
 import 'package:agy_client/ui/pages/extensions_page.dart';
 import 'package:agy_client/ui/pages/settings_page.dart';
 import 'package:agy_client/ui/theme.dart';
@@ -7,6 +8,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/layout_fixtures.dart';
+
+class _ScrollableSettingsController extends LayoutSweepController {
+  @override
+  List<String> get logs => List.generate(60, (index) => 'Log entry $index');
+
+  @override
+  BackendUpdateStatus get backendUpdateStatus => BackendUpdateStatus(
+    currentVersion: '1.0.0',
+    latestVersion: '1.1.0',
+    updateAvailable: true,
+    releases: [
+      HubReleaseInfo(
+        version: '1.1.0',
+        improvements: List.generate(32, (index) => 'Improvement $index'),
+      ),
+    ],
+  );
+}
 
 class _UnavailableMarketplace implements HttpClient {
   @override
@@ -29,12 +48,13 @@ Future<void> _pumpPage(
   required Size size,
   required double scale,
   bool extensions = false,
+  LayoutSweepController? settingsController,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
-  final controller = LayoutSweepController();
+  final controller = settingsController ?? LayoutSweepController();
   addTearDown(controller.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -184,6 +204,67 @@ void main() {
     expect(offset(), closeTo(previous, 1));
     expect(tester.takeException(), isNull);
   });
+
+  for (final section in ['Environment', 'Application']) {
+    testWidgets('$section remembers page and nested scroll independently', (
+      tester,
+    ) async {
+      await _pumpPage(
+        tester,
+        size: const Size(1024, 600),
+        scale: 1.3,
+        settingsController: _ScrollableSettingsController(),
+      );
+      final content = find.byType(ListView).last;
+      final nested = find.descendant(
+        of: content,
+        matching: find.byType(SingleChildScrollView),
+      );
+      ScrollPosition position(Finder container) => tester
+          .state<ScrollableState>(
+            find.descendant(of: container, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      Future<void> select(String name) async {
+        final item = find.descendant(
+          of: find.byType(ListView).first,
+          matching: find.text(name),
+        );
+        await tester.scrollUntilVisible(
+          item,
+          name == 'General' ? -140 : 140,
+          scrollable: find.descendant(
+            of: find.byType(ListView).first,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+      }
+
+      await select(section);
+      expect(nested, findsOneWidget);
+      await Scrollable.ensureVisible(tester.element(nested), alignment: 0.5);
+      await tester.pumpAndSettle();
+      final outerOffset = position(content).pixels;
+      expect(outerOffset, greaterThan(0));
+      expect(position(nested).maxScrollExtent, greaterThan(60));
+      expect(position(nested).pixels, 0);
+
+      await select('General');
+      await select(section);
+      expect(position(content).pixels, closeTo(outerOffset, 1));
+      expect(position(nested).pixels, 0);
+
+      position(nested).jumpTo(60);
+      await tester.pumpAndSettle();
+      await select('General');
+      await select(section);
+      expect(position(content).pixels, closeTo(outerOffset, 1));
+      expect(position(nested).pixels, closeTo(60, 1));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   const sections = {
     'General': 'Queued messages',
