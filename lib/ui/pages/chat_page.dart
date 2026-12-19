@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -22,10 +23,7 @@ import '../widgets/permission_picker_popover.dart';
 import '../widgets/work_steps_group.dart';
 import 'inspector_panel.dart';
 
-/// Antigravity 2.0 Chat surface in borderless Material 3 Expressive (`kequi`):
-/// - Clean centered emblem + greeting for empty drafts with composer always pinned to bottom
-/// - Square attachment previews, `+` attach, grouped Model picker with Usage flyout,
-///   Local Permissions (`Request Review / Auto / Turbo`), and Enter-to-send composer.
+/// Conversation timeline and composer, including the new-draft welcome screen.
 class ChatPage extends StatefulWidget {
   const ChatPage({
     super.key,
@@ -60,6 +58,9 @@ class _ChatPageState extends State<ChatPage> {
   String _chatSearchQuery = '';
   late final FocusNode _inputFocusNode;
   final ScrollController _scrollCtrl = SmoothScrollController();
+  final _composerStatusScrollCtrl = ScrollController(keepScrollOffset: false);
+  final _mentionScrollCtrl = ScrollController(keepScrollOffset: false);
+  final _slashScrollCtrl = ScrollController(keepScrollOffset: false);
   final List<PendingAttachment> _attachments = [];
   String _slashQuery = '';
   int _slashSelectedIndex = 0;
@@ -355,18 +356,16 @@ class _ChatPageState extends State<ChatPage> {
     // Keyboard navigation when the @ mention popover is open.
     final mentionMatches = _matchingMentions(widget.controller);
     if (mentionMatches.isNotEmpty) {
-      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-        setState(() {
-          _mentionSelectedIndex = (_mentionSelectedIndex + 1) % mentionMatches.length;
-        });
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+          event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        final direction = event.logicalKey == LogicalKeyboardKey.arrowDown
+            ? 1
+            : -1;
         setState(() {
           _mentionSelectedIndex =
-              (_mentionSelectedIndex - 1 + mentionMatches.length) %
-                  mentionMatches.length;
+              (_mentionSelectedIndex + direction) % mentionMatches.length;
         });
+        _revealSuggestion(_mentionScrollCtrl, _mentionSelectedIndex);
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
@@ -375,8 +374,11 @@ class _ChatPageState extends State<ChatPage> {
       }
       if (isKeyDown &&
           (event.logicalKey == LogicalKeyboardKey.tab || isPlainEnter)) {
-        final chosen = mentionMatches[
-            _mentionSelectedIndex.clamp(0, mentionMatches.length - 1)];
+        final chosen =
+            mentionMatches[_mentionSelectedIndex.clamp(
+              0,
+              mentionMatches.length - 1,
+            )];
         _applyMention(chosen);
         return KeyEventResult.handled;
       }
@@ -385,17 +387,16 @@ class _ChatPageState extends State<ChatPage> {
     // Keyboard navigation when the slash command pool popover is open.
     final slashMatches = _matchingSlashCommands(widget.controller);
     if (slashMatches.isNotEmpty) {
-      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-        setState(() {
-          _slashSelectedIndex = (_slashSelectedIndex + 1) % slashMatches.length;
-        });
-        return KeyEventResult.handled;
-      }
-      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown ||
+          event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        final direction = event.logicalKey == LogicalKeyboardKey.arrowDown
+            ? 1
+            : -1;
         setState(() {
           _slashSelectedIndex =
-              (_slashSelectedIndex - 1 + slashMatches.length) % slashMatches.length;
+              (_slashSelectedIndex + direction) % slashMatches.length;
         });
+        _revealSuggestion(_slashScrollCtrl, _slashSelectedIndex);
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
@@ -403,7 +404,8 @@ class _ChatPageState extends State<ChatPage> {
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.tab) {
-        final chosen = slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
+        final chosen =
+            slashMatches[_slashSelectedIndex.clamp(0, slashMatches.length - 1)];
         _applySlashCommand(chosen);
         return KeyEventResult.handled;
       }
@@ -431,6 +433,33 @@ class _ChatPageState extends State<ChatPage> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  void _revealSuggestion(ScrollController controller, int index) {
+    _scrollToComposerSuggestions();
+    if (!controller.hasClients || !controller.position.hasContentDimensions) {
+      return;
+    }
+    final position = controller.position;
+    final rowHeight = _suggestionRowHeight(context);
+    final top = _suggestionListPadding + index * rowHeight;
+    final bottom = top + rowHeight;
+    final target =
+        top < position.pixels || rowHeight >= position.viewportDimension
+        ? top
+        : math.max(position.pixels, bottom - position.viewportDimension);
+    final offset = target.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (offset != position.pixels) controller.jumpTo(offset.toDouble());
+  }
+
+  void _scrollToComposerSuggestions() {
+    if (_composerStatusScrollCtrl.hasClients &&
+        _composerStatusScrollCtrl.offset != 0) {
+      _composerStatusScrollCtrl.jumpTo(0);
+    }
   }
 
   Future<void> _attachFilePaths(
@@ -496,13 +525,21 @@ class _ChatPageState extends State<ChatPage> {
         nextMention != _mentionQuery ||
         nextMentionStart != _mentionStartOffset ||
         nextHasInput != _hasInput) {
+      if (next != _slashQuery ||
+          nextMention != _mentionQuery ||
+          nextMentionStart != _mentionStartOffset) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToComposerSuggestions();
+        });
+      }
       setState(() {
         if (next != _slashQuery) {
           _slashQuery = next;
           _slashSelectedIndex = 0;
           _slashDismissed = false;
         }
-        if (nextMention != _mentionQuery || nextMentionStart != _mentionStartOffset) {
+        if (nextMention != _mentionQuery ||
+            nextMentionStart != _mentionStartOffset) {
           _mentionQuery = nextMention;
           _mentionStartOffset = nextMentionStart;
           _mentionSelectedIndex = 0;
@@ -672,6 +709,9 @@ class _ChatPageState extends State<ChatPage> {
     _chatSearchFocusNode.dispose();
     _inputFocusNode.dispose();
     _scrollCtrl.dispose();
+    _composerStatusScrollCtrl.dispose();
+    _mentionScrollCtrl.dispose();
+    _slashScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -842,7 +882,6 @@ class _ChatPageState extends State<ChatPage> {
     final isEmptyDraft =
         ctrl.activeCascadeId == null && steps.isEmpty && !ctrl.loadingConversation;
 
-    final scheme = Theme.of(context).colorScheme;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
@@ -862,90 +901,129 @@ class _ChatPageState extends State<ChatPage> {
             });
           },
       },
-      child: Column(
-        children: [
-          _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
-          AnimatedSize(
-            duration: ExpressiveMotion.durationFast,
-            curve: ExpressiveMotion.emphasizedDecelerate,
-            alignment: Alignment.topCenter,
-            child: (_chatSearchOpen && !isEmptyDraft)
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: ctrl.settings.conversationMaxWidth,
+      child: LayoutBuilder(
+        builder: (context, constraints) => _buildChatBody(
+          context,
+          ctrl,
+          steps,
+          constraints,
+          isEmptyDraft: isEmptyDraft,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChatBody(
+    BuildContext context,
+    AgyController ctrl,
+    List<ChatStep> steps,
+    BoxConstraints constraints, {
+    required bool isEmptyDraft,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final horizontalInset = constraints.maxWidth < 480
+        ? ExpressiveSpacing.medium
+        : ExpressiveSpacing.extraLarge;
+    final contentWidth = ctrl.settings.conversationMaxWidth;
+    final showSearch = _chatSearchOpen && !isEmptyDraft;
+    return Column(
+      children: [
+        _buildTopBar(context, ctrl, isEmptyDraft: isEmptyDraft),
+        AnimatedSize(
+          duration: ExpressiveMotion.durationFast,
+          curve: ExpressiveMotion.emphasizedDecelerate,
+          alignment: Alignment.topCenter,
+          child: showSearch
+              ? Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalInset,
+                    4,
+                    horizontalInset,
+                    6,
+                  ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: contentWidth),
+                      child: Material(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: ExpressiveShape.radius(
+                          ExpressiveShape.large,
                         ),
-                        child: Material(
-                          color: scheme.surfaceContainerLow,
-                          borderRadius:
-                              ExpressiveShape.radius(ExpressiveShape.large),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 4,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.search_rounded,
-                                  size: 16,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: TextField(
-                                    controller: _chatSearchCtrl,
-                                    focusNode: _chatSearchFocusNode,
-                                    style: Theme.of(context).textTheme.bodySmall,
-                                    onChanged: (v) => setState(
-                                      () => _chatSearchQuery =
-                                          v.trim().toLowerCase(),
-                                    ),
-                                    decoration: const InputDecoration(
-                                      hintText: 'Search in conversation…',
-                                      border: InputBorder.none,
-                                      isDense: true,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.search_rounded,
+                                size: 16,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: _chatSearchCtrl,
+                                  focusNode: _chatSearchFocusNode,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                  onChanged: (v) => setState(
+                                    () => _chatSearchQuery = v
+                                        .trim()
+                                        .toLowerCase(),
+                                  ),
+                                  decoration: const InputDecoration(
+                                    hintText: 'Search in conversation…',
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      vertical: 8,
                                     ),
                                   ),
                                 ),
-                                IconButton(
-                                  tooltip: 'Close search (Esc)',
-                                  visualDensity: VisualDensity.compact,
-                                  iconSize: 16,
-                                  onPressed: () => setState(() {
-                                    _chatSearchOpen = false;
-                                    _chatSearchQuery = '';
-                                    _chatSearchCtrl.clear();
-                                  }),
-                                  icon: const Icon(Icons.close_rounded),
-                                ),
-                              ],
-                            ),
+                              ),
+                              IconButton(
+                                tooltip: 'Close search (Esc)',
+                                visualDensity: VisualDensity.compact,
+                                iconSize: 16,
+                                onPressed: () => setState(() {
+                                  _chatSearchOpen = false;
+                                  _chatSearchQuery = '';
+                                  _chatSearchCtrl.clear();
+                                }),
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          Expanded(
-            child: isEmptyDraft
-                ? _buildEmptyHero(context, ctrl)
-                : _buildTimeline(context, ctrl, steps),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 780),
-                child: _buildComposerArea(context, ctrl, isEmptyDraft: isEmptyDraft),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+        Expanded(
+          child: isEmptyDraft
+              ? _buildEmptyHero(context, ctrl)
+              : _buildTimeline(context, ctrl, steps, horizontalInset),
+        ),
+        Padding(
+          padding: EdgeInsets.fromLTRB(horizontalInset, 4, horizontalInset, 16),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isEmptyDraft ? 780 : contentWidth,
+                maxHeight: constraints.maxHeight * 0.72,
+              ),
+              child: _buildComposerArea(
+                context,
+                ctrl,
+                isEmptyDraft: isEmptyDraft,
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -954,8 +1032,6 @@ class _ChatPageState extends State<ChatPage> {
     AgyController ctrl, {
     required bool isEmptyDraft,
   }) {
-    // Antigravity 2.0 empty start screen has zero clutter in the top bar:
-    // only show the sidebar expand button when the sidebar is collapsed.
     if (isEmptyDraft) {
       if (!widget.sidebarCollapsed) {
         return const SizedBox(height: 8);
@@ -998,12 +1074,14 @@ class _ChatPageState extends State<ChatPage> {
     };
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final showTools = !ctrl.isKnowledgeLayout;
-          final compact = constraints.maxWidth < 560;
-          final showFullContext = constraints.maxWidth >= 820;
+          final labelScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final compact = constraints.maxWidth < 360 + 260 * labelScale;
+          final showFullContext =
+              constraints.maxWidth >= 450 + 380 * labelScale;
           return Row(
             children: [
               if (widget.sidebarCollapsed)
@@ -1024,7 +1102,7 @@ class _ChatPageState extends State<ChatPage> {
               if (showTools && !compact)
                 for (final MapEntry(key: tab, value: (icon, label))
                     in tools.entries) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   Badge(
                     isLabelVisible:
                         tab == InspectorTab.diffs &&
@@ -1096,24 +1174,22 @@ class _ChatPageState extends State<ChatPage> {
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: active ? scheme.secondaryContainer : scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Icon(
-              icon,
-              size: 18,
-              color: active ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
-            ),
-          ),
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onTap,
+      iconSize: 18,
+      style: IconButton.styleFrom(
+        backgroundColor: active
+            ? scheme.secondaryContainer
+            : Colors.transparent,
+        foregroundColor: active
+            ? scheme.onSecondaryContainer
+            : scheme.onSurfaceVariant,
+        shape: ExpressiveShape.border(
+          active ? ExpressiveShape.medium : ExpressiveShape.full,
         ),
       ),
+      icon: Icon(icon),
     );
   }
 
@@ -1121,48 +1197,105 @@ class _ChatPageState extends State<ChatPage> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final userName = ctrl.authStatus.userName.trim();
-    final firstName = userName.isNotEmpty ? userName.split(RegExp(r'\s+')).first : '';
+    final firstName = userName.isEmpty
+        ? ''
+        : userName.split(RegExp(r'\s+')).first;
     final greeting = firstName.isNotEmpty
         ? 'Good to see you, $firstName. What\'s next?'
         : 'Good to see you. What\'s next?';
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CustomPaint(
-              size: const Size(52, 52),
-              painter: _AntigravityEmblemPainter(
-                topColor: scheme.onSurface.withValues(alpha: 0.24),
-                bottomColor: scheme.onSurface.withValues(alpha: 0.08),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact =
+            constraints.maxWidth < 480 || constraints.maxHeight < 360;
+        final emblemSize = compact ? 64.0 : 80.0;
+        final starting = ctrl.serverStatus.isStarting;
+        final running = ctrl.serverStatus.isRunning;
+        final reduceMotion = MediaQuery.disableAnimationsOf(context);
+        return Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox.square(
+                    dimension: emblemSize,
+                    child: AnimatedSwitcher(
+                      duration: reduceMotion
+                          ? Duration.zero
+                          : ExpressiveMotion.durationFast,
+                      switchInCurve: ExpressiveMotion.emphasizedDecelerate,
+                      switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                      child: starting
+                          ? Center(
+                              key: const ValueKey('connecting'),
+                              child: reduceMotion
+                                  ? Icon(
+                                      Icons.sync_rounded,
+                                      size: 32,
+                                      color: scheme.primary,
+                                    )
+                                  : ShapeLoadingIndicator(
+                                      size: 32,
+                                      color: scheme.primary,
+                                    ),
+                            )
+                          : DecoratedBox(
+                              key: const ValueKey('emblem'),
+                              decoration: ShapeDecoration(
+                                color: scheme.primaryContainer,
+                                shape: ExpressiveIconShapeTheme.of(context)
+                                    .border(emblemSize),
+                              ),
+                              child: Center(
+                                child: CustomPaint(
+                                  size: Size.square(emblemSize * 0.57),
+                                  painter: _AntigravityEmblemPainter(
+                                    topColor: scheme.onPrimaryContainer,
+                                    bottomColor: scheme.onPrimaryContainer
+                                        .withValues(alpha: 0.5),
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
+                  SizedBox(height: compact ? 16 : 24),
+                  Text(
+                    running
+                        ? greeting
+                        : (starting
+                              ? 'Connecting to Antigravity…'
+                              : 'Antigravity server is offline'),
+                    textAlign: TextAlign.center,
+                    style:
+                        (compact
+                                ? textTheme.headlineSmall
+                                : textTheme.displaySmall)
+                            ?.copyWith(
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: -0.3,
+                            ),
+                  ),
+                  if (!running && !starting) ...[
+                    const SizedBox(height: 16),
+                    FilledButton.tonalIcon(
+                      onPressed: ctrl.startServer,
+                      icon: const Icon(Icons.play_arrow_rounded),
+                      label: const Text(
+                        'Start language_server',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 18),
-            Text(
-              ctrl.serverStatus.isRunning
-                  ? greeting
-                  : (ctrl.serverStatus.isStarting
-                      ? 'Connecting to Antigravity…'
-                      : 'Antigravity server is offline'),
-              textAlign: TextAlign.center,
-              style: textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w500,
-                letterSpacing: -0.3,
-              ),
-            ),
-            if (!ctrl.serverStatus.isRunning && !ctrl.serverStatus.isStarting) ...[
-              const SizedBox(height: 16),
-              FilledButton.tonalIcon(
-                onPressed: ctrl.startServer,
-                icon: const Icon(Icons.play_arrow_rounded),
-                label: const Text('Start language_server'),
-              ),
-            ],
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -1234,6 +1367,7 @@ class _ChatPageState extends State<ChatPage> {
     BuildContext context,
     AgyController ctrl,
     List<ChatStep> steps,
+    double horizontalInset,
   ) {
     if (steps.isEmpty) {
       return _TimelineEmptyState(loading: ctrl.loadingConversation);
@@ -1267,7 +1401,7 @@ class _ChatPageState extends State<ChatPage> {
         ListView.separated(
           controller: _scrollCtrl,
           reverse: true,
-          padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
+          padding: EdgeInsets.fromLTRB(horizontalInset, 14, horizontalInset, 16),
           itemCount: entries.length,
           separatorBuilder: (_, _) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
@@ -1607,8 +1741,8 @@ class _ChatPageState extends State<ChatPage> {
     final status = error != null
         ? 'Send failed'
         : message.sending
-            ? 'Sending…'
-            : 'Queued';
+        ? 'Sending…'
+        : 'Queued';
     final label = [
       if (message.text.isNotEmpty) message.text,
       if (message.attachments.isNotEmpty)
@@ -1618,52 +1752,81 @@ class _ChatPageState extends State<ChatPage> {
       key: ObjectKey(message),
       padding: const EdgeInsets.only(bottom: 4),
       child: Material(
-        color: scheme.surfaceContainerHigh,
+        color: error == null ? scheme.surfaceContainer : scheme.errorContainer,
         borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
         child: Padding(
-          padding: const EdgeInsets.only(left: 12, right: 4),
+          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
           child: Row(
             children: [
               Icon(
-                error != null ? Icons.error_outline : Icons.schedule_send_rounded,
+                error != null
+                    ? Icons.error_outline
+                    : Icons.schedule_send_rounded,
                 size: 14,
-                color: error != null ? scheme.error : scheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: error ?? status,
-                child: Text(status, style: theme.textTheme.labelSmall),
+                color: error != null ? scheme.onErrorContainer : scheme.primary,
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall,
+                flex: 2,
+                child: Tooltip(
+                  message: error ?? status,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        status,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: error != null
+                              ? scheme.onErrorContainer
+                              : scheme.onSurface,
+                        ),
+                      ),
+                      if (label.isNotEmpty)
+                        Text(
+                          label,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: error != null
+                                ? scheme.onErrorContainer
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-              if (error != null)
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: 'Retry sending',
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  onPressed: () => ctrl.retryQueuedMessage(message),
+              if (error != null || !message.sending)
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    children: [
+                      if (error != null)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Retry sending',
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          onPressed: () => ctrl.retryQueuedMessage(message),
+                        ),
+                      if (!message.sending) ...[
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Edit queued message',
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          onPressed: () =>
+                              _editQueuedMessageDialog(context, ctrl, message),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Cancel queued message',
+                          icon: const Icon(Icons.close_rounded, size: 16),
+                          onPressed: () => ctrl.dismissQueuedMessage(message),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              if (!message.sending) ...[
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: 'Edit queued message',
-                  icon: const Icon(Icons.edit_outlined, size: 16),
-                  onPressed: () => _editQueuedMessageDialog(context, ctrl, message),
-                ),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  tooltip: 'Cancel queued message',
-                  icon: const Icon(Icons.close_rounded, size: 16),
-                  onPressed: () => ctrl.dismissQueuedMessage(message),
-                ),
-              ],
             ],
           ),
         ),
@@ -1676,9 +1839,67 @@ class _ChatPageState extends State<ChatPage> {
     AgyController ctrl, {
     required bool isEmptyDraft,
   }) {
-    final scheme = Theme.of(context).colorScheme;
     final slashMatches = _matchingSlashCommands(ctrl);
     final mentionMatches = _matchingMentions(ctrl);
+    final hasSuggestions = slashMatches.isNotEmpty || mentionMatches.isNotEmpty;
+    final hasStatus = (!isEmptyDraft && ctrl.showOpenElsewhereBanner) ||
+        ctrl.activeIsRunning ||
+        ctrl.queuedMessages.isNotEmpty ||
+        ctrl.mcpServersNeedingAuth.isNotEmpty;
+    final composerShare = hasSuggestions ? 0.6 : (hasStatus ? 0.82 : 1.0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: LayoutBuilder(
+              builder: (context, statusConstraints) => SingleChildScrollView(
+                controller: _composerStatusScrollCtrl,
+                primary: false,
+                reverse: true,
+                child: _buildComposerStatus(
+                  context,
+                  ctrl,
+                  isEmptyDraft: isEmptyDraft,
+                  slashMatches: slashMatches,
+                  mentionMatches: mentionMatches,
+                  maxSuggestionsHeight: (statusConstraints.maxHeight - 8)
+                      .clamp(0, 260)
+                      .toDouble(),
+                ),
+              ),
+            ),
+          ),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: constraints.maxHeight * composerShare,
+            ),
+            child: SingleChildScrollView(
+              primary: false,
+              reverse: true,
+              child: _buildComposerCard(
+                context,
+                ctrl,
+                isEmptyDraft: isEmptyDraft,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildComposerStatus(
+    BuildContext context,
+    AgyController ctrl, {
+    required bool isEmptyDraft,
+    required List<SlashCommandItem> slashMatches,
+    required List<_MentionCandidate> mentionMatches,
+    required double maxSuggestionsHeight,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1692,25 +1913,27 @@ class _ChatPageState extends State<ChatPage> {
               shape: RoundedRectangleBorder(
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
                 side: BorderSide(
-                  color: const Color(0xFFE6A23C).withValues(alpha: 0.45),
+                  color: scheme.tertiary.withValues(alpha: 0.45),
                 ),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 child: Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.warning_amber_rounded,
                       size: 16,
-                      color: Color(0xFFE6A23C),
+                      color: scheme.tertiary,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'This conversation is open in another app. Sending messages here may cause conflicts.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurface,
-                            ),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurface),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1724,7 +1947,8 @@ class _ChatPageState extends State<ChatPage> {
                         ),
                         child: Text(
                           'Reload',
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
                                 color: scheme.primary,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -1766,27 +1990,33 @@ class _ChatPageState extends State<ChatPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  ctrl.activeExecutionStatus.isNotEmpty
-                      ? ctrl.activeExecutionStatus
-                      : (!ctrl.activeGenerating &&
+                Expanded(
+                  child: Text(
+                    ctrl.activeExecutionStatus.isNotEmpty
+                        ? ctrl.activeExecutionStatus
+                        : (!ctrl.activeGenerating &&
                               ctrl.activeBackgroundTaskCount > 0)
-                          ? '${ctrl.activeBackgroundTaskCount} ${ctrl.activeBackgroundTaskCount == 1 ? 'task' : 'tasks'} running'
-                          : (!ctrl.activeGenerating &&
-                                  ctrl.activeHasRunningSubagents)
-                              ? 'Subagent running…'
-                              : 'Working…',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
+                        ? '${ctrl.activeBackgroundTaskCount} ${ctrl.activeBackgroundTaskCount == 1 ? 'task' : 'tasks'} running'
+                        : (!ctrl.activeGenerating &&
+                              ctrl.activeHasRunningSubagents)
+                        ? 'Subagent running…'
+                        : 'Working…',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
                 ),
               ],
             ),
           ),
         if (mentionMatches.isNotEmpty)
           _MentionSuggestions(
+            key: ValueKey((_mentionQuery, _mentionStartOffset)),
             items: mentionMatches,
             selectedIndex: _mentionSelectedIndex,
+            maxHeight: maxSuggestionsHeight,
+            scrollController: _mentionScrollCtrl,
             onSelected: _applyMention,
             onHoverIndex: (index) {
               if (_mentionSelectedIndex != index) {
@@ -1796,8 +2026,11 @@ class _ChatPageState extends State<ChatPage> {
           ),
         if (slashMatches.isNotEmpty)
           _SlashSuggestions(
+            key: ValueKey(_slashQuery),
             items: slashMatches,
             selectedIndex: _slashSelectedIndex,
+            maxHeight: maxSuggestionsHeight,
+            scrollController: _slashScrollCtrl,
             onSelected: _applySlashCommand,
             onHoverIndex: (index) {
               if (_slashSelectedIndex != index) {
@@ -1805,7 +2038,6 @@ class _ChatPageState extends State<ChatPage> {
               }
             },
           ),
-        _buildComposerCard(context, ctrl, isEmptyDraft: isEmptyDraft),
       ],
     );
   }
@@ -1818,20 +2050,36 @@ class _ChatPageState extends State<ChatPage> {
     final scheme = Theme.of(context).colorScheme;
     final selectedModel = ctrl.selectedModelOption;
 
-    return Material(
-      color: scheme.surfaceContainerLow,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
-      clipBehavior: Clip.antiAlias,
+    return ListenableBuilder(
+      listenable: _inputFocusNode,
+      builder: (context, child) => Material(
+        color: scheme.surfaceContainerLow,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        shape: RoundedRectangleBorder(
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.extraLarge),
+          side: BorderSide(
+            color: _inputFocusNode.hasFocus
+                ? scheme.primary
+                : scheme.outlineVariant.withValues(alpha: 0.6),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: child,
+      ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 12, 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Antigravity 2.0 draft target bar: Local / Cloud + optional Project picker
             if (isEmptyDraft) ...[
               _buildDraftTargetBar(context, ctrl),
-              const SizedBox(height: 6),
+              Divider(
+                height: 12,
+                color: scheme.outlineVariant.withValues(alpha: 0.55),
+              ),
             ],
             if (_attachments.isNotEmpty) ...[
               _ComposerAttachments(
@@ -1846,7 +2094,7 @@ class _ChatPageState extends State<ChatPage> {
               focusNode: _inputFocusNode,
               enabled: ctrl.serverStatus.isRunning,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             LayoutBuilder(
               builder: (context, constraints) {
                 final labelWidth =
@@ -1854,103 +2102,110 @@ class _ChatPageState extends State<ChatPage> {
                 final compact = constraints.maxWidth < 460 + 90 * labelWidth;
                 final isFast = ctrl.plannerMode == 'fast';
                 return Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          AddContextButton(
-                            enabled: ctrl.serverStatus.isRunning,
-                            onPickFiles: _pickAttachment,
-                            onPickFolder: _pickFolderContext,
-                            onInsertMention: () => _insertInputPrefix('@'),
-                            onInsertAction: () => _insertInputPrefix('/'),
-                            onInsertBrowser: () =>
-                                _insertInputPrefix('/browser '),
-                            onSetupDrive: () => widget.onOpenPlugins?.call(),
-                          ),
-                          ModelPickerButton(
-                            compact: compact,
-                            models: ctrl.models,
-                            selected: selectedModel,
-                            quotaGroups: ctrl.quotaGroups,
-                            planName: ctrl.authStatus.planName,
-                            refreshingQuota: ctrl.refreshingQuota,
-                            emptyLabel: (ctrl.serverStatus.isRunning &&
-                                    ctrl.authChecked &&
-                                    !ctrl.authStatus.hasValidAuth &&
-                                    !ctrl.loginInProgress)
-                                ? 'Sign in to load models'
-                                : 'Loading models…',
-                            onEmptyTap: (ctrl.serverStatus.isRunning &&
-                                    ctrl.authChecked &&
-                                    !ctrl.authStatus.hasValidAuth &&
-                                    !ctrl.loginInProgress)
-                                ? () => ctrl.startLogin(
-                                      loginHintEmail: ctrl.activeAccount.email.isNotEmpty
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            AddContextButton(
+                              enabled: ctrl.serverStatus.isRunning,
+                              onPickFiles: _pickAttachment,
+                              onPickFolder: _pickFolderContext,
+                              onInsertMention: () => _insertInputPrefix('@'),
+                              onInsertAction: () => _insertInputPrefix('/'),
+                              onInsertBrowser: () =>
+                                  _insertInputPrefix('/browser '),
+                              onSetupDrive: () => widget.onOpenPlugins?.call(),
+                            ),
+                            ModelPickerButton(
+                              compact: compact,
+                              models: ctrl.models,
+                              selected: selectedModel,
+                              quotaGroups: ctrl.quotaGroups,
+                              planName: ctrl.authStatus.planName,
+                              refreshingQuota: ctrl.refreshingQuota,
+                              emptyLabel:
+                                  (ctrl.serverStatus.isRunning &&
+                                      ctrl.authChecked &&
+                                      !ctrl.authStatus.hasValidAuth &&
+                                      !ctrl.loginInProgress)
+                                  ? 'Sign in to load models'
+                                  : 'Loading models…',
+                              onEmptyTap:
+                                  (ctrl.serverStatus.isRunning &&
+                                      ctrl.authChecked &&
+                                      !ctrl.authStatus.hasValidAuth &&
+                                      !ctrl.loginInProgress)
+                                  ? () => ctrl.startLogin(
+                                      loginHintEmail:
+                                          ctrl.activeAccount.email.isNotEmpty
                                           ? ctrl.activeAccount.email
                                           : null,
                                     )
-                                : null,
-                            onSelected: ctrl.selectModel,
-                            onRefreshQuota: () {
-                              ctrl.refreshQuota(forceRefresh: true);
-                              ctrl.refreshModels();
-                            },
-                          ),
-                          Tooltip(
-                            message: isFast
-                                ? 'Fast mode (click to switch to Planning)'
-                                : 'Planning mode (click to switch to Fast)',
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: () => ctrl.setPlannerMode(
-                                isFast ? 'planning' : 'fast',
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 5,
+                                  : null,
+                              onSelected: ctrl.selectModel,
+                              onRefreshQuota: () {
+                                ctrl.refreshQuota(forceRefresh: true);
+                                ctrl.refreshModels();
+                              },
+                            ),
+                            Tooltip(
+                              message: isFast
+                                  ? 'Fast mode (click to switch to Planning)'
+                                  : 'Planning mode (click to switch to Fast)',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => ctrl.setPlannerMode(
+                                  isFast ? 'planning' : 'fast',
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      isFast
-                                          ? Icons.bolt_rounded
-                                          : Icons.architecture_rounded,
-                                      size: 16,
-                                      color: isFast
-                                          ? scheme.primary
-                                          : scheme.onSurfaceVariant,
-                                    ),
-                                    if (!compact) ...[
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        isFast ? 'Fast' : 'Planning',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelMedium
-                                            ?.copyWith(
-                                              color: scheme.onSurfaceVariant,
-                                              fontWeight: FontWeight.w500,
-                                            ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        isFast
+                                            ? Icons.bolt_rounded
+                                            : Icons.architecture_rounded,
+                                        size: 16,
+                                        color: isFast
+                                            ? scheme.primary
+                                            : scheme.onSurfaceVariant,
                                       ),
+                                      if (!compact) ...[
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          isFast ? 'Fast' : 'Planning',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelMedium
+                                              ?.copyWith(
+                                                color: scheme.onSurfaceVariant,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          PermissionPickerButton(
-                            compact: compact,
-                            effectivePreset: ctrl.effectivePermissionPreset,
-                            globalPreset: ctrl.globalPermissionPreset,
-                            onSelected: ctrl.setPermissionPreset,
-                          ),
-                        ],
+                            PermissionPickerButton(
+                              compact: compact,
+                              effectivePreset: ctrl.effectivePermissionPreset,
+                              globalPreset: ctrl.globalPermissionPreset,
+                              onSelected: ctrl.setPermissionPreset,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -2009,14 +2264,19 @@ class _ChatPageState extends State<ChatPage> {
                 color: scheme.onSurfaceVariant,
               ),
               const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 120),
-                child: Text(
-                  branch,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 144),
+                  child: Tooltip(
+                    message: branch,
+                    child: Text(
+                      branch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -2357,31 +2617,29 @@ class _TimelineEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (loading) {
-      return Center(
-        child: Row(
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ShapeLoadingIndicator(
-              size: 28,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-            const SizedBox(width: 10),
+            if (loading) ...[
+              ShapeLoadingIndicator(size: 28, color: scheme.primary),
+              const SizedBox(height: 12),
+            ],
             Text(
-              'Loading conversation…',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              loading
+                  ? 'Loading conversation…'
+                  : 'Send a message to start this conversation.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ],
         ),
-      );
-    }
-    return Center(
-      child: Text(
-        'Send a message to start this conversation.',
-        style: Theme.of(context).textTheme.bodyMedium
-            ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
     );
   }
@@ -2462,7 +2720,10 @@ class _TurnFilesChangedCard extends StatelessWidget {
                   onTap: onToggle,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           '${turnChanges.files} ${turnChanges.files == 1 ? 'file' : 'files'} changed',
@@ -2474,7 +2735,6 @@ class _TurnFilesChangedCard extends StatelessWidget {
                         ),
                         if (turnChanges.added > 0 ||
                             turnChanges.removed > 0) ...[
-                          const SizedBox(width: 8),
                           Text(
                             '+${turnChanges.added}',
                             style: Theme.of(context).textTheme.labelMedium
@@ -2487,7 +2747,6 @@ class _TurnFilesChangedCard extends StatelessWidget {
                                   ],
                                 ),
                           ),
-                          const SizedBox(width: 4),
                           Text(
                             '-${turnChanges.removed}',
                             style: Theme.of(context).textTheme.labelMedium
@@ -2501,7 +2760,6 @@ class _TurnFilesChangedCard extends StatelessWidget {
                                 ),
                           ),
                         ],
-                        const SizedBox(width: 4),
                         AnimatedRotation(
                           turns: expanded ? 0.25 : 0.0,
                           duration: ExpressiveMotion.durationFast,
@@ -2611,27 +2869,35 @@ class _TurnChangedFileRow extends StatelessWidget {
           children: [
             Icon(badge.icon, size: 14, color: badge.color),
             const SizedBox(width: 8),
-            Text(
-              entry.fileName,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: scheme.onSurface,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            if (entry.dirPath.isNotEmpty) ...[
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  entry.dirPath,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
-                  ),
+            Expanded(
+              child: Tooltip(
+                message: entry.dirPath.isEmpty
+                    ? entry.fileName
+                    : '${entry.dirPath}/${entry.fileName}',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      entry.fileName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    if (entry.dirPath.isNotEmpty)
+                      Text(
+                        entry.dirPath,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                  ],
                 ),
               ),
-            ] else
-              const Spacer(),
+            ),
             if (entry.added > 0 || entry.removed > 0) ...[
               const SizedBox(width: 8),
               Text(
@@ -2740,16 +3006,101 @@ class _McpSignInPrompts extends StatelessWidget {
   }
 }
 
+const _suggestionListPadding = 4.0;
+
+double _suggestionRowHeight(BuildContext context) {
+  final textTheme = Theme.of(context).textTheme;
+  final scaler = MediaQuery.textScalerOf(context);
+  final body = textTheme.bodySmall;
+  final label = textTheme.labelSmall;
+  final bodyHeight = scaler.scale(body?.fontSize ?? 12) * (body?.height ?? 1.4);
+  final labelHeight =
+      scaler.scale(label?.fontSize ?? 11) * (label?.height ?? 1.4);
+  return math.max(16, math.max(bodyHeight, labelHeight + 2)).ceilToDouble() +
+      18;
+}
+
+class _ComposerSuggestionRow extends StatelessWidget {
+  const _ComposerSuggestionRow({
+    required this.selected,
+    required this.icon,
+    required this.onTap,
+    required this.onHover,
+    required this.children,
+  });
+
+  final bool selected;
+  final IconData icon;
+  final VoidCallback onTap;
+  final VoidCallback onHover;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      child: ClipRRect(
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        child: Container(
+          color: selected ? scheme.secondaryContainer : Colors.transparent,
+          child: Material(
+            type: MaterialType.transparency,
+            child: MouseRegion(
+              onHover: (_) => onHover(),
+              child: InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      AnimatedScale(
+                        scale: selected ? 1.12 : 1,
+                        duration: reduceMotion
+                            ? Duration.zero
+                            : ExpressiveMotion.durationFast,
+                        curve: ExpressiveMotion.emphasizedDecelerate,
+                        child: Icon(
+                          icon,
+                          size: 16,
+                          color: selected
+                              ? scheme.onSecondaryContainer
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      ...children,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _MentionSuggestions extends StatelessWidget {
   const _MentionSuggestions({
+    super.key,
     required this.items,
     required this.selectedIndex,
+    required this.maxHeight,
+    required this.scrollController,
     required this.onSelected,
     required this.onHoverIndex,
   });
 
   final List<_MentionCandidate> items;
   final int selectedIndex;
+  final double maxHeight;
+  final ScrollController scrollController;
   final ValueChanged<_MentionCandidate> onSelected;
   final ValueChanged<int> onHoverIndex;
 
@@ -2765,67 +3116,58 @@ class _MentionSuggestions extends StatelessWidget {
         borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 260),
+          constraints: BoxConstraints(maxHeight: maxHeight),
           child: ListView.builder(
+            controller: scrollController,
+            primary: false,
             shrinkWrap: true,
-            padding: const EdgeInsets.symmetric(vertical: 4),
+            itemExtent: _suggestionRowHeight(context),
+            padding: const EdgeInsets.symmetric(
+              vertical: _suggestionListPadding,
+            ),
             itemCount: items.length,
             itemBuilder: (context, index) {
               final item = items[index];
               final selected =
                   index == selectedIndex.clamp(0, items.length - 1);
-              return InkWell(
+              return _ComposerSuggestionRow(
+                selected: selected,
+                icon: item.icon,
                 onTap: () => onSelected(item),
-                onHover: (hovering) {
-                  if (hovering) {
-                    onHoverIndex(index);
-                  }
-                },
-                child: Container(
-                  color: selected
-                      ? scheme.surfaceContainerHighest.withValues(alpha: 0.7)
-                      : Colors.transparent,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        item.icon,
-                        size: 16,
+                onHover: () => onHoverIndex(index),
+                children: [
+                  Flexible(
+                    child: Text(
+                      item.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
                         color: selected
-                            ? scheme.primary
-                            : scheme.onSurfaceVariant,
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
                       ),
-                      const SizedBox(width: 10),
-                      Flexible(
-                        child: Text(
-                          item.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: scheme.onSurface,
-                              ),
-                        ),
+                    ),
+                  ),
+                  if (item.subtitle.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        item.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
                       ),
-                      if (item.subtitle.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            item.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelSmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                      ] else
-                        const Spacer(),
-                      const SizedBox(width: 8),
-                      Container(
+                    ),
+                  ] else
+                    const Spacer(),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 80),
+                    child: Tooltip(
+                      message: item.category,
+                      child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 1,
@@ -2836,16 +3178,15 @@ class _MentionSuggestions extends StatelessWidget {
                         ),
                         child: Text(
                           item.category,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(
-                                fontSize: 10.5,
-                                color: scheme.onSurfaceVariant,
-                              ),
+                              ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               );
             },
           ),
@@ -2857,14 +3198,19 @@ class _MentionSuggestions extends StatelessWidget {
 
 class _SlashSuggestions extends StatelessWidget {
   const _SlashSuggestions({
+    super.key,
     required this.items,
     required this.selectedIndex,
+    required this.maxHeight,
+    required this.scrollController,
     required this.onSelected,
     required this.onHoverIndex,
   });
 
   final List<SlashCommandItem> items;
   final int selectedIndex;
+  final double maxHeight;
+  final ScrollController scrollController;
   final ValueChanged<SlashCommandItem> onSelected;
   final ValueChanged<int> onHoverIndex;
 
@@ -2880,62 +3226,52 @@ class _SlashSuggestions extends StatelessWidget {
         borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
         clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 280),
+          constraints: BoxConstraints(maxHeight: maxHeight),
           child: ListView.builder(
+            controller: scrollController,
+            primary: false,
             shrinkWrap: true,
-            padding: const EdgeInsets.symmetric(vertical: 4),
+            itemExtent: _suggestionRowHeight(context),
+            padding: const EdgeInsets.symmetric(
+              vertical: _suggestionListPadding,
+            ),
             itemCount: items.length,
             itemBuilder: (context, index) {
               final cmd = items[index];
               final selected =
                   index == selectedIndex.clamp(0, items.length - 1);
-              return InkWell(
+              return _ComposerSuggestionRow(
+                selected: selected,
+                icon: _slashCommandIcon(cmd),
                 onTap: () => onSelected(cmd),
-                onHover: (hovering) {
-                  if (hovering) {
-                    onHoverIndex(index);
-                  }
-                },
-                child: Container(
-                  color: selected
-                      ? scheme.surfaceContainerHighest.withValues(alpha: 0.7)
-                      : Colors.transparent,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _slashCommandIcon(cmd),
-                        size: 16,
+                onHover: () => onHoverIndex(index),
+                children: [
+                  Flexible(
+                    child: Text(
+                      cmd.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
                         color: selected
-                            ? scheme.onSurface
-                            : scheme.onSurfaceVariant,
+                            ? scheme.onSecondaryContainer
+                            : scheme.onSurface,
                       ),
-                      const SizedBox(width: 10),
-                      Text(
-                        cmd.displayName,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                      if (cmd.description.isNotEmpty) ...[
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            cmd.description,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
-                ),
+                  if (cmd.description.isNotEmpty) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        cmd.description,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  ],
+                ],
               );
             },
           ),
@@ -2982,7 +3318,9 @@ class _ComposerSendButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AnimatedSwitcher(
-      duration: ExpressiveMotion.durationFast,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : ExpressiveMotion.durationFast,
       switchInCurve: ExpressiveMotion.emphasizedDecelerate,
       switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
       transitionBuilder: (child, anim) => ScaleTransition(
@@ -2996,12 +3334,12 @@ class _ComposerSendButton extends StatelessWidget {
               child: FilledButton(
                 onPressed: onCancel,
                 style: FilledButton.styleFrom(
-                  backgroundColor: scheme.error,
-                  foregroundColor: scheme.onError,
-                  shape: const CircleBorder(),
+                  backgroundColor: scheme.errorContainer,
+                  foregroundColor: scheme.onErrorContainer,
+                  shape: ExpressiveShape.border(ExpressiveShape.medium),
                   padding: EdgeInsets.zero,
-                  minimumSize: const Size(36, 36),
-                  maximumSize: const Size(36, 36),
+                  minimumSize: const Size.square(40),
+                  maximumSize: const Size.square(40),
                 ),
                 child: const Icon(Icons.stop_rounded, size: 18),
               ),
@@ -3018,8 +3356,8 @@ class _ComposerSendButton extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   shape: const CircleBorder(),
                   padding: EdgeInsets.zero,
-                  minimumSize: const Size(36, 36),
-                  maximumSize: const Size(36, 36),
+                  minimumSize: const Size.square(40),
+                  maximumSize: const Size.square(40),
                 ),
                 child: Icon(
                   generating
@@ -3047,17 +3385,19 @@ class _ComposerInput extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme.bodyMedium
+        ?.copyWith(height: 1.45);
     return TextField(
       controller: controller,
       focusNode: focusNode,
       minLines: 1,
       maxLines: 6,
       enabled: enabled,
-      style: Theme.of(context).textTheme.bodyMedium?.copyWith(height: 1.45),
+      style: style,
       decoration: InputDecoration(
         hintText: 'Ask anything, @ to mention, / for actions',
-        hintStyle: Theme.of(context).textTheme.bodyMedium
-            ?.copyWith(color: scheme.onSurfaceVariant),
+        hintStyle: style?.copyWith(color: scheme.onSurfaceVariant),
+        hintMaxLines: 2,
         filled: false,
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
@@ -3129,14 +3469,20 @@ class _ComposerAttachments extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final labelScale = MediaQuery.textScalerOf(context).scale(9) / 9;
+    final tileSize = 52.0 + 12 * (labelScale - 1).clamp(0.0, 1.5);
     return SizedBox(
-      height: 52,
+      height: tileSize,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: attachments.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, i) =>
-            _attachmentThumbnail(context, attachments[i], () => onRemove(i)),
+        itemBuilder: (context, i) => _attachmentThumbnail(
+          context,
+          attachments[i],
+          tileSize,
+          () => onRemove(i),
+        ),
       ),
     );
   }
@@ -3144,6 +3490,7 @@ class _ComposerAttachments extends StatelessWidget {
   Widget _attachmentThumbnail(
     BuildContext context,
     PendingAttachment att,
+    double size,
     VoidCallback onRemove,
   ) {
     final scheme = Theme.of(context).colorScheme;
@@ -3151,9 +3498,8 @@ class _ComposerAttachments extends StatelessWidget {
 
     return Tooltip(
       message: att.isImage ? '${att.name} (click to preview)' : att.name,
-      child: SizedBox(
-        width: 52,
-        height: 52,
+      child: SizedBox.square(
+        dimension: size,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
@@ -3201,16 +3547,18 @@ class _ComposerAttachments extends StatelessWidget {
                               color: scheme.primary,
                             ),
                             if (ext.isNotEmpty)
-                              Text(
-                                ext.length > 4 ? ext.substring(0, 4) : ext,
-                                maxLines: 1,
-                                overflow: TextOverflow.clip,
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.w700,
-                                      color: scheme.onSurfaceVariant,
-                                    ),
+                              Flexible(
+                                child: Text(
+                                  ext.length > 4 ? ext.substring(0, 4) : ext,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelSmall
+                                      ?.copyWith(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w700,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                ),
                               ),
                           ],
                         ),
