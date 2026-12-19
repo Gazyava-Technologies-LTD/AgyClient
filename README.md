@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/agyclient.svg" width="88" alt="Repultion">
+<img src="docs/images/repultion.svg" width="88" alt="Repultion">
 
 # Repultion
 
