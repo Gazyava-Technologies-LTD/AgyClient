@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
-import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -268,7 +267,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
     final textTheme = Theme.of(context).textTheme;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -293,13 +292,19 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
               selected: {_mode},
               showSelectedIcon: false,
               style: SegmentedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
+                visualDensity: VisualDensity.standard,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(0, 34),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
                 textStyle: textTheme.labelMedium,
               ),
               onSelectionChanged: (s) => setState(() => _mode = s.first),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           Expanded(
             child: _mode == 0
                 ? _buildDeviceHub(scheme, textTheme)
@@ -313,8 +318,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   Widget _buildDeviceHub(ColorScheme scheme, TextTheme textTheme) {
     final screen = _screen;
     final serial = _selectedSerial;
-    return _buildPreviewScrollView(
-      storageKey: 'device-hub',
+    return _buildDevicePreviewScrollView(
       controls: [
         Row(
           children: [
@@ -326,7 +330,6 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
             ),
             IconButton(
               tooltip: 'Refresh ADB & AVDs',
-              visualDensity: VisualDensity.compact,
               iconSize: 16,
               onPressed: _loadingDevices ? null : _refreshAndroidDevices,
               icon: const Icon(Icons.refresh_rounded),
@@ -377,11 +380,11 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
             ],
           ),
         ],
-        const SizedBox(height: 10),
+        const SizedBox(height: 6),
       ],
       preview: Material(
         color: scheme.surfaceContainerLowest,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: screen == null || serial == null
             ? Center(
@@ -444,89 +447,127 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
   }
 
   Widget _buildComposePreview(ColorScheme scheme, TextTheme textTheme) {
-    return _buildPreviewScrollView(
-      storageKey: 'compose-preview',
-      controls: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '@Preview functions (${_composePreviews.length})',
-                style: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: constraints.maxHeight * 0.45,
             ),
-            IconButton(
-              tooltip: 'Rescan @Preview',
-              visualDensity: VisualDensity.compact,
-              iconSize: 16,
-              onPressed: _loadingPreviews ? null : _scanComposePreviews,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-          ],
-        ),
-        if (_composePreviews.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(
-              'No Jetpack Compose @Preview functions found in the active workspace.',
-              style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          )
-        else
-          SizedBox(
-            height: 120,
             child: ListView.builder(
+              key: const PageStorageKey('compose-preview-functions'),
+              padding: EdgeInsets.zero,
               primary: false,
-              itemCount: _composePreviews.length,
-              itemBuilder: (_, i) {
-                final item = _composePreviews[i];
+              shrinkWrap: true,
+              itemCount: _composePreviews.isEmpty
+                  ? 2
+                  : _composePreviews.length + 1,
+              itemBuilder: (context, index) {
+                if (index == 0) {
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '@Preview functions (${_composePreviews.length})',
+                          style: textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Rescan @Preview',
+                        iconSize: 16,
+                        onPressed: _loadingPreviews
+                            ? null
+                            : _scanComposePreviews,
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                    ],
+                  );
+                }
+                if (_composePreviews.isEmpty) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      'No Jetpack Compose @Preview functions found in the active workspace.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  );
+                }
+                final item = _composePreviews[index - 1];
                 return ListTile(
                   dense: true,
-                  leading: Icon(Icons.widgets_outlined, size: 15, color: scheme.primary),
-                  title: Text(item.fnName, style: textTheme.bodyMedium),
+                  leading: Icon(
+                    Icons.widgets_outlined,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  title: Text(
+                    item.fnName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall,
+                  ),
                   subtitle: Text(
                     p.basename(item.filePath),
-                    style: textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                   onTap: () => _renderComposePreview(item.filePath, item.fnName),
                 );
               },
             ),
           ),
-        const SizedBox(height: 8),
-      ],
-      preview: Material(
-        color: scheme.surfaceContainerLowest,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-        clipBehavior: Clip.antiAlias,
-        child: _previewPng != null
-            ? InteractiveViewer(
-                minScale: 0.5,
-                maxScale: 5.0,
-                child: Center(child: Image.memory(_previewPng!, fit: BoxFit.contain)),
-              )
-            : Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    _previewStatus ?? 'Select a @Preview function to render.',
-                    textAlign: TextAlign.center,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Material(
+                color: scheme.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(8),
+                clipBehavior: Clip.antiAlias,
+                child: _previewPng != null
+                    ? InteractiveViewer(
+                        minScale: 0.5,
+                        maxScale: 5.0,
+                        child: Center(
+                          child: Image.memory(
+                            _previewPng!,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      )
+                    : Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Text(
+                            _previewStatus ??
+                                'Select a @Preview function to render.',
+                            textAlign: TextAlign.center,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
               ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildPreviewScrollView({
-    required String storageKey,
+  Widget _buildDevicePreviewScrollView({
     required List<Widget> controls,
     required Widget preview,
   }) => CustomScrollView(
-    key: PageStorageKey(storageKey),
+    key: const PageStorageKey('device-hub'),
     primary: false,
     slivers: [
       SliverToBoxAdapter(
@@ -537,7 +578,7 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
       ),
       SliverFillRemaining(
         hasScrollBody: false,
-        child: SizedBox(height: 220, child: preview),
+        child: SizedBox(height: 176, child: preview),
       ),
     ],
   );
