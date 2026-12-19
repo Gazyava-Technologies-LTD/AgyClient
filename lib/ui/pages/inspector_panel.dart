@@ -850,7 +850,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
             controller: symCtrl,
             autofocus: true,
             onSubmitted: (v) => Navigator.of(dCtx).pop(v.trim()),
-            decoration: const InputDecoration(hintText: 'Symbol name…'),
+            decoration: agyFieldDecoration(dCtx, hintText: 'Symbol name…'),
           ),
           actions: [
             TextButton(
@@ -1498,14 +1498,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
                     autofocus: true,
                     maxLines: 3,
                     minLines: 2,
-                    decoration: InputDecoration(
+                    decoration: agyFieldDecoration(
+                      dialogCtx,
                       hintText: 'Enter commit message…',
-                      filled: true,
-                      fillColor: scheme.surfaceContainerHigh,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        borderSide: BorderSide.none,
-                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1639,7 +1634,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
         content: TextField(
           controller: branchCtrl,
           autofocus: true,
-          decoration: const InputDecoration(
+          decoration: agyFieldDecoration(
+            ctx,
             labelText: 'New branch name',
             hintText: 'feat/my-task',
           ),
