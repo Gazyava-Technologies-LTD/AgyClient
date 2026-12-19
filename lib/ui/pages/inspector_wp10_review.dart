@@ -255,58 +255,64 @@ class _InspectorReviewTab extends StatelessWidget {
     String? turnLabel,
     int fileCount,
   ) {
+    const uncommittedTurn = -1;
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 216),
-      child: PopupMenuButton<int?>(
-        tooltip: 'Filter changes by turn',
-        padding: EdgeInsets.zero,
-        onSelected: (val) =>
-            state._update(() => state._selectedTurnStepIndex = val),
-        itemBuilder: (_) => [
-          PopupMenuItem<int?>(
-            value: null,
-            child: Text('Uncommitted ($fileCount files)'),
+      child: Material(
+        color: scheme.surfaceContainer,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
+        clipBehavior: Clip.antiAlias,
+        child: PopupMenuButton<int>(
+          tooltip: 'Filter changes by turn',
+          padding: EdgeInsets.zero,
+          position: PopupMenuPosition.under,
+          onSelected: (val) => state._update(
+            () => state._selectedTurnStepIndex = val == uncommittedTurn
+                ? null
+                : val,
           ),
-          for (final t in turns.reversed)
-            PopupMenuItem<int?>(
-              value: t.stepIndex,
-              child: Text(
-                t.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+          itemBuilder: (_) => [
+            PopupMenuItem<int>(
+              value: uncommittedTurn,
+              child: Text('Uncommitted ($fileCount files)'),
             ),
-        ],
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainer,
-            borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
+            for (final t in turns.reversed)
+              PopupMenuItem<int>(
+                value: t.stepIndex,
                 child: Text(
-                  turnLabel ?? 'Uncommitted',
+                  t.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurface,
-                    fontWeight: FontWeight.w600,
-                  ),
                 ),
               ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 15,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
+          ],
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 34),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    turnLabel ?? 'Uncommitted',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelMedium?.copyWith(
+                      color: scheme.onSurface,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 15,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -318,64 +324,71 @@ class _InspectorReviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return Material(
       color: scheme.primary,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
       clipBehavior: Clip.antiAlias,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          InkWell(
-            onTap: () => state._showQuickCommitDialog(context, ctrl),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 40),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Align(
-                  widthFactor: 1,
-                  heightFactor: 1,
-                  child: Text(
-                    'Commit',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: scheme.onPrimary,
-                      fontWeight: FontWeight.w600,
+      child: IntrinsicHeight(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: () => state._showQuickCommitDialog(context, ctrl),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 34),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
+                  child: Align(
+                    widthFactor: 1,
+                    child: Text(
+                      'Commit',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: scheme.onPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          Container(
-            width: 1,
-            height: 16,
-            color: scheme.onPrimary.withValues(alpha: 0.25),
-          ),
-          PopupMenuButton<String>(
-            tooltip: 'Commit & Git options',
-            padding: EdgeInsets.zero,
-            onSelected: (action) {
-              if (action == 'commit') {
-                state._showQuickCommitDialog(context, ctrl);
-              } else if (action == 'git') {
-                state.widget.onTabChanged(InspectorTab.git);
-              } else if (action == 'refresh') {
-                ctrl.refreshActiveDiffs();
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
-              PopupMenuItem(value: 'git', child: Text('Open Git panel')),
-              PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
-            ],
-            child: SizedBox(
-              width: 40,
-              height: 40,
-              child: Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 18,
-                color: scheme.onPrimary,
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              indent: 6,
+              endIndent: 6,
+              color: scheme.onPrimary.withValues(alpha: 0.25),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Commit & Git options',
+              padding: EdgeInsets.zero,
+              position: PopupMenuPosition.under,
+              onSelected: (action) {
+                if (action == 'commit') {
+                  state._showQuickCommitDialog(context, ctrl);
+                } else if (action == 'git') {
+                  state.widget.onTabChanged(InspectorTab.git);
+                } else if (action == 'refresh') {
+                  ctrl.refreshActiveDiffs();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'commit', child: Text('Commit changes…')),
+                PopupMenuItem(value: 'git', child: Text('Open Git panel')),
+                PopupMenuItem(value: 'refresh', child: Text('Refresh diffs')),
+              ],
+              child: SizedBox(
+                width: 32,
+                child: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: scheme.onPrimary,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -537,6 +550,7 @@ class _InspectorReviewTab extends StatelessWidget {
                 final isSelected = d.uri == activeUri;
                 final badge = fileTypeBadge(d.uri, scheme);
                 final relDir = state._relativeDirFor(d.uri, ctrl);
+                final selectedColor = scheme.onSecondaryContainer;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: Material(
@@ -552,17 +566,21 @@ class _InspectorReviewTab extends StatelessWidget {
                           state._collapsedDiffUris.remove(d.uri);
                         });
                         WidgetsBinding.instance.addPostFrameCallback((_) {
-                          state._scrollToDiffFile(d.uri);
+                          if (state.mounted) state._scrollToDiffFile(d.uri);
                         });
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
-                          vertical: 6,
+                          vertical: 4,
                         ),
                         child: Row(
                           children: [
-                            Icon(badge.icon, size: 13, color: badge.color),
+                            Icon(
+                              badge.icon,
+                              size: 13,
+                              color: isSelected ? selectedColor : badge.color,
+                            ),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Tooltip(
@@ -577,7 +595,7 @@ class _InspectorReviewTab extends StatelessWidget {
                                       overflow: TextOverflow.ellipsis,
                                       style: textTheme.labelMedium?.copyWith(
                                         color: isSelected
-                                            ? scheme.onSecondaryContainer
+                                            ? selectedColor
                                             : scheme.onSurface,
                                       ),
                                     ),
@@ -588,7 +606,7 @@ class _InspectorReviewTab extends StatelessWidget {
                                         overflow: TextOverflow.ellipsis,
                                         style: textTheme.bodySmall?.copyWith(
                                           color: isSelected
-                                              ? scheme.onSecondaryContainer
+                                              ? selectedColor
                                               : scheme.onSurfaceVariant,
                                         ),
                                       ),
@@ -606,9 +624,13 @@ class _InspectorReviewTab extends StatelessWidget {
                                 final letter = isNew
                                     ? 'U'
                                     : (isDel ? 'D' : 'M');
-                                final color = isNew
-                                    ? scheme.tertiary
-                                    : (isDel ? scheme.error : scheme.primary);
+                                final color = isSelected
+                                    ? selectedColor
+                                    : isNew
+                                    ? diffAddedForeground(scheme.brightness)
+                                    : isDel
+                                    ? diffRemovedForeground(scheme.brightness)
+                                    : scheme.primary;
                                 return Text(
                                   letter,
                                   style: textTheme.labelSmall?.copyWith(

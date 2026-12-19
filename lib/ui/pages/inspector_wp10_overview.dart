@@ -78,22 +78,25 @@ class _InspectorOverviewTab extends StatelessWidget {
       }
     }
 
+    final divider = Divider(
+      height: 12,
+      thickness: 1,
+      color: Theme.of(context).colorScheme.outlineVariant
+          .withValues(alpha: 0.5),
+    );
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
       children: [
         if (ctx != null && ctx.maxContextTokens > 0) ...[
           _contextWindow(context, ctx),
-          const SizedBox(height: 8),
+          divider,
         ],
         _navigation(context, totalAdded, totalRemoved),
-        const SizedBox(height: 10),
+        divider,
         _sideQuestions(context, sideQuestions),
-        const SizedBox(height: 10),
+        divider,
         _tasksAndGoals(context, bgTasks, goals),
-        if (artifacts.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          _artifacts(context, artifacts),
-        ],
+        if (artifacts.isNotEmpty) ...[divider, _artifacts(context, artifacts)],
       ],
     );
   }
@@ -103,8 +106,8 @@ class _InspectorOverviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     return ExpressiveCard(
       color: scheme.surfaceContainer,
-      corner: ExpressiveShape.medium,
-      padding: const EdgeInsets.all(11),
+      corner: 10,
+      padding: const EdgeInsets.all(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -151,58 +154,49 @@ class _InspectorOverviewTab extends StatelessWidget {
   }
 
   Widget _navigation(BuildContext context, int totalAdded, int totalRemoved) {
-    final scheme = Theme.of(context).colorScheme;
-    return ExpressiveCard(
-      color: scheme.surfaceContainer,
-      corner: ExpressiveShape.large,
-      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _navRow(
+          context,
+          icon: Icons.difference_outlined,
+          label: 'Review',
+          trailing: (totalAdded > 0 || totalRemoved > 0)
+              ? _InspectorDiffTotals(added: totalAdded, removed: totalRemoved)
+              : (ctrl.activeDiffs.isNotEmpty
+                    ? _countPill(context, ctrl.activeDiffs.length)
+                    : null),
+          onTap: () {
+            ctrl.refreshActiveDiffs();
+            state.widget.onTabChanged(InspectorTab.diffs);
+          },
+        ),
+        _navRow(
+          context,
+          icon: Icons.description_outlined,
+          label: 'Files',
+          onTap: () => state.widget.onTabChanged(InspectorTab.files),
+        ),
+        ListenableBuilder(
+          listenable: ctrl.terminalChanges,
+          builder: (context, _) => _navRow(
+            context,
+            icon: Icons.terminal_rounded,
+            label: 'Terminal',
+            trailing: ctrl.terminals.isNotEmpty
+                ? _countPill(context, ctrl.terminals.length)
+                : null,
+            onTap: () => state.widget.onTabChanged(InspectorTab.terminal),
+          ),
+        ),
+        if (state.widget.onOpenPlugins != null)
           _navRow(
             context,
-            icon: Icons.difference_outlined,
-            label: 'Review',
-            trailing: (totalAdded > 0 || totalRemoved > 0)
-                ? _InspectorDiffTotals(
-                    added: totalAdded,
-                    removed: totalRemoved,
-                  )
-                : (ctrl.activeDiffs.isNotEmpty
-                      ? _countPill(context, ctrl.activeDiffs.length)
-                      : null),
-            onTap: () {
-              ctrl.refreshActiveDiffs();
-              state.widget.onTabChanged(InspectorTab.diffs);
-            },
+            icon: Icons.extension_outlined,
+            label: 'Plugins',
+            onTap: () => state.widget.onOpenPlugins!(),
           ),
-          _navRow(
-            context,
-            icon: Icons.description_outlined,
-            label: 'Files',
-            onTap: () => state.widget.onTabChanged(InspectorTab.files),
-          ),
-          ListenableBuilder(
-            listenable: ctrl.terminalChanges,
-            builder: (context, _) => _navRow(
-              context,
-              icon: Icons.terminal_rounded,
-              label: 'Terminal',
-              trailing: ctrl.terminals.isNotEmpty
-                  ? _countPill(context, ctrl.terminals.length)
-                  : null,
-              onTap: () => state.widget.onTabChanged(InspectorTab.terminal),
-            ),
-          ),
-          if (state.widget.onOpenPlugins != null)
-            _navRow(
-              context,
-              icon: Icons.extension_outlined,
-              label: 'Plugins',
-              onTap: state.widget.onOpenPlugins!,
-            ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -212,10 +206,8 @@ class _InspectorOverviewTab extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return ExpressiveCard(
-      color: scheme.surfaceContainer,
-      corner: ExpressiveShape.large,
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -309,21 +301,13 @@ class _InspectorOverviewTab extends StatelessWidget {
     List<({int stepIndex, String title, bool active})> goals,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    return ExpressiveCard(
-      color: scheme.surfaceContainer,
-      corner: ExpressiveShape.large,
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ..._backgroundTasks(context, bgTasks),
-          Divider(
-            height: 1,
-            color: scheme.outlineVariant.withValues(alpha: 0.25),
-          ),
-          ..._goals(context, goals),
-        ],
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ..._backgroundTasks(context, bgTasks),
+        Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        ..._goals(context, goals),
+      ],
     );
   }
 
@@ -586,10 +570,8 @@ class _InspectorOverviewTab extends StatelessWidget {
   Widget _artifacts(BuildContext context, List<ChatStep> artifacts) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return ExpressiveCard(
-      color: scheme.surfaceContainer,
-      corner: ExpressiveShape.large,
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -652,28 +634,36 @@ class _InspectorOverviewTab extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(6),
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Row(
-          children: [
-            Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                label,
-                style: textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurface,
-                  fontWeight: FontWeight.w500,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 32),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Row(
+            children: [
+              Icon(icon, size: 16, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
-            ),
-            if (trailing != null) ...[
-              const SizedBox(width: 8),
-              Flexible(child: trailing),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * 0.45,
+                  ),
+                  child: trailing,
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -687,7 +677,7 @@ class _InspectorOverviewTab extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Text(
         '$count',
@@ -719,8 +709,16 @@ class _InspectorDiffTotals extends StatelessWidget {
       spacing: 6,
       runSpacing: 4,
       children: [
-        Text('+$added', style: style?.copyWith(color: scheme.tertiary)),
-        Text('-$removed', style: style?.copyWith(color: scheme.error)),
+        Text(
+          '+$added',
+          style: style?.copyWith(color: diffAddedForeground(scheme.brightness)),
+        ),
+        Text(
+          '-$removed',
+          style: style?.copyWith(
+            color: diffRemovedForeground(scheme.brightness),
+          ),
+        ),
       ],
     );
   }
