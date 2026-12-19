@@ -590,18 +590,26 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
     final isPrimary = acc.id == ctrl.activeAccount.id;
     final status = ctrl.poolWorkerStatusFor(acc.id);
     final statusColor = _workerStatusColor(status, scheme);
+    final planBadge = acc.planBadge;
     final models = ctrl.models;
     final selectedModel = _harness.modelOverrideFor(acc.id);
 
-    return AnimatedContainer(
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(
+        end: selected ? scheme.surfaceContainerHigh : Colors.transparent,
+      ),
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : ExpressiveMotion.durationFast,
       curve: ExpressiveMotion.emphasizedDecelerate,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: selected ? scheme.surfaceContainerHigh : Colors.transparent,
+      builder: (context, color, child) => Material(
+        color: color,
         borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: child,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -646,7 +654,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (acc.isPro || acc.planName.isNotEmpty)
+                        if (planBadge.isNotEmpty)
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -657,9 +665,7 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              acc.planName.toUpperCase().contains('ULTRA')
-                                  ? 'ULTRA'
-                                  : 'PRO',
+                              planBadge,
                               style: textTheme.labelSmall?.copyWith(
                                 fontWeight: FontWeight.w700,
                                 color: scheme.onSecondaryContainer,
@@ -983,12 +989,8 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
       _ => (scheme.onSurfaceVariant, Icons.schedule_rounded),
     };
 
-    return Container(
+    final content = Padding(
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: isWaiting ? scheme.surfaceContainerLow : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1278,6 +1280,12 @@ class _AccountHarnessPanelState extends State<AccountHarnessPanel> {
           ],
         ],
       ),
+    );
+    return Material(
+      color: isWaiting ? scheme.surfaceContainerLow : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: content,
     );
   }
 
