@@ -36,7 +36,7 @@ List<_MdBlock> _parseBlocksCached(String data) {
 /// - Clickable file chips with language-colored icons for `[name](file:///...)`
 /// - Clickable web links for `[text](https://...)`
 /// - Recursive inline parser (nested `` `code` `` and links inside `**bold**` / `*italic*`)
-/// - Compact rounded inline code pills (no ragged padding spaces)
+/// - Selectable inline code with a tonal background
 /// - Nested bullet & numbered lists with real indentation, tables, dividers, and code cards
 class AgyMarkdownView extends StatelessWidget {
   const AgyMarkdownView({
@@ -364,33 +364,21 @@ class AgyMarkdownView extends StatelessWidget {
     return spans;
   }
 
-  InlineSpan _inlineCodeSpan(
+  TextSpan _inlineCodeSpan(
     BuildContext context,
     String code,
     TextStyle? base,
   ) {
     final scheme = Theme.of(context).colorScheme;
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 1.5),
-        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Text(
-          code,
-          // WidgetSpan already scales its entire child with the paragraph.
-          textScaler: TextScaler.noScaling,
-          style: TextStyle(
-            fontFamily: kCodeFontFamily,
-            fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
-            height: 1.3,
-            fontWeight: base?.fontWeight ?? FontWeight.w500,
-            color: scheme.primary,
-          ),
-        ),
+    return TextSpan(
+      text: code,
+      style: (base ?? const TextStyle()).copyWith(
+        fontFamily: kCodeFontFamily,
+        fontSize: (codeFontSize - 0.5).clamp(11.0, 16.0),
+        height: 1.3,
+        fontWeight: base?.fontWeight ?? FontWeight.w500,
+        color: scheme.primary,
+        backgroundColor: scheme.surfaceContainerHigh,
       ),
     );
   }
