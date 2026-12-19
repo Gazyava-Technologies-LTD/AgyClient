@@ -166,6 +166,7 @@ Future<_DesktopController> _open(
   WidgetTester tester, {
   Size size = const Size(1340, 860),
   double textScale = 1,
+  bool disableAnimations = false,
   bool existingChat = true,
   String sendKeyMode = 'enter',
   List<ProjectItem> projectsList = const [],
@@ -189,8 +190,10 @@ Future<_DesktopController> _open(
         seedColor: const Color(kAgyDefaultSeedArgb),
       ),
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context)
-            .copyWith(textScaler: TextScaler.linear(textScale)),
+        data: MediaQuery.of(context).copyWith(
+          textScaler: TextScaler.linear(textScale),
+          disableAnimations: disableAnimations,
+        ),
         child: child!,
       ),
       home: AgyAppShell(controller: ctrl),
@@ -381,6 +384,39 @@ void main() {
     );
   });
 
+  testWidgets('chat search clears in place and respects reduced motion', (
+    tester,
+  ) async {
+    await _open(tester, disableAnimations: true);
+    final send = find.byKey(const ValueKey('btn_send'));
+    expect(tester.getSize(send).height, 34);
+
+    await tester.tap(_field(_draftHint));
+    await _hotkey(tester, LogicalKeyboardKey.keyF);
+    final search = _field('Search in conversation…');
+    final searchTransition = find.ancestor(
+      of: search,
+      matching: find.descendant(
+        of: find.byType(ChatPage),
+        matching: find.byType(AnimatedSize),
+      ),
+    );
+    expect(searchTransition, findsNothing);
+
+    await tester.enterText(search, 'missing result');
+    await tester.pump();
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pump();
+    final field = tester.widget<TextField>(search);
+    expect(field.controller!.text, isEmpty);
+    expect(field.focusNode!.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(search, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('arrow keys scroll to the selected palette result', (
     tester,
   ) async {
@@ -395,7 +431,13 @@ void main() {
       await tester.pump();
     }
     await _pump(tester);
-    expect(find.text('Palette result 14').hitTestable(), findsOneWidget);
+    final result = find.text('Palette result 14').hitTestable();
+    expect(result, findsOneWidget);
+    expect(tester.widget<Text>(result).maxLines, 1);
+    final row = find
+        .ancestor(of: result, matching: find.byType(Material))
+        .first;
+    expect(tester.widget<Material>(row).animationDuration, Duration.zero);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _pump(tester);
     expect(ctrl.paletteResult, 'result-14');
