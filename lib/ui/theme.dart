@@ -3,13 +3,13 @@ import 'package:material_ui/material_ui.dart';
 
 const int kAgyDefaultSeedArgb = 0xFF1A73E8;
 
-const List<int> kAgySeedPalette = [
-  0xFF1A73E8, // Cobalt
-  0xFF006D77, // Slate Teal
-  0xFF3F6212, // Moss
-  0xFF8C5200, // Ochre
-  0xFF5E4DB2, // Indigo
-  0xFF475569, // Graphite
+const kAgySeedPalette = [
+  (0xFF1A73E8, 'Cobalt'),
+  (0xFF006D77, 'Slate teal'),
+  (0xFF3F6212, 'Moss'),
+  (0xFF8C5200, 'Ochre'),
+  (0xFF5E4DB2, 'Indigo'),
+  (0xFF475569, 'Graphite'),
 ];
 
 /// Builds a clean, harmonious Material 3 Expressive (`kequi`) theme using

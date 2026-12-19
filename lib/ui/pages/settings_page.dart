@@ -1415,7 +1415,7 @@ class _GeneralSettings extends StatelessWidget {
           content: TextField(
             controller: ctrl,
             autofocus: true,
-            decoration: InputDecoration(hintText: hintText),
+            decoration: _settingsInput(ctx, hint: hintText),
             onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
           ),
           actions: [
@@ -1609,28 +1609,15 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                         fontWeight: FontWeight.w600,
                       ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
                         controller: draft.deviceName,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontFamily: 'Consolas',
-                            ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          fillColor: scheme.surfaceContainer,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                        ),
+                        style: Theme.of(context).textTheme.bodyMedium,
+                        textAlignVertical: TextAlignVertical.center,
+                        decoration: _settingsInput(context),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -2097,9 +2084,8 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                       content: TextField(
                         controller: hostCtrl,
                         autofocus: true,
-                        decoration: const InputDecoration(
+                        decoration: _settingsInput(ctx, hint: 'dev@192.168.1.10').copyWith(
                           labelText: 'Host or user@hostname',
-                          hintText: 'dev@192.168.1.10',
                         ),
                         onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
                       ),
@@ -2667,35 +2653,18 @@ class _AppearanceSettings extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Wrap(
-                  spacing: 10,
+                  spacing: 6,
+                  runSpacing: 6,
                   children: [
-                    for (final argb in kAgySeedPalette)
-                      InkWell(
-                        borderRadius: BorderRadius.circular(999),
+                    for (final (argb, label) in kAgySeedPalette)
+                      _ColorOption(
+                        label: label,
+                        color: Color(argb),
+                        selected: settings.seedColorArgb == argb && !settings.useDynamicColor,
                         onTap: () => ctrl.updateClientSettings(
-                          settings.copyWith(
-                            seedColorArgb: argb,
-                            useDynamicColor: false,
-                          ),
-                        ),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: Color(argb),
-                            shape: BoxShape.circle,
-                          ),
-                          child: settings.seedColorArgb == argb &&
-                                  !settings.useDynamicColor
-                              ? const Icon(
-                                  Icons.check_rounded,
-                                  size: 16,
-                                  color: Colors.white,
-                                )
-                              : null,
+                          settings.copyWith(seedColorArgb: argb, useDynamicColor: false),
                         ),
                       ),
                   ],
@@ -2709,7 +2678,6 @@ class _AppearanceSettings extends StatelessWidget {
   }
 
   List<Widget> _buildChatDisplay(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final settings = ctrl.settings;
     return [
       const _SettingsHeading('Chat Display'),
@@ -2760,46 +2728,32 @@ class _AppearanceSettings extends StatelessWidget {
               ),
             ),
           ),
-          ExpressiveGroupTile(
-            color: scheme.surfaceContainerLow,
-            child: Row(
+          _settingTile(
+            context,
+            title: 'Code font size',
+            subtitle: 'Applies to code blocks, diffs, and terminal.',
+            action: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Code font size',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                Flexible(
+                  child: SizedBox(
+                    width: 200,
+                    child: Slider(
+                      min: 11,
+                      max: 17,
+                      divisions: 6,
+                      value: settings.codeFontSize.clamp(11.0, 17.0),
+                      onChanged: (v) => ctrl.updateClientSettings(
+                        settings.copyWith(codeFontSize: v),
                       ),
-                      Text(
-                        'Applies to code blocks, diffs, and terminal.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-                SizedBox(
-                  width: 140,
-                  child: Slider(
-                    min: 11,
-                    max: 17,
-                    divisions: 6,
-                    value: settings.codeFontSize.clamp(11.0, 17.0),
-                    onChanged: (v) => ctrl.updateClientSettings(
-                      settings.copyWith(codeFontSize: v),
                     ),
                   ),
                 ),
                 Text(
                   '${settings.codeFontSize.round()}px',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ],
             ),
@@ -2807,6 +2761,56 @@ class _AppearanceSettings extends StatelessWidget {
         ],
       ),
     ];
+  }
+}
+
+class _ColorOption extends StatelessWidget {
+  const _ColorOption({
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : ExpressiveMotion.durationFast;
+    return Tooltip(
+      message: label,
+      child: Semantics(
+        button: true,
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: AnimatedContainer(
+            duration: duration,
+            curve: ExpressiveMotion.emphasized,
+            margin: const EdgeInsets.all(4),
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(selected ? 12 : 18),
+            ),
+            child: AnimatedScale(
+              duration: duration,
+              scale: selected ? 1 : 0,
+              curve: ExpressiveMotion.emphasizedDecelerate,
+              child: const Icon(Icons.check_rounded, size: 22, color: Colors.white),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -3435,21 +3439,11 @@ class _AccountSettings extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Material(
-                  color: scheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(14),
-                  child: TextField(
-                    controller: _authCodeCtrl,
-                    decoration: const InputDecoration(
-                      hintText: 'Paste OAuth code…',
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
-                  ),
+                child: TextField(
+                  controller: _authCodeCtrl,
+                  textAlignVertical: TextAlignVertical.center,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                  decoration: _settingsInput(context, hint: 'Paste OAuth code…'),
                 ),
               ),
               const SizedBox(width: 8),
@@ -3579,6 +3573,26 @@ class _AccountSettings extends StatelessWidget {
       ),
     );
   }
+}
+
+InputDecoration _settingsInput(BuildContext context, {String? hint}) {
+  final scheme = Theme.of(context).colorScheme;
+  final border = OutlineInputBorder(
+    borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+    borderSide: BorderSide(color: scheme.outlineVariant),
+  );
+  return InputDecoration(
+    hintText: hint,
+    filled: true,
+    fillColor: scheme.surface,
+    isDense: true,
+    constraints: const BoxConstraints(minHeight: 40),
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    enabledBorder: border,
+    focusedBorder: border.copyWith(
+      borderSide: BorderSide(color: scheme.primary, width: 2),
+    ),
+  );
 }
 
 Widget _settingLabel(BuildContext context, String title, String subtitle) {
