@@ -27,17 +27,22 @@ class _DesktopController extends AgyController {
   _DesktopController({
     this.existingChat = true,
     this.sendKeyMode = 'enter',
+    this.queuedMessageDelivery = 'queue',
     this.projectsList = const [],
     this.sideQuestionsList = const [],
   }) : super(
          backend: FakeNativeBackend(
            nativeLoaded: false,
-           initialSettings: ClientSettings(sendKeyMode: sendKeyMode),
+           initialSettings: ClientSettings(
+             sendKeyMode: sendKeyMode,
+             queuedMessageDelivery: queuedMessageDelivery,
+           ),
          ),
        );
 
   final bool existingChat;
   final String sendKeyMode;
+  final String queuedMessageDelivery;
   final List<ProjectItem> projectsList;
   final List<({String cascadeId, String title})> sideQuestionsList;
   final sent = <(String?, String, List<PendingAttachment>)>[];
@@ -45,12 +50,16 @@ class _DesktopController extends AgyController {
   final renamed = <(String, String?)>[];
   final terminalInput = <(String, String)>[];
   List<Map<String, String>> terminalsOnServer = const [];
+  List<ChatStep> history = const [];
   bool generating = false;
   int stops = 0;
   String? paletteResult;
 
   @override
-  ClientSettings get settings => ClientSettings(sendKeyMode: sendKeyMode);
+  ClientSettings get settings => ClientSettings(
+    sendKeyMode: sendKeyMode,
+    queuedMessageDelivery: queuedMessageDelivery,
+  );
   @override
   String? get activeCascadeId => existingChat ? 'main' : null;
   @override
@@ -61,6 +70,9 @@ class _DesktopController extends AgyController {
   List<({String cascadeId, String title})> get sideQuestions => sideQuestionsList;
   @override
   bool get activeGenerating => generating;
+  @override
+  List<ChatStep> get activeSteps =>
+      history.isEmpty ? super.activeSteps : history;
   @override
   List<ConversationSummary> get conversations => [
     const ConversationSummary(
@@ -101,6 +113,12 @@ class _DesktopController extends AgyController {
   @override
   Future<void> selectConversation(String cascadeId) async {
     paletteResult = cascadeId;
+  }
+
+  Future<void> enqueueMessageForEditing(String text) async {
+    await super.selectConversation('main');
+    generating = true;
+    await super.sendMessage(text);
   }
 
   @override
@@ -169,6 +187,7 @@ Future<_DesktopController> _open(
   bool disableAnimations = false,
   bool existingChat = true,
   String sendKeyMode = 'enter',
+  String queuedMessageDelivery = 'queue',
   List<ProjectItem> projectsList = const [],
   List<({String cascadeId, String title})> sideQuestionsList = const [],
 }) async {
@@ -179,6 +198,7 @@ Future<_DesktopController> _open(
   final ctrl = _DesktopController(
     existingChat: existingChat,
     sendKeyMode: sendKeyMode,
+    queuedMessageDelivery: queuedMessageDelivery,
     projectsList: projectsList,
     sideQuestionsList: sideQuestionsList,
   )..startServer();
@@ -216,6 +236,153 @@ void main() {
     await _pump(tester);
     expect(find.byTooltip('Collapse sidebar (Ctrl+B)').hitTestable(), findsOneWidget);
     expect(find.byType(InspectorPanel), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Chat Send requires text or an attachment and Stop stays enabled', (
+    tester,
+  ) async {
+    final ctrl = await _open(tester);
+    final composer = _field(_draftHint);
+    final send = find.byKey(const ValueKey('btn_send'));
+    final sendButton = find.descendant(
+      of: send,
+      matching: find.byType(FilledButton),
+    );
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
+
+    await tester.enterText(composer, '   ');
+    await _pump(tester);
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
+
+    const attachment = PendingAttachment(
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      base64Data: 'bm90ZXM=',
+    );
+    ctrl.setDraftAttachments('main', [attachment]);
+    await _pump(tester);
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNotNull);
+    await tester.tap(send);
+    await _pump(tester);
+    final (conversation, text, attachments) = ctrl.sent.single;
+    expect(conversation, 'main');
+    expect(text, isEmpty);
+    expect(attachments, [attachment]);
+
+    await tester.enterText(composer, 'draft');
+    await _pump(tester);
+    expect(tester.widget<FilledButton>(sendButton).onPressed, isNotNull);
+    ctrl.generating = true;
+    ctrl.clearDraft('main');
+    await _pump(tester);
+    final stop = find.byKey(const ValueKey('btn_stop'));
+    await tester.tap(stop);
+    await _pump(tester);
+    expect(ctrl.stops, 1);
+    expect(ctrl.sent, hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (delivery, tooltip) in [
+    ('queue', 'Queue message (Ctrl+Enter)'),
+    ('immediate', 'Send immediately (Ctrl+Enter)'),
+  ]) {
+    testWidgets('Chat $delivery shows Ctrl+Enter and waits for IME commit', (
+      tester,
+    ) async {
+      final ctrl = await _open(
+        tester,
+        sendKeyMode: 'ctrl_enter',
+        queuedMessageDelivery: delivery,
+      );
+      ctrl.generating = true;
+      final composer = _field(_draftHint);
+      await tester.showKeyboard(composer);
+      const composing = TextEditingValue(
+        text: '日本語',
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 0, end: 3),
+      );
+      tester.testTextInput.updateEditingValue(composing);
+      await _pump(tester);
+
+      final send = find.byTooltip(tooltip);
+      expect(send, findsOneWidget);
+      await _hotkey(tester, LogicalKeyboardKey.enter);
+      await tester.tap(send);
+      await _pump(tester);
+      expect(ctrl.sent, isEmpty);
+
+      await tester.showKeyboard(composer);
+      tester.testTextInput.updateEditingValue(
+        composing.copyWith(composing: TextRange.empty),
+      );
+      await _pump(tester);
+      await _hotkey(tester, LogicalKeyboardKey.enter);
+      expect(ctrl.sent.single.$2, composing.text);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Chat edit and revert dialogs respect reduced motion', (
+    tester,
+  ) async {
+    final ctrl = await _open(tester, disableAnimations: true);
+    ctrl.history = const [
+      ChatStep(
+        index: 0,
+        kind: ChatStepKind.userInput,
+        rawType: 'USER_INPUT',
+        status: 'DONE',
+        text: 'Previous message',
+      ),
+    ];
+    await ctrl.enqueueMessageForEditing('Queued draft');
+    await _pump(tester);
+    expect(ctrl.queuedMessages.single.text, 'Queued draft');
+
+    Future<void> openDialog(String tooltip, String title) async {
+      await tester.tap(find.byTooltip(tooltip));
+      await tester.pump();
+      final dialog = find.widgetWithText(AlertDialog, title);
+      expect(dialog, findsOneWidget);
+      expect(
+        ModalRoute.of(tester.element(dialog))!.transitionDuration,
+        Duration.zero,
+      );
+    }
+
+    void expectEditor(String hint, String expectedText) {
+      final field = tester.widget<TextField>(_field(hint));
+      expect(field.controller!.text, expectedText);
+      final border = field.decoration!.focusedBorder;
+      expect(border, isA<OutlineInputBorder>());
+      expect(
+        (border as OutlineInputBorder).borderRadius,
+        BorderRadius.circular(8),
+      );
+    }
+
+    await openDialog('Edit & resend message', 'Edit & Resend Message');
+    expectEditor('Edit your message…', 'Previous message');
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+
+    await openDialog('Revert to here', 'Revert conversation?');
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+
+    await openDialog('Edit queued message', 'Edit Queued Message');
+    expectEditor('Edit queued message…', 'Queued draft');
+    await tester.enterText(
+      _field('Edit queued message…'),
+      'Updated queued draft',
+    );
+    await tester.tap(find.text('Save'));
+    await _pump(tester);
+    expect(ctrl.queuedMessages.single.text, 'Updated queued draft');
+    expect(ctrl.sent, isEmpty);
     expect(tester.takeException(), isNull);
   });
 

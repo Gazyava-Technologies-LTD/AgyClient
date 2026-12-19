@@ -721,8 +721,10 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _submit() async {
     final ctrl = widget.controller;
-    if (!ctrl.serverStatus.isRunning || ctrl.creatingConversation ||
-        ctrl.activeCascadeId != _lastCascadeId) {
+    if (!ctrl.serverStatus.isRunning ||
+        ctrl.creatingConversation ||
+        ctrl.activeCascadeId != _lastCascadeId ||
+        isImeComposing(_inputCtrl.value)) {
       return;
     }
     final text = _inputCtrl.text.trim();
@@ -3320,6 +3322,7 @@ class _ComposerSendButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final shortcut = useCtrlEnter ? 'Ctrl+Enter' : 'Enter';
     return AnimatedSwitcher(
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -3353,11 +3356,11 @@ class _ComposerSendButton extends StatelessWidget {
               key: ValueKey(generating ? 'btn_queue' : 'btn_send'),
               message: generating
                   ? (sendImmediately
-                        ? 'Send immediately (Enter)'
-                        : 'Queue message (Enter)')
-                  : (useCtrlEnter ? 'Send (Ctrl+Enter)' : 'Send (Enter)'),
+                        ? 'Send immediately ($shortcut)'
+                        : 'Queue message ($shortcut)')
+                  : 'Send ($shortcut)',
               child: FilledButton(
-                onPressed: onSubmit,
+                onPressed: hasContent ? onSubmit : null,
                 style: FilledButton.styleFrom(
                   shape: ExpressiveShape.border(ExpressiveShape.small),
                   padding: EdgeInsets.zero,
