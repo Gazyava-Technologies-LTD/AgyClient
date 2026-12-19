@@ -584,6 +584,39 @@ void main() {
   );
 
   testWidgets(
+    'ArrowUp reveals the last slash suggestion and Tab selects it at scale 2',
+    (tester) async {
+      final ctrl = await _open(
+        tester,
+        size: const Size(920, 620),
+        textScale: 2,
+      );
+      final composer = _field(_draftHint);
+      final lastSuggestion = find.descendant(
+        of: find.byType(ChatPage),
+        matching: find.text('antigravity-guide'),
+      );
+
+      await tester.enterText(composer, '/');
+      await _pump(tester);
+      expect(lastSuggestion.hitTestable(), findsNothing);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(lastSuggestion.hitTestable(), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await _pump(tester);
+      expect(
+        tester.widget<TextField>(composer).controller!.text,
+        '/antigravity-guide ',
+      );
+      expect(ctrl.sent, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'shared slot keeps Inspector on project onOpenFiles and switches to Split on Overview Side Question tap',
     (tester) async {
       final ctrl = await _open(
