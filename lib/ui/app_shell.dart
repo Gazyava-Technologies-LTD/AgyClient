@@ -363,9 +363,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
         child: TickerMode(
           enabled: !ctrl.isInTray,
           child: Scaffold(
-            backgroundColor: scheme.brightness == Brightness.light
-                ? scheme.surfaceContainer
-                : scheme.surfaceContainerLowest,
+            backgroundColor: scheme.surfaceContainerLow,
             body: Column(
               children: [
                 if (Platform.isWindows) _buildDesktopTitleBar(context, ctrl),

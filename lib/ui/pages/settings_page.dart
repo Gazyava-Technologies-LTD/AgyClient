@@ -93,7 +93,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return ColoredBox(
-      color: Colors.transparent,
+      color: scheme.surfaceContainerLow,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -3622,7 +3622,7 @@ class _SettingsHeading extends StatelessWidget {
             title,
             style: theme.textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.w600,
-              color: theme.colorScheme.primary,
+              color: theme.colorScheme.onSurface,
             ),
           ),
         ),

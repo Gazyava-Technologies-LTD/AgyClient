@@ -180,12 +180,13 @@ ThemeData buildAgyTheme({
   );
 }
 
-/// Subtle tonal refinement so the outer canvas (`surfaceContainerLowest`),
-/// floating sheets (`surface`), cards (`surfaceContainerLow`), and popovers
-/// (`surfaceContainerHigh`) stay cleanly separated without muddy tinting.
+/// Keep the editor at the quietest level and lift sidebars one step above it.
 ColorScheme _refineSurfaceHierarchy(ColorScheme s, Brightness brightness) {
   if (brightness == Brightness.dark) {
     return s.copyWith(
+      surface: s.surfaceContainerLowest,
+      surfaceContainerLow: s.surface,
+      surfaceContainer: s.surfaceContainerLow,
       surfaceContainerLowest: Color.lerp(
         s.surfaceContainerLowest,
         Colors.black,

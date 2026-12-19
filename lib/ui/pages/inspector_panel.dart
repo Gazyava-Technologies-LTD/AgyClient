@@ -448,7 +448,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: scheme.surfaceContainerLow,
+      color: scheme.surface,
       borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Column(
