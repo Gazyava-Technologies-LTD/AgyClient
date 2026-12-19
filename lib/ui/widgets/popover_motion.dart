@@ -12,7 +12,7 @@ class PopoverMotion extends StatelessWidget {
     required this.child,
     this.alignment = Alignment.bottomLeft,
     this.slideOffset = const Offset(0, 8),
-    this.duration = const Duration(milliseconds: 190),
+    this.duration = ExpressiveMotion.durationFast,
   });
 
   final Widget child;
@@ -22,21 +22,30 @@ class PopoverMotion extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final opensAbove =
+        context
+            .dependOnInheritedWidgetOfExactType<_PopoverDirection>()
+            ?.opensAbove ??
+        true;
+    final origin = opensAbove
+        ? alignment
+        : Alignment(alignment.x, -alignment.y);
     return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: duration,
+      tween: Tween<double>(begin: reduceMotion ? 1.0 : 0.0, end: 1.0),
+      duration: reduceMotion ? Duration.zero : duration,
       curve: ExpressiveMotion.emphasizedDecelerate,
       builder: (context, t, inner) {
-        final scale = 0.94 + (0.06 * t);
+        final scale = 0.96 + (0.04 * t);
         final dx = slideOffset.dx * (1.0 - t);
-        final dy = slideOffset.dy * (1.0 - t);
+        final dy = slideOffset.dy * (1.0 - t) * (opensAbove ? 1 : -1);
         return Opacity(
           opacity: t.clamp(0.0, 1.0),
           child: Transform.translate(
             offset: Offset(dx, dy),
             child: Transform.scale(
               scale: scale,
-              alignment: alignment,
+              alignment: origin,
               child: inner,
             ),
           ),
@@ -66,21 +75,41 @@ class AnchoredPopover extends StatelessWidget {
       layoutInfo.childPaintTransform,
       Offset.zero & layoutInfo.childSize,
     );
+    final opensAbove = anchor.center.dy >= layoutInfo.overlaySize.height / 2;
     return CustomSingleChildLayout(
-      delegate: _PopoverPlacement(anchor, alignRight: alignRight),
-      child: child,
+      delegate: _PopoverPlacement(
+        anchor,
+        alignRight: alignRight,
+        opensAbove: opensAbove,
+      ),
+      child: _PopoverDirection(opensAbove: opensAbove, child: child),
     );
   }
 }
 
+class _PopoverDirection extends InheritedWidget {
+  const _PopoverDirection({required this.opensAbove, required super.child});
+
+  final bool opensAbove;
+
+  @override
+  bool updateShouldNotify(_PopoverDirection oldWidget) =>
+      opensAbove != oldWidget.opensAbove;
+}
+
 class _PopoverPlacement extends SingleChildLayoutDelegate {
-  const _PopoverPlacement(this.anchor, {required this.alignRight});
+  const _PopoverPlacement(
+    this.anchor, {
+    required this.alignRight,
+    required this.opensAbove,
+  });
 
   static const _margin = 8.0;
   static const _gap = 10.0;
 
   final Rect anchor;
   final bool alignRight;
+  final bool opensAbove;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
@@ -89,12 +118,9 @@ class _PopoverPlacement extends SingleChildLayoutDelegate {
   @override
   Offset getPositionForChild(Size size, Size childSize) {
     final left = alignRight ? anchor.right - childSize.width : anchor.left;
-    final above = anchor.top - _gap - childSize.height;
-    final below = anchor.bottom + _gap;
-    final top =
-        above >= _margin || below + childSize.height > size.height - _margin
-        ? above
-        : below;
+    final top = opensAbove
+        ? anchor.top - _gap - childSize.height
+        : anchor.bottom + _gap;
     return Offset(
       left.clamp(
         _margin,
@@ -109,7 +135,9 @@ class _PopoverPlacement extends SingleChildLayoutDelegate {
 
   @override
   bool shouldRelayout(covariant _PopoverPlacement oldDelegate) =>
-      anchor != oldDelegate.anchor || alignRight != oldDelegate.alignRight;
+      anchor != oldDelegate.anchor ||
+      alignRight != oldDelegate.alignRight ||
+      opensAbove != oldDelegate.opensAbove;
 }
 
 /// Portal children share the shell's shortcut ancestors. Keep focus and
