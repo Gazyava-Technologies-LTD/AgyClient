@@ -115,13 +115,15 @@ class _WorkspacePageState extends State<WorkspacePage> {
           color: scheme.surfaceContainerLow,
           child: Container(
             foregroundDecoration: BoxDecoration(
-              border: stacked
-                  ? Border(bottom: divider)
-                  : Border(right: divider),
+              border: BorderDirectional(
+                bottom: stacked ? divider : BorderSide.none,
+                end: stacked ? BorderSide.none : divider,
+              ),
             ),
-            padding: stacked
-                ? EdgeInsets.only(bottom: divider.width)
-                : EdgeInsets.only(right: divider.width),
+            padding: EdgeInsetsDirectional.only(
+              bottom: stacked ? divider.width : 0,
+              end: stacked ? 0 : divider.width,
+            ),
             child: CustomScrollView(
               slivers: [
                 if (!stacked && constraints.maxHeight >= 320)
