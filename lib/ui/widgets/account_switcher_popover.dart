@@ -108,6 +108,10 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                         decoration: BoxDecoration(
                           color: statusDot,
                           shape: BoxShape.circle,
+                          border: Border.all(
+                            color: scheme.surfaceContainerLow,
+                            width: 1.5,
+                          ),
                         ),
                       ),
                     ),
@@ -208,113 +212,130 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
               ),
               child: Material(
                 color: scheme.surfaceContainerHigh,
-                elevation: 10,
-                shadowColor: Colors.black.withValues(alpha: 0.36),
+                elevation: 6,
+                shadowColor: scheme.shadow,
                 borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                 clipBehavior: Clip.antiAlias,
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-                        child: Row(
-                          children: [
-                            Text(
-                              'Accounts',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                            ),
-                            if (formatAccountTierSummary(ctrl.accounts)
-                                case final summary when summary.isNotEmpty) ...[
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  summary,
-                                  textAlign: TextAlign.end,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                        color: scheme.primary,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      Flexible(
-                        child: _AccountChoices(
-                          controller: ctrl,
-                          onSwitchAccount: (id) {
-                            _close();
-                            ctrl.switchAccount(id);
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      if (ctrl.serverStatus.isRunning &&
-                          ctrl.authChecked &&
-                          !ctrl.authStatus.hasValidAuth &&
-                          !ctrl.loginInProgress)
-                        _actionRow(
-                          context,
-                          icon: Icons.login_rounded,
-                          label: ctrl.activeAccount.email.isNotEmpty
-                              ? 'Sign in (${ctrl.activeAccount.email})'
-                              : 'Sign in with Google',
-                          onTap: () {
-                            _close();
-                            ctrl.startLogin(
-                              loginHintEmail: ctrl.activeAccount.email.isNotEmpty
-                                  ? ctrl.activeAccount.email
-                                  : null,
-                            );
-                          },
-                        ),
-                      _actionRow(
-                        context,
-                        icon: Icons.person_add_outlined,
-                        label: 'Add account (Pro / Google)',
-                        onTap: () {
-                          _close();
-                          ctrl.addAccount();
-                        },
-                      ),
-                      if (widget.onOpenCluster != null)
-                        _actionRow(
-                          context,
-                          icon: Icons.memory_rounded,
-                          label: 'Account Cluster (${ctrl.accounts.length} nodes)',
-                          onTap: () {
-                            _close();
-                            widget.onOpenCluster!();
-                          },
-                        ),
-                      _actionRow(
-                        context,
-                        icon: Icons.manage_accounts_outlined,
-                        label: 'Account settings',
-                        onTap: () {
-                          _close();
-                          widget.onOpenSettings();
-                        },
-                      ),
-                    ],
-                  ),
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([
+                    ctrl.serverChanges,
+                    ctrl.settingsChanges,
+                  ]),
+                  builder: (context, _) => _buildAccountMenu(context),
                 ),
               ),
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildAccountMenu(BuildContext context) {
+    final ctrl = widget.controller;
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final summary = formatAccountTierSummary(ctrl.accounts);
+    final heading = Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          Text('Accounts', style: textTheme.titleSmall),
+          if (summary.isNotEmpty)
+            Text(
+              summary,
+              style: textTheme.labelSmall?.copyWith(color: scheme.primary),
+            ),
+        ],
+      ),
+    );
+    final actions = <Widget>[
+      if (ctrl.serverStatus.isRunning &&
+          ctrl.authChecked &&
+          !ctrl.authStatus.hasValidAuth &&
+          !ctrl.loginInProgress)
+        _actionRow(
+          context,
+          icon: Icons.login_rounded,
+          label: ctrl.activeAccount.email.isNotEmpty
+              ? 'Sign in (${ctrl.activeAccount.email})'
+              : 'Sign in with Google',
+          onTap: () {
+            _close();
+            ctrl.startLogin(
+              loginHintEmail: ctrl.activeAccount.email.isNotEmpty
+                  ? ctrl.activeAccount.email
+                  : null,
+            );
+          },
+        ),
+      _actionRow(
+        context,
+        icon: Icons.person_add_outlined,
+        label: 'Add account (Pro / Google)',
+        onTap: () {
+          _close();
+          ctrl.addAccount();
+        },
+      ),
+      if (widget.onOpenCluster != null)
+        _actionRow(
+          context,
+          icon: Icons.memory_rounded,
+          label: 'Account Cluster (${ctrl.accounts.length} nodes)',
+          onTap: () {
+            _close();
+            widget.onOpenCluster!();
+          },
+        ),
+      _actionRow(
+        context,
+        icon: Icons.manage_accounts_outlined,
+        label: 'Account settings',
+        onTap: () {
+          _close();
+          widget.onOpenSettings();
+        },
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scrollTogether =
+            constraints.maxHeight <
+            124 + MediaQuery.textScalerOf(context).scale(110);
+        final choices = _AccountChoices(
+          controller: ctrl,
+          scrollable: !scrollTogether,
+          onSwitchAccount: (id) {
+            _close();
+            ctrl.switchAccount(id);
+          },
+        );
+        final content = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            heading,
+            if (scrollTogether) choices else Flexible(child: choices),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Divider(height: 1),
+            ),
+            ...actions,
+          ],
+        );
+        return scrollTogether
+            ? SingleChildScrollView(
+                padding: const EdgeInsets.all(8),
+                child: content,
+              )
+            : Padding(padding: const EdgeInsets.all(8), child: content);
+      },
     );
   }
 
@@ -327,25 +348,23 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
               Icon(icon, size: 16, color: scheme.onSurfaceVariant),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                        color: scheme.onSurface,
-                        fontWeight: FontWeight.w500,
-                      ),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
             ],
@@ -354,28 +373,21 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       ),
     );
   }
-
 }
 
 class _AccountChoices extends StatelessWidget {
   const _AccountChoices({
     required this.controller,
     required this.onSwitchAccount,
+    required this.scrollable,
   });
 
   final AgyController controller;
   final ValueChanged<String> onSwitchAccount;
+  final bool scrollable;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      controller.serverChanges,
-      controller.settingsChanges,
-    ]),
-    builder: (context, _) => _buildChoices(context),
-  );
-
-  Widget _buildChoices(BuildContext context) {
+  Widget build(BuildContext context) {
     final ctrl = controller;
     final scheme = Theme.of(context).colorScheme;
     final accounts = ctrl.sortedAccounts;
@@ -383,97 +395,94 @@ class _AccountChoices extends StatelessWidget {
     final otherPro = ctrl.proAccounts
         .where((a) => a.id != activeId)
         .firstOrNull;
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (ctrl.loginInProgress)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 13,
-                      height: 13,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: scheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Finish sign-in in browser',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                    ),
-                    if (ctrl.loginUrl != null)
-                      TextButton(
-                        onPressed: ctrl.reopenLoginUrl,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (ctrl.loginInProgress)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: scheme.primary,
                         ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Finish sign-in in browser',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Cancel sign-in',
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 18,
+                        onPressed: ctrl.cancelLogin,
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  if (ctrl.loginUrl != null)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: ctrl.reopenLoginUrl,
                         child: const Text('Open'),
                       ),
-                    IconButton(
-                      tooltip: 'Cancel sign-in',
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 15,
-                      onPressed: ctrl.cancelLogin,
-                      icon: const Icon(Icons.close_rounded),
                     ),
-                  ],
-                ),
+                ],
               ),
             ),
-          if (!ctrl.activeAccount.isPro &&
-              !ctrl.authStatus.isPro &&
-              otherPro != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: FilledButton.tonalIcon(
-                onPressed: () => onSwitchAccount(otherPro.id),
-                style: FilledButton.styleFrom(
-                  alignment: Alignment.centerLeft,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+          ),
+        if (!ctrl.activeAccount.isPro &&
+            !ctrl.authStatus.isPro &&
+            otherPro != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: FilledButton.tonalIcon(
+              onPressed: () => onSwitchAccount(otherPro.id),
+              style: FilledButton.styleFrom(
+                alignment: Alignment.centerLeft,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
                 ),
-                icon: const Icon(Icons.bolt_rounded, size: 16),
-                label: Text(
-                  'Switch to Pro (${otherPro.displayTitle})',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
                 ),
               ),
+              icon: const Icon(Icons.bolt_rounded, size: 16),
+              label: Text(
+                'Switch to Pro (${otherPro.displayTitle})',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          for (final acct in accounts)
-            _accountRow(
-              context,
-              account: acct,
-              selected: acct.id == activeId,
-              onTap: () => onSwitchAccount(acct.id),
-            ),
-        ],
-      ),
+          ),
+        for (final acct in accounts)
+          _accountRow(
+            context,
+            account: acct,
+            selected: acct.id == activeId,
+            onTap: () => onSwitchAccount(acct.id),
+          ),
+      ],
     );
+    return scrollable ? SingleChildScrollView(child: content) : content;
   }
 
   Widget _accountRow(
@@ -488,15 +497,13 @@ class _AccountChoices extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
-        color: selected
-            ? scheme.secondaryContainer.withValues(alpha: 0.72)
-            : Colors.transparent,
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: Row(
               children: [
                 CircleAvatar(
@@ -507,7 +514,6 @@ class _AccountChoices extends StatelessWidget {
                   child: Text(
                     _initials(account.displayTitle),
                     style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontSize: 10.5,
                       fontWeight: FontWeight.w700,
                       color: selected
                           ? scheme.onPrimaryContainer
@@ -515,7 +521,7 @@ class _AccountChoices extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 9),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -528,7 +534,7 @@ class _AccountChoices extends StatelessWidget {
                                 account.displayTitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall
+                                style: Theme.of(context).textTheme.bodyMedium
                                     ?.copyWith(
                                       fontWeight: selected
                                           ? FontWeight.w700
@@ -560,17 +566,18 @@ class _AccountChoices extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(
-                                fontSize: 10.5,
-                                color: scheme.onSurfaceVariant,
-                              ),
+                              ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                     ],
                   ),
                 ),
                 if (selected) ...[
                   const SizedBox(width: 6),
-                  Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: scheme.onSecondaryContainer,
+                ),
                 ],
               ],
             ),
@@ -603,7 +610,6 @@ Widget _planPill(
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: Theme.of(context).textTheme.labelSmall?.copyWith(
-          fontSize: 9.5,
           fontWeight: FontWeight.w700,
           color: highlight
               ? scheme.onPrimaryContainer
