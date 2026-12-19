@@ -151,7 +151,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         color: _portalCtrl.isShowing
             ? scheme.surfaceContainerHigh
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: (widget.models.isEmpty && !_portalCtrl.isShowing)
@@ -180,7 +180,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               : Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
-                    vertical: 6,
+                    vertical: 8,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -257,8 +257,9 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       layoutInfo.childPaintTransform,
       Offset.zero & layoutInfo.childSize,
     );
-    final opensLeft = anchor.center.dx > layoutInfo.overlaySize.width / 2;
-    final origin = opensLeft ? Alignment.bottomRight : Alignment.bottomLeft;
+    final overlayWidth = layoutInfo.overlaySize.width;
+    final opensLeft = anchor.center.dx > overlayWidth / 2;
+    final menuOrigin = opensLeft ? Alignment.bottomRight : Alignment.bottomLeft;
 
     return Stack(
       children: [
@@ -274,14 +275,30 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
           alignRight: opensLeft,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              const idealMenuWidth = 304.0;
+              const idealMenuWidth = 296.0;
+              const minMenuWidth = 220.0;
+              const gap = 8.0;
               final availableWidth = constraints.maxWidth;
-              final split = availableWidth >=
-                  376 + MediaQuery.textScalerOf(context).scale(64);
+              final inset = (overlayWidth - availableWidth) / 2;
+              final splitWidth = math.min(
+                availableWidth,
+                (opensLeft ? anchor.right : overlayWidth - anchor.left) - inset,
+              );
+              final minUsageWidth =
+                  148 + MediaQuery.textScalerOf(context).scale(64);
+              final split = splitWidth >= minMenuWidth + gap + minUsageWidth;
               final menuWidth = math.min(
                 idealMenuWidth,
-                split ? availableWidth * 0.55 : availableWidth,
+                split ? splitWidth - gap - minUsageWidth : availableWidth,
               );
+              final usageWidth = split
+                  ? math.min(
+                      math.max(248.0, minUsageWidth),
+                      splitWidth - gap - menuWidth,
+                    )
+                  : menuWidth;
+              final opensAbove = AnchoredPopover.opensAboveOf(context);
+              final origin = Alignment(menuOrigin.x, opensAbove ? 1 : -1);
               final modelList = _buildModelMenuCard(
                 context,
                 groups,
@@ -302,13 +319,13 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                       },
                       child: Padding(
                         padding: EdgeInsets.only(
-                          left: split && !opensLeft ? 8 : 0,
-                          right: split && opensLeft ? 8 : 0,
+                          left: split && !opensLeft ? gap : 0,
+                          right: split && opensLeft ? gap : 0,
                         ),
                         child: _buildUsageFlyoutCard(
                           context,
                           groups,
-                          width: split ? 272 : menuWidth,
+                          width: usageWidth,
                           onBack: split ? null : _closeUsageFlyoutNow,
                         ),
                       ),
@@ -350,11 +367,11 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                           )),
               );
               if (!split) {
-                return PopoverMotion(alignment: origin, child: transition);
+                return PopoverMotion(alignment: menuOrigin, child: transition);
               }
               final menu = PopoverMotion(
                 key: const ValueKey('model_card'),
-                alignment: origin,
+                alignment: menuOrigin,
                 child: modelList,
               );
               final flyout = Flexible(
@@ -363,7 +380,9 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
               );
               return Row(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: opensAbove
+                    ? CrossAxisAlignment.end
+                    : CrossAxisAlignment.start,
                 children: opensLeft ? [flyout, menu] : [menu, flyout],
               );
             },
@@ -393,7 +412,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         color: scheme.surfaceContainerHigh,
         elevation: 6,
         shadowColor: scheme.shadow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -401,7 +420,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 constraints.maxHeight <
                 90 + MediaQuery.textScalerOf(context).scale(52);
             final heading = Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 10, 4),
+              padding: const EdgeInsets.fromLTRB(12, 4, 6, 2),
               child: Row(
                 children: [
                   Expanded(
@@ -418,8 +437,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                     IconButton(
                       tooltip: 'Refresh models & quota',
                       onPressed: widget.onRefreshQuota,
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 18,
+                      iconSize: 16,
                       icon: const Icon(Icons.refresh_rounded),
                     ),
                 ],
@@ -470,7 +488,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 ),
                 if (widget.planName.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
                     child: Text(
                       widget.planName,
                       maxLines: 1,
@@ -510,7 +528,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
           color: isSelectedFamily
               ? scheme.secondaryContainer
               : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -528,7 +546,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                   }
                 },
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
                   child: Row(
                     children: [
                       SizedBox(
@@ -567,7 +588,9 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                           child: Icon(
                             Icons.chevron_right_rounded,
                             size: 15,
-                            color: scheme.onSurfaceVariant,
+                            color: isSelectedFamily
+                                ? scheme.onSecondaryContainer
+                                : scheme.onSurfaceVariant,
                           ),
                         ),
                     ],
@@ -582,7 +605,7 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
                 alignment: Alignment.topCenter,
                 child: isExpanded
                     ? Padding(
-                        padding: const EdgeInsets.fromLTRB(34, 0, 10, 8),
+                        padding: const EdgeInsets.fromLTRB(34, 0, 8, 6),
                         child: Wrap(
                           spacing: 5,
                           runSpacing: 5,
@@ -625,12 +648,12 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
       color: selected
           ? scheme.primaryContainer
           : scheme.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(6),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           child: Text(
             label,
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
@@ -663,10 +686,10 @@ class _ModelPickerButtonState extends State<ModelPickerButton> {
         color: scheme.surfaceContainerHigh,
         elevation: 6,
         shadowColor: scheme.shadow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(13),
+          padding: const EdgeInsets.all(10),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -846,16 +869,13 @@ class _ModelUsageTrigger extends StatelessWidget {
         onEnter: (_) => onEnter?.call(),
         onExit: (_) => onExit?.call(),
         child: Material(
-          color: open ? scheme.secondaryContainer : scheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(12),
+          color: open ? scheme.secondaryContainer : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 7.5,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               child: Row(
                 children: [
                   Icon(
@@ -869,7 +889,7 @@ class _ModelUsageTrigger extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'View Usage',
-                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                         color: open
                             ? scheme.onSecondaryContainer
@@ -910,6 +930,9 @@ class _ModelFamilyLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final secondary = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
     return Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 5,
@@ -930,24 +953,15 @@ class _ModelFamilyLabel extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: scheme.onSurfaceVariant),
+                ?.copyWith(color: secondary),
           ),
         if (group.tagTitle.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              group.tagTitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
+          Text(
+            group.tagTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(fontWeight: FontWeight.w600, color: secondary),
           ),
         if (group.description.isNotEmpty)
           Tooltip(
@@ -955,7 +969,7 @@ class _ModelFamilyLabel extends StatelessWidget {
             child: Icon(
               Icons.info_outline_rounded,
               size: 12.5,
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+              color: secondary,
             ),
           ),
       ],

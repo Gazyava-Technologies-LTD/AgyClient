@@ -23,11 +23,7 @@ class PopoverMotion extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final opensAbove =
-        context
-            .dependOnInheritedWidgetOfExactType<_PopoverDirection>()
-            ?.opensAbove ??
-        true;
+    final opensAbove = AnchoredPopover.opensAboveOf(context);
     final origin = opensAbove
         ? alignment
         : Alignment(alignment.x, -alignment.y);
@@ -69,18 +65,29 @@ class AnchoredPopover extends StatelessWidget {
   final Widget child;
   final bool alignRight;
 
+  static bool opensAboveOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_PopoverDirection>()
+          ?.opensAbove ??
+      true;
+
   @override
   Widget build(BuildContext context) {
     final anchor = MatrixUtils.transformRect(
       layoutInfo.childPaintTransform,
       Offset.zero & layoutInfo.childSize,
     );
-    final opensAbove = anchor.center.dy >= layoutInfo.overlaySize.height / 2;
+    final height = layoutInfo.overlaySize.height;
+    const inset = _PopoverPlacement._margin + _PopoverPlacement._gap;
+    final above = (anchor.top - inset).clamp(0.0, height);
+    final below = (height - anchor.bottom - inset).clamp(0.0, height);
+    final opensAbove = above >= below;
     return CustomSingleChildLayout(
       delegate: _PopoverPlacement(
         anchor,
         alignRight: alignRight,
         opensAbove: opensAbove,
+        maxHeight: opensAbove ? above : below,
       ),
       child: _PopoverDirection(opensAbove: opensAbove, child: child),
     );
@@ -102,18 +109,25 @@ class _PopoverPlacement extends SingleChildLayoutDelegate {
     this.anchor, {
     required this.alignRight,
     required this.opensAbove,
+    required this.maxHeight,
   });
 
   static const _margin = 8.0;
-  static const _gap = 10.0;
+  static const _gap = 8.0;
 
   final Rect anchor;
   final bool alignRight;
   final bool opensAbove;
+  final double maxHeight;
 
   @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
-      constraints.deflate(const EdgeInsets.all(_margin)).loosen();
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final viewport = constraints.deflate(const EdgeInsets.all(_margin));
+    return BoxConstraints(
+      maxWidth: viewport.maxWidth,
+      maxHeight: math.min(viewport.maxHeight, maxHeight),
+    );
+  }
 
   @override
   Offset getPositionForChild(Size size, Size childSize) {
@@ -137,7 +151,8 @@ class _PopoverPlacement extends SingleChildLayoutDelegate {
   bool shouldRelayout(covariant _PopoverPlacement oldDelegate) =>
       anchor != oldDelegate.anchor ||
       alignRight != oldDelegate.alignRight ||
-      opensAbove != oldDelegate.opensAbove;
+      opensAbove != oldDelegate.opensAbove ||
+      maxHeight != oldDelegate.maxHeight;
 }
 
 /// Portal children share the shell's shortcut ancestors. Keep focus and

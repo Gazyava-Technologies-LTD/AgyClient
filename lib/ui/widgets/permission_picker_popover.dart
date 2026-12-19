@@ -1,4 +1,3 @@
-import 'package:kequi/kequi.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'popover_motion.dart';
@@ -60,7 +59,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
@@ -81,7 +80,7 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
               : Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
-                    vertical: 6,
+                    vertical: 8,
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -146,10 +145,10 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(6),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -171,14 +170,15 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
     final meta = _metaFor(preset);
     final selected = widget.effectivePreset == preset;
     final isFromSettings = widget.globalPreset == preset;
+    final secondary = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
-        color: selected
-            ? scheme.secondaryContainer
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(14),
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () {
@@ -186,18 +186,12 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
             widget.onSelected(preset);
           },
           child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Icon(
-                  meta.icon,
-                  size: 18,
-                  color: selected
-                      ? scheme.onSecondaryContainer
-                      : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 12),
+                Icon(meta.icon, size: 16, color: secondary),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -217,52 +211,34 @@ class _PermissionPickerButtonState extends State<PermissionPickerButton> {
                                       : scheme.onSurface,
                                 ),
                           ),
-                          if (isFromSettings) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: scheme.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      'From settings',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelSmall
-                                          ?.copyWith(
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                    ),
+                          if (isFromSettings)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    'From settings',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(color: secondary),
                                   ),
-                                  const SizedBox(width: 3),
-                                  Icon(
-                                    Icons.info_outline_rounded,
-                                    size: 11,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(width: 3),
+                                Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 12,
+                                  color: secondary,
+                                ),
+                              ],
                             ),
-                          ],
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
                         meta.description,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: selected
-                              ? scheme.onSecondaryContainer
-                              : scheme.onSurfaceVariant,
-                        ),
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: secondary),
                       ),
                     ],
                   ),

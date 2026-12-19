@@ -78,18 +78,18 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
       ),
       child: Material(
         color: scheme.surfaceContainerLow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+        borderRadius: BorderRadius.circular(10),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: _toggle,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             child: Row(
               children: [
                 Stack(
                   children: [
                     CircleAvatar(
-                      radius: 15,
+                      radius: 13,
                       backgroundColor: scheme.primaryContainer,
                       child: Text(
                         _initials(displayName),
@@ -117,7 +117,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                     ),
                   ],
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -214,7 +214,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                 color: scheme.surfaceContainerHigh,
                 elevation: 6,
                 shadowColor: scheme.shadow,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
+                borderRadius: BorderRadius.circular(12),
                 clipBehavior: Clip.antiAlias,
                 child: ListenableBuilder(
                   listenable: Listenable.merge([
@@ -238,7 +238,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final summary = formatAccountTierSummary(ctrl.accounts);
     final email = ctrl.activeAccount.email;
     final heading = Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
       child: Wrap(
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -294,46 +294,56 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
         ),
     ];
 
-    return Padding(
-      padding: const EdgeInsets.all(8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Flexible(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  heading,
-                  _AccountChoices(
-                    controller: ctrl,
-                    onSwitchAccount: (id) {
-                      _close();
-                      ctrl.switchAccount(id);
-                    },
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Divider(height: 1),
-                  ),
-                  ...actions,
-                ],
+    final settings = _actionRow(
+      context,
+      icon: Icons.manage_accounts_outlined,
+      label: 'Account settings',
+      onTap: () {
+        _close();
+        widget.onOpenSettings();
+      },
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final pinSettings =
+            constraints.maxHeight >
+            48 + MediaQuery.textScalerOf(context).scale(36);
+        final menu = SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              heading,
+              _AccountChoices(
+                controller: ctrl,
+                onSwitchAccount: (id) {
+                  _close();
+                  ctrl.switchAccount(id);
+                },
               ),
-            ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Divider(height: 1),
+              ),
+              ...actions,
+              if (!pinSettings) settings,
+            ],
           ),
-          _actionRow(
-            context,
-            icon: Icons.manage_accounts_outlined,
-            label: 'Account settings',
-            onTap: () {
-              _close();
-              widget.onOpenSettings();
-            },
-          ),
-        ],
-      ),
+        );
+        return Padding(
+          padding: const EdgeInsets.all(6),
+          child: pinSettings
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Flexible(child: menu),
+                    settings,
+                  ],
+                )
+              : menu,
+        );
+      },
     );
   }
 
@@ -347,12 +357,12 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
     final scheme = Theme.of(context).colorScheme;
     return Material(
       color: Colors.transparent,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+      borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
           child: Row(
             children: [
               Icon(icon, size: 16, color: scheme.onSurfaceVariant),
@@ -362,7 +372,7 @@ class _AccountSwitcherPillState extends State<AccountSwitcherPill> {
                   label,
                   maxLines: maxLines,
                   overflow: maxLines == null ? null : TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: scheme.onSurface,
                     fontWeight: FontWeight.w500,
                   ),
@@ -402,10 +412,10 @@ class _AccountChoices extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: scheme.surfaceContainer,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(8),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -456,12 +466,9 @@ class _AccountChoices extends StatelessWidget {
               onPressed: () => onSwitchAccount(otherPro.id),
               style: FilledButton.styleFrom(
                 alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(8),
                 ),
               ),
               icon: const Icon(Icons.bolt_rounded, size: 16),
@@ -491,17 +498,20 @@ class _AccountChoices extends StatelessWidget {
   }) {
     final scheme = Theme.of(context).colorScheme;
     final badge = account.planBadge;
+    final secondary = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             child: Row(
               children: [
                 CircleAvatar(
@@ -532,7 +542,7 @@ class _AccountChoices extends StatelessWidget {
                                 account.displayTitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodyMedium
+                                style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(
                                       fontWeight: selected
                                           ? FontWeight.w700
@@ -564,18 +574,18 @@ class _AccountChoices extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
+                              ?.copyWith(color: secondary),
                         ),
                     ],
                   ),
                 ),
                 if (selected) ...[
                   const SizedBox(width: 6),
-                Icon(
-                  Icons.check_rounded,
-                  size: 16,
-                  color: scheme.onSecondaryContainer,
-                ),
+                  Icon(
+                    Icons.check_rounded,
+                    size: 16,
+                    color: scheme.onSecondaryContainer,
+                  ),
                 ],
               ],
             ),
@@ -601,7 +611,7 @@ Widget _planPill(
         color: highlight
             ? scheme.primaryContainer
             : scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
         label,
