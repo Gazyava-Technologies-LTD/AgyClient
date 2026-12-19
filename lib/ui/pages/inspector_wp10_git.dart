@@ -19,39 +19,33 @@ class _InspectorGitTab extends StatelessWidget {
   Widget _buildContent(BuildContext context) {
     final vcs = ctrl.vcsState;
     final generation = ctrl.workspaceGeneration;
+    final workspace = ctrl.settings.activeWorkspaceUri;
     bool isCurrent() =>
         state.mounted &&
-        state.widget.controller == ctrl &&
-        generation == ctrl.workspaceGeneration;
+        identical(state.widget.controller, ctrl) &&
+        generation == ctrl.workspaceGeneration &&
+        workspace == ctrl.settings.activeWorkspaceUri;
     if (vcs.repoPath.isNotEmpty &&
         !state._gitMetaRequested &&
         !state._gitBusy) {
-      state._gitMetaRequested = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (isCurrent()) state._refreshGitMeta(ctrl);
+        if (isCurrent() && !state._gitMetaRequested && !state._gitBusy) {
+          state._gitMetaRequested = true;
+          state._refreshGitMeta(ctrl);
+        }
       });
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
       children: [
-        ExpressiveCard(
-          color: Theme.of(context).colorScheme.surface,
-          corner: ExpressiveShape.large,
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _branchSelector(context, vcs, isCurrent),
-              if (vcs.currentRef.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                _remoteActions(context, isCurrent),
-              ],
-              const SizedBox(height: 10),
-              ..._commitControls(context, isCurrent),
-            ],
-          ),
-        ),
+        _branchSelector(context, vcs, isCurrent),
+        if (vcs.currentRef.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          _remoteActions(context, isCurrent),
+        ],
+        const SizedBox(height: 8),
+        ..._commitControls(context, isCurrent),
         if (state._gitInlineDiffPath != null) ...[
           const SizedBox(height: 10),
           _inlineDiff(context),
@@ -73,27 +67,25 @@ class _InspectorGitTab extends StatelessWidget {
     return Row(
       spacing: 8,
       children: [
-        const ExpressiveIconBadge(
-          icon: Icons.account_tree_rounded,
-          size: 32,
-          iconSize: 18,
+        Icon(
+          Icons.account_tree_rounded,
+          size: 16,
+          color: scheme.onSurfaceVariant,
         ),
         Expanded(
           child: PopupMenuButton<String>(
             tooltip: 'Switch or manage branches',
             position: PopupMenuPosition.under,
+            enabled: vcs.currentRef.isNotEmpty && !state._gitBusy,
             onSelected: (val) async {
-              if (!isCurrent()) return;
+              if (!context.mounted ||
+                  !isCurrent() ||
+                  state._gitBusy ||
+                  ctrl.vcsState.currentRef.isEmpty) {
+                return;
+              }
               if (val == '__create__') {
                 await state._showCreateBranchDialog(context, ctrl);
-              } else if (val.startsWith('del:')) {
-                final b = val.substring(4);
-                await state._runGitAction(
-                  context,
-                  ctrl,
-                  'Delete branch $b',
-                  () => ctrl.gitDeleteBranch(b),
-                );
               } else {
                 await state._runGitAction(
                   context,
@@ -132,29 +124,32 @@ class _InspectorGitTab extends StatelessWidget {
                   ),
                 ),
             ],
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Text(
-                    vcs.currentRef.isNotEmpty
-                        ? vcs.currentRef
-                        : 'No Git repo detected',
-                    maxLines: vcs.currentRef.isEmpty ? 2 : 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleSmall
-                        ?.copyWith(fontWeight: FontWeight.w600),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 32),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      vcs.currentRef.isNotEmpty
+                          ? vcs.currentRef
+                          : 'No Git repo detected',
+                      maxLines: vcs.currentRef.isEmpty ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-                if (vcs.currentRef.isNotEmpty) ...[
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
-                  ),
+                  if (vcs.currentRef.isNotEmpty) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -164,7 +159,9 @@ class _InspectorGitTab extends StatelessWidget {
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: scheme.surfaceContainer,
-                borderRadius: ExpressiveShape.radius(ExpressiveShape.full),
+                borderRadius: ExpressiveShape.radius(
+                  ExpressiveShape.extraSmall,
+                ),
               ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -271,35 +268,29 @@ class _InspectorGitTab extends StatelessWidget {
     BuildContext context,
     bool Function() isCurrent,
   ) {
-    final scheme = Theme.of(context).colorScheme;
     return [
-      Material(
-        color: scheme.surfaceContainerLow,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-        child: TextField(
-          controller: state._commitCtrl,
-          maxLines: 2,
-          style: Theme.of(context).textTheme.bodySmall,
-          decoration: const InputDecoration(
-            hintText: 'Commit message…',
-            border: InputBorder.none,
-            contentPadding: EdgeInsets.all(10),
-          ),
-        ),
+      TextField(
+        controller: state._commitCtrl,
+        minLines: 1,
+        maxLines: 2,
+        textAlignVertical: TextAlignVertical.center,
+        style: Theme.of(context).textTheme.bodySmall,
+        decoration: agyFieldDecoration(context, hintText: 'Commit message…'),
       ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 6),
       Row(
         children: [
           Expanded(
             child: FilledButton(
               onPressed: ctrl.serverStatus.isRunning && !state._gitBusy
                   ? () async {
-                      if (!isCurrent()) return;
+                      if (!isCurrent() || state._gitBusy) return;
+                      final message = state._commitCtrl.text;
                       state._update(() => state._gitBusy = true);
                       var ok = false;
                       String? err;
                       try {
-                        ok = await ctrl.gitCommit(state._commitCtrl.text);
+                        ok = await ctrl.gitCommit(message);
                         if (!ok) {
                           err = ctrl.lastError ?? 'Commit failed';
                         }
@@ -312,7 +303,9 @@ class _InspectorGitTab extends StatelessWidget {
                       }
                       if (!isCurrent()) return;
                       if (ok) {
-                        state._commitCtrl.clear();
+                        if (state._commitCtrl.text == message) {
+                          state._commitCtrl.clear();
+                        }
                         await state._refreshGitMeta(ctrl);
                       } else if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -330,19 +323,27 @@ class _InspectorGitTab extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          IconButton.filledTonal(
+          IconButton(
             tooltip: 'Generate commit message',
-            style: IconButton.styleFrom(minimumSize: const Size.square(48)),
             onPressed: ctrl.serverStatus.isRunning && !state._gitBusy
                 ? () async {
-                    if (!isCurrent()) return;
+                    if (!isCurrent() || state._gitBusy) return;
+                    final draft = state._commitCtrl.text;
+                    state._update(() => state._gitBusy = true);
                     try {
                       final msg = await ctrl.generateCommitMessage();
-                      if (isCurrent() && msg != null && msg.isNotEmpty) {
+                      if (isCurrent() &&
+                          state._commitCtrl.text == draft &&
+                          msg != null &&
+                          msg.isNotEmpty) {
                         state._commitCtrl.text = msg;
                       }
                     } catch (e) {
                       reportCaughtError('GEN_COMMIT_MSG', e);
+                    } finally {
+                      if (state.mounted) {
+                        state._update(() => state._gitBusy = false);
+                      }
                     }
                   }
                 : null,
@@ -353,223 +354,246 @@ class _InspectorGitTab extends StatelessWidget {
     ];
   }
 
-  Widget _inlineDiff(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 240,
-      child: Material(
-        color: scheme.surface,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          children: [
-            Container(
-              color: scheme.surfaceContainer,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Diff: ${state._gitInlineDiffPath}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall
-                          ?.copyWith(fontFamily: kCodeFontFamily),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close inline diff',
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 16,
-                    onPressed: () => state._update(() {
-                      state._gitInlineDiffRequest++;
-                      state._gitInlineDiffPath = null;
-                    }),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
+  Widget _inlineDiff(BuildContext context) => SizedBox(
+    height: 240,
+    child: Column(
+      children: [
+        _gitDivider(context),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Diff: ${state._gitInlineDiffPath}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(fontFamily: kCodeFontFamily),
+                ),
               ),
-            ),
-            Expanded(
-              child: state._gitInlineDiffMessage != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          state._gitInlineDiffMessage!,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    )
-                  : UnifiedDiffViewer(
-                      filePath: state._gitInlineDiffPath!,
-                      original: state._gitInlineDiffOrig,
-                      modified: state._gitInlineDiffMod,
-                      fontSize: ctrl.settings.codeFontSize - 0.5,
-                    ),
-            ),
-          ],
+              IconButton(
+                tooltip: 'Close inline diff',
+                iconSize: 16,
+                onPressed: () => state._update(() {
+                  state._gitInlineDiffRequest++;
+                  state._gitInlineDiffPath = null;
+                }),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-  }
+        Expanded(
+          child: state._gitInlineDiffMessage != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      state._gitInlineDiffMessage!,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                )
+              : UnifiedDiffViewer(
+                  filePath: state._gitInlineDiffPath!,
+                  original: state._gitInlineDiffOrig,
+                  modified: state._gitInlineDiffMod,
+                  fontSize: ctrl.settings.codeFontSize - 0.5,
+                ),
+        ),
+      ],
+    ),
+  );
 
   List<Widget> _changedFiles(
     BuildContext context,
     VcsState vcs,
     bool Function() isCurrent,
   ) {
-    final scheme = Theme.of(context).colorScheme;
     return [
       if (vcs.stagedChanges.isNotEmpty)
         ..._stagedFiles(context, vcs, isCurrent),
       if (vcs.workingChanges.isNotEmpty) ...[
         ExpressiveSectionHeader('Changes (${vcs.workingChanges.length})'),
-        ExpressiveGroup(
-          outerCorner: ExpressiveShape.large,
-          children: [
-            for (final c in vcs.workingChanges)
-              ExpressiveGroupTile(
-                color: scheme.surface,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                onTap: () => state._openGitInlineDiff(ctrl, vcs, c),
-                child: Row(
-                  children: [
-                    Expanded(child: _changePath(context, c.path)),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 15,
-                      tooltip: 'Discard changes',
-                      onPressed: () => state._runGitAction(
-                        context,
-                        ctrl,
-                        'Discard ${p.basename(c.path)}',
-                        () => ctrl.gitDiscardFile(
-                          c.path,
-                          snapshot: vcs,
-                          confirmDelete: () async {
-                            if (!context.mounted) return false;
-                            return await showDialog<bool>(
-                                  context: context,
-                                  builder: (dialog) => AlertDialog(
-                                    title: const Text('Delete untracked file?'),
-                                    content: Text(
-                                      'Git cannot restore ${c.path}.',
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(dialog, false),
-                                        child: const Text('Cancel'),
-                                      ),
-                                      FilledButton(
-                                        onPressed: () =>
-                                            Navigator.pop(dialog, true),
-                                        child: const Text('Delete'),
-                                      ),
-                                    ],
-                                  ),
-                                ) ??
-                                false;
-                          },
-                        ),
-                      ),
-                      icon: Icon(Icons.undo_rounded, color: scheme.error),
+        _gitRows(context, [
+          for (final change in vcs.workingChanges)
+            _gitRow(
+              onTap: () {
+                if (isCurrent()) state._openGitInlineDiff(ctrl, vcs, change);
+              },
+              child: Row(
+                children: [
+                  Expanded(child: _changePath(context, change.path)),
+                  IconButton(
+                    iconSize: 15,
+                    tooltip: 'Discard changes',
+                    onPressed: state._gitBusy
+                        ? null
+                        : () => _discardFile(context, vcs, change, isCurrent),
+                    style: IconButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
                     ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 16,
-                      tooltip: 'Stage',
-                      onPressed: state._gitBusy
-                          ? null
-                          : () async {
-                              if (!isCurrent()) return;
-                              var ok = false;
-                              String? err;
-                              try {
-                                ok = await ctrl.gitStage(c.path, snapshot: vcs);
-                                if (!ok) err = ctrl.lastError;
-                              } catch (e) {
-                                err = e.toString();
-                              }
-                              if (!isCurrent()) return;
-                              if (!ok && err != null && context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text('Stage failed: $err'),
-                                    duration: const Duration(seconds: 3),
-                                  ),
-                                );
-                              }
-                            },
-                      icon: const Icon(Icons.add_rounded),
-                    ),
-                  ],
-                ),
+                    icon: const Icon(Icons.undo_rounded),
+                  ),
+                  IconButton(
+                    iconSize: 16,
+                    tooltip: 'Stage',
+                    onPressed: state._gitBusy
+                        ? null
+                        : () => _changeStaging(
+                            context,
+                            vcs,
+                            change,
+                            isCurrent,
+                            stage: true,
+                          ),
+                    icon: const Icon(Icons.add_rounded),
+                  ),
+                ],
               ),
-          ],
-        ),
+            ),
+        ]),
       ],
     ];
+  }
+
+  Future<void> _discardFile(
+    BuildContext context,
+    VcsState vcs,
+    VcsChangeItem change,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent() || !context.mounted || state._gitBusy) return;
+    await state._runGitAction(
+      context,
+      ctrl,
+      'Discard ${p.basename(change.path)}',
+      () => ctrl.gitDiscardFile(
+        change.path,
+        snapshot: vcs,
+        confirmDelete: () async {
+          if (!isCurrent() || !context.mounted) return false;
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              title: const Text('Delete untracked file?'),
+              content: Text('Git cannot restore ${change.path}.'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+          );
+          return confirmed == true && isCurrent();
+        },
+      ),
+    );
   }
 
   List<Widget> _stagedFiles(
     BuildContext context,
     VcsState vcs,
     bool Function() isCurrent,
-  ) {
-    final scheme = Theme.of(context).colorScheme;
-    return [
-      ExpressiveSectionHeader('Staged (${vcs.stagedChanges.length})'),
-      ExpressiveGroup(
-        outerCorner: ExpressiveShape.large,
-        children: [
-          for (final c in vcs.stagedChanges)
-            ExpressiveGroupTile(
-              color: scheme.surface,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              onTap: () => state._openGitInlineDiff(ctrl, vcs, c),
-              child: Row(
-                children: [
-                  Expanded(child: _changePath(context, c.path)),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 16,
-                    tooltip: 'Unstage',
-                    onPressed: state._gitBusy
-                        ? null
-                        : () async {
-                            if (!isCurrent()) return;
-                            var ok = false;
-                            String? err;
-                            try {
-                              ok = await ctrl.gitUnstage(c.path, snapshot: vcs);
-                              if (!ok) err = ctrl.lastError;
-                            } catch (e) {
-                              err = e.toString();
-                            }
-                            if (!isCurrent()) return;
-                            if (!ok && err != null && context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Unstage failed: $err'),
-                                  duration: const Duration(seconds: 3),
-                                ),
-                              );
-                            }
-                          },
-                    icon: const Icon(Icons.remove_rounded),
-                  ),
-                ],
+  ) => [
+    ExpressiveSectionHeader('Staged (${vcs.stagedChanges.length})'),
+    _gitRows(context, [
+      for (final change in vcs.stagedChanges)
+        _gitRow(
+          onTap: () {
+            if (isCurrent()) state._openGitInlineDiff(ctrl, vcs, change);
+          },
+          child: Row(
+            children: [
+              Expanded(child: _changePath(context, change.path)),
+              IconButton(
+                iconSize: 16,
+                tooltip: 'Unstage',
+                onPressed: state._gitBusy
+                    ? null
+                    : () => _changeStaging(
+                        context,
+                        vcs,
+                        change,
+                        isCurrent,
+                        stage: false,
+                      ),
+                icon: const Icon(Icons.remove_rounded),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
+    ]),
+  ];
+
+  Future<void> _changeStaging(
+    BuildContext context,
+    VcsState vcs,
+    VcsChangeItem change,
+    bool Function() isCurrent, {
+    required bool stage,
+  }) async {
+    if (!isCurrent() || state._gitBusy) return;
+    state._update(() => state._gitBusy = true);
+    String? error;
+    try {
+      final ok = stage
+          ? await ctrl.gitStage(change.path, snapshot: vcs)
+          : await ctrl.gitUnstage(change.path, snapshot: vcs);
+      if (!ok) error = ctrl.lastError;
+    } catch (e) {
+      error = e.toString();
+    } finally {
+      if (state.mounted) state._update(() => state._gitBusy = false);
+    }
+    if (error == null || !isCurrent() || !context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('${stage ? 'Stage' : 'Unstage'} failed: $error'),
+        duration: const Duration(seconds: 3),
       ),
-    ];
+    );
+  }
+
+  Widget _gitDivider(BuildContext context) => Divider(
+    height: 1,
+    thickness: 1,
+    color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5),
+  );
+
+  Widget _gitRows(BuildContext context, List<Widget> rows) {
+    final divider = _gitDivider(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var index = 0; index < rows.length; index++) ...[
+          if (index > 0) divider,
+          rows[index],
+        ],
+      ],
+    );
+  }
+
+  Widget _gitRow({VoidCallback? onTap, required Widget child}) {
+    return Material(
+      type: MaterialType.transparency,
+      borderRadius: BorderRadius.circular(6),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          child: child,
+        ),
+      ),
+    );
   }
 
   Widget _changePath(BuildContext context, String path) {
@@ -585,7 +609,7 @@ class _InspectorGitTab extends StatelessWidget {
             p.basename(path),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodyMedium,
+            style: theme.textTheme.bodySmall,
           ),
           if (directory != '.')
             Text(
@@ -607,52 +631,47 @@ class _InspectorGitTab extends StatelessWidget {
     final textTheme = theme.textTheme;
     return [
       ExpressiveSectionHeader('Recent Commits (${state._gitCommits.length})'),
-      ExpressiveGroup(
-        outerCorner: ExpressiveShape.large,
-        children: [
-          for (final cm in state._gitCommits)
-            ExpressiveGroupTile(
-              color: scheme.surface,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Tooltip(
-                    message: cm.subject,
-                    excludeFromSemantics: true,
-                    child: Text(
-                      cm.subject,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodyMedium,
+      _gitRows(context, [
+        for (final cm in state._gitCommits)
+          _gitRow(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Tooltip(
+                  message: cm.subject,
+                  excludeFromSemantics: true,
+                  child: Text(
+                    cm.subject,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      cm.hash,
+                      style: textTheme.labelSmall?.copyWith(
+                        fontFamily: kCodeFontFamily,
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      Text(
-                        cm.hash,
-                        style: textTheme.labelSmall?.copyWith(
-                          fontFamily: kCodeFontFamily,
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
+                    Text(
+                      cm.when,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
                       ),
-                      Text(
-                        cm.when,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                    ),
+                  ],
+                ),
+              ],
             ),
-        ],
-      ),
+          ),
+      ]),
     ];
   }
 
@@ -674,83 +693,69 @@ class _InspectorGitTab extends StatelessWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: ExpressiveSectionHeader(
-                      'Worktrees (${state._worktrees.length})',
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () {
-                      if (isCurrent()) {
-                        state._createWorktreeDialog(
-                          context,
-                          ctrl,
-                          vcs.repoPath,
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.add_rounded, size: 15),
-                    label: const Text('New'),
-                  ),
-                ],
+              ExpressiveSectionHeader(
+                'Worktrees (${state._worktrees.length})',
+                trailing: TextButton.icon(
+                  onPressed: state._gitBusy
+                      ? null
+                      : () {
+                          if (isCurrent() && !state._gitBusy) {
+                            state._createWorktreeDialog(
+                              context,
+                              ctrl,
+                              vcs.repoPath,
+                            );
+                          }
+                        },
+                  icon: const Icon(Icons.add_rounded, size: 15),
+                  label: const Text('New'),
+                ),
               ),
               if (state._worktrees.isNotEmpty)
-                ExpressiveGroup(
-                  outerCorner: ExpressiveShape.large,
-                  children: [
-                    for (final wt in state._worktrees)
-                      ExpressiveGroupTile(
-                        color: scheme.surface,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        onTap: () {
-                          if (isCurrent()) ctrl.openWorkspace(wt.path);
-                        },
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.account_tree_outlined,
-                              size: 15,
-                              color: scheme.primary,
+                _gitRows(context, [
+                  for (final wt in state._worktrees)
+                    _gitRow(
+                      onTap: () {
+                        if (isCurrent()) ctrl.openWorkspace(wt.path);
+                      },
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.account_tree_outlined,
+                            size: 15,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  wt.branch.isNotEmpty
+                                      ? wt.branch
+                                      : p.basename(wt.path),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  wt.path,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelSmall
+                                      ?.copyWith(
+                                        color: scheme.onSurfaceVariant,
+                                        fontFamily: kCodeFontFamily,
+                                      ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    wt.branch.isNotEmpty
-                                        ? wt.branch
-                                        : p.basename(wt.path),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context).textTheme.bodySmall
-                                        ?.copyWith(fontWeight: FontWeight.w600),
-                                  ),
-                                  Text(
-                                    wt.path,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(
-                                          color: scheme.onSurfaceVariant,
-                                          fontFamily: kCodeFontFamily,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                  ],
-                ),
+                    ),
+                ]),
             ],
           );
         },
