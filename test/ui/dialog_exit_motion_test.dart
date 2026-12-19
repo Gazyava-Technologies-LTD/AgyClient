@@ -1,11 +1,40 @@
 import 'package:agy_client/ui/widgets/command_palette_dialog.dart';
 import 'package:agy_client/ui/widgets/conversation_delete_dialog.dart';
+import 'package:agy_client/ui/widgets/dialog_lifecycle.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../helpers/layout_fixtures.dart';
 
 void main() {
+  testWidgets('Managed dialogs skip motion when requested', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showManagedDialog<void>(
+                context: context,
+                builder: (_) => const AlertDialog(title: Text('Dialog')),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pump();
+    final dialog = tester.element(find.byType(AlertDialog));
+    final route = ModalRoute.of(dialog)!;
+    expect(route.transitionDuration, Duration.zero);
+    expect(route.reverseTransitionDuration, Duration.zero);
+    Navigator.pop(dialog);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
   for (final (label, open) in <
     (String, Future<void> Function(BuildContext, LayoutSweepController))
   >[
