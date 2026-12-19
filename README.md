@@ -14,7 +14,7 @@ Chat with your agent, inspect its changes, and run tests in the same window.
 [![UI](https://img.shields.io/badge/Material_3-Expressive-65558F)](packages/kequi)
 [![Protocol](https://img.shields.io/badge/ConnectRPC-HTTP%2FHTTPS-14786b)](#architecture)
 
-[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
+[Releases](https://github.com/Gazyava-Technologies-LTD/Repultion/releases/latest) · [Quick start](#quick-start) · [Nix](#nix-and-nixos) · [First session](#first-session) · [Features](#features) · [Screenshots](#screenshots) · [Shortcuts](#shortcuts) · [Development](#development) · [Docs](#documentation)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
@@ -44,7 +44,43 @@ Each release includes `SHA256SUMS`. Check the downloaded archive with `Get-FileH
 
 ### Nix and NixOS
 
-From a checkout on x86_64 Linux with flakes enabled, run:
+On `x86_64-linux`, enable the Nix features `nix-command` and `flakes`. Run Repultion directly from GitHub without cloning the repository.
+
+```sh
+nix run github:Gazyava-Technologies-LTD/Repultion
+```
+
+This follows `main`. To run a specific release, append its tag, for example `nix run github:Gazyava-Technologies-LTD/Repultion/v0.1.9`. The [flake](flake.nix) builds the Flutter app and its Rust library from source, so the first run can take a while.
+
+**Install for your user** to make the `repultion` command available in your shell.
+
+```sh
+nix profile install github:Gazyava-Technologies-LTD/Repultion
+repultion
+```
+
+To update later, run `nix profile upgrade --refresh Repultion`. If you installed multiple copies, check the entry name with `nix profile list`.
+
+<details>
+<summary>Install via a NixOS system flake</summary>
+
+Add the Repultion input to your system's `flake.nix`.
+
+```nix
+inputs.repultion.url = "github:Gazyava-Technologies-LTD/Repultion";
+```
+
+Include `repultion` in the arguments to `outputs` (for example, `{ nixpkgs, repultion, ... }:`). Add this module to the `modules` list for your host.
+
+```nix
+{ environment.systemPackages = [ repultion.packages.x86_64-linux.default ]; }
+```
+
+From your system flake directory, replace `my-host` with your configuration name and run `sudo nixos-rebuild switch --flake .#my-host`. To update Repultion later, run `nix flake update repultion` and rebuild.
+
+</details>
+
+**From a local checkout** you can also build the package or enter its development shell.
 
 ```sh
 nix run .           # Build and launch Repultion
@@ -52,7 +88,7 @@ nix build .         # Create ./result/bin/repultion
 nix develop         # Enter the Flutter and Rust development shell
 ```
 
-The flake builds the Rust library and includes it in the Flutter bundle. On NixOS, the separately downloaded upstream server may need [nix-ld](https://wiki.nixos.org/wiki/Nix-ld) or a compatible server executable selected in Settings.
+On NixOS, the separately installed Antigravity `language_server` may need [nix-ld](https://wiki.nixos.org/wiki/Nix-ld). You can also select a compatible executable in **Settings → Application → Language Server**.
 
 ### Build on Windows
 
