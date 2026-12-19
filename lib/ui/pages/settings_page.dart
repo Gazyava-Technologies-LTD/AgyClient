@@ -537,23 +537,10 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             ExpressiveGroupTile(
               color: scheme.surfaceContainerLow,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Browser subagent',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Managed directly by language_server. Use /browser in chat or install the Chrome DevTools plugin under Plugins.',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ],
+              child: _settingLabel(
+                context,
+                'Browser subagent',
+                'Managed directly by language_server. Use /browser in chat or install the Chrome DevTools plugin under Plugins.',
               ),
             ),
           ],
@@ -1709,7 +1696,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                   Expanded(
                     child: Text(
                       'No WSL distributions detected.',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
                     ),
@@ -1753,47 +1740,31 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
   }
 
   Widget _buildServerStatus(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final status = ctrl.serverStatus;
-    return ExpressiveGroupTile(
-      color: scheme.surfaceContainerLow,
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return _settingTile(
+      context,
+      title: status.isRunning
+          ? 'Running on 127.0.0.1:${status.port}'
+          : 'Status: ${status.state}',
+      subtitle: status.isRunning
+          ? 'PID ${status.pid ?? "-"} • ${ctrl.models.length} models • ${ctrl.conversations.length} chats'
+          : 'Official standalone Antigravity backend',
+      action: status.isRunning
+          ? Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
               children: [
-                Text(
-                  status.isRunning
-                      ? 'Running on 127.0.0.1:${status.port}'
-                      : 'Status: ${status.state}',
-                  style: Theme.of(context).textTheme.bodyMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                Text(
-                  status.isRunning
-                      ? 'PID ${status.pid ?? "-"} • ${ctrl.models.length} models • ${ctrl.conversations.length} chats'
-                      : 'Official standalone Antigravity backend',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
+                TextButton(onPressed: ctrl.stopServer, child: const Text('Stop')),
+                FilledButton.tonal(
+                  onPressed: ctrl.startServer,
+                  child: const Text('Restart'),
                 ),
               ],
-            ),
-          ),
-          if (status.isRunning) ...[
-            TextButton(onPressed: ctrl.stopServer, child: const Text('Stop')),
-            const SizedBox(width: 4),
-            FilledButton.tonal(
-              onPressed: ctrl.startServer,
-              child: const Text('Restart'),
-            ),
-          ] else
-            FilledButton(
+            )
+          : FilledButton(
               onPressed: status.isStarting ? null : ctrl.startServer,
               child: Text(status.isStarting ? 'Starting…' : 'Start'),
             ),
-        ],
-      ),
     );
   }
 
@@ -2068,7 +2039,7 @@ class _ApplicationSettingsState extends State<_ApplicationSettings> {
                   hosts.isEmpty
                       ? 'No hosts in ~/.ssh/config'
                       : '${hosts.length} SSH host${hosts.length == 1 ? '' : 's'} configured',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
                 ),
@@ -2227,36 +2198,22 @@ class _BackendUpdateSettingsState extends State<_BackendUpdateSettings> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: upd.hasError ? scheme.error : scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+        _settingsActionRow(
+          label: _settingLabel(
+            context,
+            title,
+            subtitle,
+            subtitleColor: upd.hasError ? scheme.error : null,
+          ),
+          action: FilledButton.tonal(
+            onPressed: ctrl.checkingBackendUpdates
+                ? null
+                : () => ctrl.checkBackendUpdates(),
+            child: Text(
+              ctrl.checkingBackendUpdates ? 'Checking…' : 'Check updates',
+              textAlign: TextAlign.center,
             ),
-            const SizedBox(width: 8),
-            FilledButton.tonal(
-              onPressed: ctrl.checkingBackendUpdates
-                  ? null
-                  : () => ctrl.checkBackendUpdates(),
-              child: Text(
-                ctrl.checkingBackendUpdates ? 'Checking…' : 'Check updates',
-              ),
-            ),
-          ],
+          ),
         ),
         if (versions.isNotEmpty && selected != null) ...[
           const SizedBox(height: 12),
@@ -2886,7 +2843,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
               Text(
                 'The breakdown below shows token usage from customizations like rules, skills, and MCP. '
                 'If a budget is exceeded, large rules are demoted to path pointers and large customizations are excluded automatically.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                       height: 1.45,
                     ),
@@ -2996,44 +2953,34 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
           gap: 0,
           label: Text(
             label,
-            style: Theme.of(context).textTheme.labelMedium
+            style: Theme.of(context).textTheme.labelLarge
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
           action: Text(
             '$prefix${formatCommaInt(tokens)} / ${formatCommaInt(budget)} tokens (${(frac * 100).toStringAsFixed(1)}%)',
             textAlign: TextAlign.right,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
               color: scheme.onSurfaceVariant,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),
         const SizedBox(height: 6),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final totalW = constraints.maxWidth;
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                height: 6,
-                color: scheme.surfaceContainerHighest,
-                child: Row(
-                  children: [
-                    for (final seg in segments)
-                      if (seg.$1 > 0)
-                        Container(
-                          width: (totalW * (seg.$1 / safeBudget)).clamp(
-                            0.0,
-                            totalW,
-                          ),
-                          height: 6,
-                          color: seg.$2,
-                        ),
-                  ],
-                ),
-              ),
-            );
-          },
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: Container(
+            height: 6,
+            color: scheme.surfaceContainerHighest,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (amount, color) in segments)
+                  if (amount > 0)
+                    Expanded(flex: amount, child: ColoredBox(color: color)),
+                if (tokens < safeBudget) Spacer(flex: safeBudget - tokens),
+              ],
+            ),
+          ),
         ),
       ],
     );
@@ -3067,7 +3014,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
             Expanded(
               child: Text(
                 '$label  (${formatCommaInt(tokens)} tokens) $pct%',
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -3089,8 +3036,8 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
                     expanded
                         ? 'Hide breakdown'
                         : 'Show $count ${count == 1 ? 'breakdown' : 'breakdowns'}',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: const Color(0xFF6BB5FF),
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                          color: scheme.primary,
                           fontWeight: FontWeight.w500,
                         ),
                   ),
@@ -3119,7 +3066,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
                             item.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            style: Theme.of(context).textTheme.labelMedium?.copyWith(
                                   color: scheme.onSurface,
                                 ),
                           ),
@@ -3127,7 +3074,7 @@ class _ConversationSettingsState extends State<_ConversationSettings> {
                         const SizedBox(width: 8),
                         Text(
                           '${formatCommaInt(item.numTokens)} tokens',
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(
                                 color: scheme.onSurfaceVariant,
                                 fontFeatures: const [FontFeature.tabularFigures()],
                               ),
@@ -3594,7 +3541,12 @@ InputDecoration _settingsInput(BuildContext context, {String? hint}) {
   );
 }
 
-Widget _settingLabel(BuildContext context, String title, String subtitle) {
+Widget _settingLabel(
+  BuildContext context,
+  String title,
+  String subtitle, {
+  Color? subtitleColor,
+}) {
   final theme = Theme.of(context);
   return Column(
     mainAxisSize: MainAxisSize.min,
@@ -3604,7 +3556,9 @@ Widget _settingLabel(BuildContext context, String title, String subtitle) {
       Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
       Text(
         subtitle,
-        style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: subtitleColor ?? theme.colorScheme.onSurfaceVariant,
+        ),
       ),
     ],
   );
