@@ -34,19 +34,26 @@ class ExtensionsPage extends StatefulWidget {
 
 class _ExtensionsPageState extends State<ExtensionsPage> {
   late int _tab;
-  final _selectedTabKey = GlobalKey();
-
-  void _revealTab() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final current = _selectedTabKey.currentContext;
-      if (!mounted || current == null) return;
-      Scrollable.ensureVisible(current, alignment: 0.5);
-    });
-  }
+  final _tabKeys = <int, GlobalKey>{};
   final TextEditingController _marketSearchCtrl = TextEditingController();
   List<Map<String, dynamic>> _marketplacePlugins = const [];
   bool _loadingMarketplace = false;
   String? _marketplaceError;
+
+  void _revealTab({bool animate = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final current = _tabKeys[_tab]?.currentContext;
+      if (!mounted || current == null) return;
+      Scrollable.ensureVisible(
+        current,
+        alignment: 0.5,
+        duration: animate && !MediaQuery.disableAnimationsOf(current)
+            ? ExpressiveMotion.durationFast
+            : Duration.zero,
+        curve: ExpressiveMotion.emphasizedDecelerate,
+      );
+    });
+  }
 
   void _scheduleMarketplaceLoadIfNeeded() {
     if (_tab != 4) return;
@@ -123,72 +130,51 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 18, 8),
-          child: Row(
-            children: [
-              if (widget.sidebarCollapsed) ...[
-                IconButton(
-                  tooltip: 'Expand sidebar (Ctrl+B)',
-                  onPressed: widget.onToggleSidebar,
-                  icon: const Icon(Icons.view_sidebar_outlined, size: 19),
-                ),
-                const SizedBox(width: 4),
-              ],
-              FilledButton.tonalIcon(
-                onPressed: widget.onBackToChat,
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                ),
-                icon: const Icon(Icons.arrow_back_rounded, size: 16),
-                label: const Text('Chat'),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  _tab == 3 ? 'Automations' : 'Plugins & Tools',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
-                      ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ListenableBuilder(
-                listenable: ctrl.serverChanges,
-                builder: (context, _) => FilledButton.tonalIcon(
-                  onPressed: ctrl.serverStatus.isRunning
-                      ? () {
-                          ctrl.reloadMcpServers();
-                          ctrl.refreshPlugins();
-                          ctrl.refreshCustomizations();
-                          ctrl.refreshTriggersAndSidecars();
-                        }
-                      : null,
-                  icon: const Icon(Icons.refresh_rounded, size: 17),
-                  label: const Text('Refresh'),
-                ),
-              ),
-            ],
-          ),
-        ),
-        ListenableBuilder(
-          listenable: ctrl.extensionsChanges,
-          builder: (context, _) => _buildTabs(context),
-        ),
-        Expanded(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 860),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 860),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildHeader(context, ctrl),
+            ListenableBuilder(
+              listenable: ctrl.extensionsChanges,
+              builder: (context, _) => _buildTabs(context),
+            ),
+            Expanded(
               child: AnimatedSwitcher(
-                duration: ExpressiveMotion.durationFast,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : ExpressiveMotion.durationFast,
                 switchInCurve: ExpressiveMotion.emphasizedDecelerate,
                 switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
+                layoutBuilder: (current, previous) {
+                  Widget page(Widget child, {required bool active}) => ExcludeFocus(
+                    key: child.key,
+                    excluding: !active,
+                    child: IgnorePointer(
+                      ignoring: !active,
+                      child: ExcludeSemantics(excluding: !active, child: child),
+                    ),
+                  );
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      for (final child in previous) page(child, active: false),
+                      if (current != null) page(current, active: true),
+                    ],
+                  );
+                },
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween(
+                      begin: const Offset(0, 0.025),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                ),
                 child: KeyedSubtree(
                   key: ValueKey(_tab),
                   child: switch (_tab) {
@@ -204,17 +190,88 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 ),
               ),
             ),
-          ),
+          ],
         ),
-      ],
+      ),
     );
   }
+
+  Widget _buildHeader(BuildContext context, AgyController ctrl) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final compact =
+            constraints.maxWidth < 240 + MediaQuery.textScalerOf(context).scale(80);
+        return Row(
+          children: [
+            if (widget.sidebarCollapsed) ...[
+              IconButton(
+                tooltip: 'Expand sidebar (Ctrl+B)',
+                onPressed: widget.onToggleSidebar,
+                icon: const Icon(Icons.view_sidebar_outlined, size: 19),
+              ),
+              const SizedBox(width: 4),
+            ],
+            if (compact)
+              IconButton.filledTonal(
+                tooltip: 'Chat',
+                onPressed: widget.onBackToChat,
+                icon: const Icon(Icons.arrow_back_rounded),
+              )
+            else
+              FilledButton.tonalIcon(
+                onPressed: widget.onBackToChat,
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: const Text('Chat'),
+              ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                _tab == 3 ? 'Automations' : 'Plugins & Tools',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ListenableBuilder(
+              listenable: ctrl.serverChanges,
+              builder: (context, _) {
+                final VoidCallback? refresh = ctrl.serverStatus.isRunning
+                    ? () {
+                        ctrl.reloadMcpServers();
+                        ctrl.refreshPlugins();
+                        ctrl.refreshCustomizations();
+                        ctrl.refreshTriggersAndSidecars();
+                      }
+                    : null;
+                if (compact) {
+                  return IconButton.filledTonal(
+                    tooltip: 'Refresh',
+                    onPressed: refresh,
+                    icon: const Icon(Icons.refresh_rounded),
+                  );
+                }
+                return FilledButton.tonalIcon(
+                  onPressed: refresh,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Refresh'),
+                );
+              },
+            ),
+          ],
+        );
+      },
+    ),
+  );
 
   Widget _buildTabs(BuildContext context) {
     final ctrl = widget.controller;
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       child: Align(
         alignment: Alignment.centerLeft,
         child: SingleChildScrollView(
@@ -270,27 +327,43 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Widget _pillTab(BuildContext context, int idx, String label) {
     final scheme = Theme.of(context).colorScheme;
     final selected = _tab == idx;
-    return Material(
-      key: selected ? _selectedTabKey : null,
-      color: selected ? scheme.secondaryContainer : Colors.transparent,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () {
-          setState(() => _tab = idx);
-          _revealTab();
-          if (idx == 4) {
-            _loadMarketplace();
-          }
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? scheme.onSecondaryContainer : scheme.onSurfaceVariant,
+    final shape = ExpressiveShape.radius(ExpressiveShape.full);
+    return Semantics(
+      key: _tabKeys.putIfAbsent(idx, GlobalKey.new),
+      selected: selected,
+      child: Material(
+        color: selected ? scheme.secondaryContainer : Colors.transparent,
+        borderRadius: shape,
+        animationDuration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : ExpressiveMotion.durationFast,
+        child: InkWell(
+          borderRadius: shape,
+          onTap: () {
+            if (_tab != idx) {
+              setState(() => _tab = idx);
+              _revealTab(animate: true);
+            }
+            if (idx == 4) {
+              _loadMarketplace();
+            }
+          },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Center(
+                child: Text(
+                  label,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected
+                        ? scheme.onSecondaryContainer
+                        : scheme.onSurfaceVariant,
+                  ),
                 ),
+              ),
+            ),
           ),
         ),
       ),
@@ -301,11 +374,15 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     final scheme = Theme.of(context).colorScheme;
     if (ctrl.mcpServers.isEmpty) {
       return Center(
-        child: Text(
-          'No MCP servers reported by language_server.',
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            'No MCP servers reported by language_server.',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
         ),
       );
     }
@@ -339,7 +416,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                                 ),
                           ),
                           Text(
-                            '${srv.tools.length} tools â€¢ ${srv.status}',
+                            '${srv.tools.length} tools · ${srv.status}',
                             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -397,6 +474,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                     ),
                     const SizedBox(width: 14),
                     Expanded(
+                      flex: 3,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -418,18 +496,35 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                         ],
                       ),
                     ),
-                    if (pl.version.isNotEmpty)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          pl.version,
-                          style: Theme.of(context).textTheme.labelSmall,
+                    if (pl.version.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Tooltip(
+                            message: pl.version,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerHigh,
+                                borderRadius: ExpressiveShape.radius(
+                                  ExpressiveShape.full,
+                                ),
+                              ),
+                              child: Text(
+                                pl.version,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -587,22 +682,16 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: ExpressiveSectionHeader(
-                'Scheduled Triggers (${ctrl.triggers.length})',
-                icon: Icons.schedule_rounded,
-              ),
-            ),
-            FilledButton.tonalIcon(
-              onPressed: ctrl.serverStatus.isRunning
-                  ? () => _createAutomationDialog(context, ctrl)
-                  : null,
-              icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('New'),
-            ),
-          ],
+        ExpressiveSectionHeader(
+          'Scheduled Triggers (${ctrl.triggers.length})',
+          icon: Icons.schedule_rounded,
+          trailing: FilledButton.tonalIcon(
+            onPressed: ctrl.serverStatus.isRunning
+                ? () => _createAutomationDialog(context, ctrl)
+                : null,
+            icon: const Icon(Icons.add_rounded, size: 16),
+            label: const Text('New'),
+          ),
         ),
         if (ctrl.triggers.isEmpty)
           ExpressiveCard(
@@ -713,7 +802,7 @@ class _MarketplaceTab extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
           child: Row(
             children: [
               Expanded(
@@ -724,7 +813,7 @@ class _MarketplaceTab extends StatelessWidget {
                     controller: searchController,
                     style: textTheme.bodySmall,
                     decoration: const InputDecoration(
-                      hintText: 'Search Antigravity Marketplace pluginsâ€¦',
+                      hintText: 'Search Antigravity Marketplace plugins…',
                       prefixIcon: Icon(Icons.search_rounded, size: 18),
                       border: InputBorder.none,
                       isDense: true,
@@ -780,13 +869,14 @@ class _MarketplaceTab extends StatelessWidget {
           padding: const EdgeInsets.all(24),
           child: Text(
             'Failed to load Marketplace: $error',
+            textAlign: TextAlign.center,
             style: textTheme.bodySmall?.copyWith(color: scheme.error),
           ),
         ),
       );
     }
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) => _MarketplacePluginCard(filtered[index]),
@@ -814,14 +904,13 @@ class _MarketplacePluginCard extends StatelessWidget {
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
       corner: ExpressiveShape.large,
-      padding: const EdgeInsets.all(14),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const ExpressiveIconBadge(
             icon: Icons.extension_rounded,
-            size: 36,
-            iconSize: 18,
+            size: 40,
+            iconSize: 20,
             accent: ExpressiveAccent.primary,
           ),
           const SizedBox(width: 12),
@@ -829,68 +918,69 @@ class _MarketplacePluginCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        name,
-                        style: textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (author.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        'by $author',
-                        style: textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    if (shelf.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          shelf,
-                          style: textTheme.labelSmall?.copyWith(
-                            fontSize: 10.5,
+                Text(
+                  name,
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (author.isNotEmpty || shelf.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (author.isNotEmpty)
+                        Text(
+                          'by $author',
+                          style: textTheme.labelMedium?.copyWith(
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
-                      ),
+                      if (shelf.isNotEmpty)
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHigh,
+                            borderRadius: ExpressiveShape.radius(
+                              ExpressiveShape.full,
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            child: Text(
+                              shelf,
+                              style: textTheme.labelSmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
                     ],
-                  ],
-                ),
+                  ),
+                ],
                 if (desc.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 6),
                   Text(
                     desc,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall?.copyWith(
+                    style: textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
+                  ),
+                ],
+                if (repo.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  TextButton(
+                    onPressed: () => launchSafeMarketplaceDocsUrl(repo),
+                    child: const Text('Docs'),
                   ),
                 ],
               ],
             ),
           ),
-          if (repo.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            TextButton(
-              onPressed: () => launchSafeMarketplaceDocsUrl(repo),
-              child: const Text('Docs'),
-            ),
-          ],
         ],
       ),
     );
