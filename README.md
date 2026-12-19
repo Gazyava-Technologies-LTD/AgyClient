@@ -147,18 +147,21 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to op
 | Task | How to do it |
 | --- | --- |
 | Give the agent context | Type `@` to attach files, folders or symbols. Use `@git` for repository context and `@terminal` for terminal context. |
-| Plan a change | Toggle `Planning` / `Fast` (persisted across restarts) or start with `/plan`. Follow the checklist, inspect tool calls and expand grouped work steps. |
-| Switch accounts | Add isolated Google profiles in the bottom-left account switcher with separate OAuth token storage, shared workspaces/chats, and automatic `Ultra` / `Pro` tier detection. |
-| Orchestrate multiple accounts (**Repultion Cluster**) | Open **Cluster & Swarm** (or **Account Cluster** from the account switcher) to link multiple signed-in profiles into one parallel compute block (`Auto-Split`, `Custom`, `Broadcast`), with `Read-Only` / isolated `Git Worktrees`, pre-flight auth/quota checks, inline `Allow`/`Deny` approvals, auto-failover, auto-sleep, and run history. |
-| Create projects | Open **Create Project** (`This Computer` / `Remote`) to attach one or more local folders or create a cloud project. |
+| Plan a change | Choose **Planning** or **Fast** in the composer, or start a message with `/plan`. Expand work steps to inspect tool calls and command output. |
+| Switch accounts | Open the account switcher in the bottom-left corner. Each Google profile has separate sign-in credentials and shows its plan when available. |
+| Run a task across accounts | Open **Account Cluster** from the account switcher. Use **Auto-Split** to divide the task, **Custom** to assign work yourself or **Broadcast** to send the same prompt to each account. |
+| Control file access in a cluster | Select **Read-Only**, isolate changes in Git **Worktrees** or use a **Shared** workspace. Review permission requests and results for each account. |
+| Create projects | Choose **This Computer** to attach local folders or **Remote** to create a cloud project. |
+| Set where new chats run | In **Settings → Environment**, choose **This Computer** or **Cloud** under **New conversations run on**. |
 | Ask a side question | Type `/btw` to open a second conversation with its own composer and model picker. |
 | Manage a long session | Search the conversation, use `/compact` to summarize earlier work, or export the chat as Markdown. |
 | Review edits | Compare text or images, comment on individual lines and accept or revert a file or a single hunk. |
-| Work with files | Search by name or content, jump to definitions, edit files in tabs and preview Markdown or notebooks. |
+| Work with files | Expand folders in **Files**, search by name or content, jump to definitions and edit code beside the chat. Preview Markdown and notebooks in the same panel. |
 | Work with Git | Stage changes, switch branches, manage stashes and worktrees, and inspect recent commits. |
-| Extend the workspace | Configure MCP servers, skills and workflows. Use Android Device Hub and Compose Preview with the Android SDK tools installed. |
+| Extend the workspace | Configure MCP servers, skills and workflows. |
+| Inspect Android apps | Add `adb` from Android SDK Platform-Tools to your `PATH` for Device Hub. For Compose Preview, install `android-cli` and make sure `android preview render` is available. |
 
-**Queued messages** stay in the client until the agent is ready. You can edit or cancel them before dispatch. The app keeps the queue and unsaved file edits in memory. Before closing the app, save your files and wait for pending messages to send.
+In **Settings → General → Input Box**, choose **Queue** or **Send Immediately** for follow-up messages. You can edit or cancel queued messages before dispatch. The queue and unsaved file edits stay in memory, so save your files and wait for pending messages to send before closing the app.
 
 ## Screenshots
 
@@ -179,12 +182,17 @@ Open **Review** to inspect the patch. Press <kbd>Ctrl</kbd> + <kbd>J</kbd> to op
 | `Ctrl+K` | Open the command palette |
 | `Ctrl+N` | Start a conversation |
 | `Ctrl+Shift+N` | Open the current workspace in a new window |
-| `Ctrl+F` | Find text in the current conversation |
-| `Ctrl+B` | Toggle the sidebar |
+| `Ctrl+F` | Find text in the chat or the focused editor |
+| `Ctrl+S` | Save the file in the editor |
+| `Ctrl+B` | Toggle the sidebar when the window is wide enough |
 | <kbd>Ctrl</kbd> + <kbd>&#92;</kbd> | Toggle the inspector |
-| `Ctrl+Shift+O` | Open the workspace overview |
+| `Ctrl+Shift+O` | Toggle the workspace overview |
 | `Ctrl+J` | Toggle the terminal |
 | `Ctrl+,` | Toggle settings |
+| `Esc` | Close settings |
+| `Enter` / `Shift+Enter` | Send a message / insert a new line with the default settings |
+
+If you select **Ctrl+Enter** under **Settings → General → Input Box → Send message**, use `Ctrl+Enter` to send and `Enter` for a new line.
 
 You can also open a workspace directly from the release directory.
 
