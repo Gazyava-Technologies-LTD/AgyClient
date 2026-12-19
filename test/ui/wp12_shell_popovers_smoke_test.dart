@@ -185,6 +185,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a closing sidebar can reopen with its search intact', (
+    tester,
+  ) async {
+    await _pump(tester, AgyAppShell(controller: ctrl));
+    await _tap(tester, find.byTooltip('Search conversations'));
+
+    final search = find.widgetWithText(TextField, 'Search conversations…');
+    final collapse = find.byTooltip('Collapse sidebar (Ctrl+B)');
+    await tester.enterText(search, 'Smoke project');
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+
+    await tester.tap(collapse);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(search, findsOneWidget);
+    expect(search.hitTestable(), findsNothing);
+    expect(tester.widget<TextField>(search).focusNode!.hasFocus, isFalse);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(search.hitTestable(), findsOneWidget);
+    expect(tester.widget<TextField>(search).controller!.text, 'Smoke project');
+
+    await _tap(tester, collapse);
+    expect(search, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('split pane shows the /btw header and composer', (tester) async {
     ctrl.sideQuestion = true;
     await _pump(tester, AgyAppShell(controller: ctrl));
