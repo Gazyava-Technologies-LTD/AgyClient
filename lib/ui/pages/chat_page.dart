@@ -2743,7 +2743,7 @@ class _TurnFilesChangedCard extends StatelessWidget {
                                 ?.copyWith(
                                   fontFamily: kCodeFontFamily,
                                   fontWeight: FontWeight.w600,
-                                  color: const Color(0xFF4CAF50),
+                                  color: diffAddedForeground(scheme.brightness),
                                   fontFeatures: const [
                                     FontFeature.tabularFigures(),
                                   ],
@@ -2755,7 +2755,7 @@ class _TurnFilesChangedCard extends StatelessWidget {
                                 ?.copyWith(
                                   fontFamily: kCodeFontFamily,
                                   fontWeight: FontWeight.w600,
-                                  color: scheme.error,
+                                  color: diffRemovedForeground(scheme.brightness),
                                   fontFeatures: const [
                                     FontFeature.tabularFigures(),
                                   ],
@@ -2907,7 +2907,7 @@ class _TurnChangedFileRow extends StatelessWidget {
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   fontFamily: kCodeFontFamily,
                   fontWeight: FontWeight.w600,
-                  color: const Color(0xFF4CAF50),
+                  color: diffAddedForeground(scheme.brightness),
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
@@ -2917,7 +2917,7 @@ class _TurnChangedFileRow extends StatelessWidget {
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   fontFamily: kCodeFontFamily,
                   fontWeight: FontWeight.w600,
-                  color: scheme.error,
+                  color: diffRemovedForeground(scheme.brightness),
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
