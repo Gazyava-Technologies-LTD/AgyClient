@@ -157,25 +157,45 @@ class _AgyAppShellState extends State<AgyAppShell> {
 
   Future<void> _openSettings({bool openAccount = false}) async {
     if (!mounted || _settingsOpen) return;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     setState(() => _settingsOpen = true);
     await showGeneralDialog<void>(
       context: context,
       barrierDismissible: true,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
       barrierColor: Colors.black.withValues(alpha: 0.52),
-      transitionDuration: _motionDuration(context),
+      transitionDuration: reduceMotion
+          ? Duration.zero
+          : ExpressiveMotion.durationFast,
       transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: ExpressiveMotion.emphasizedDecelerate,
-          reverseCurve: ExpressiveMotion.emphasizedAccelerate,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
-            child: child,
+        if (reduceMotion) return child;
+        Widget transition(Animation<double> progress, Widget? child) {
+          return FadeTransition(
+            opacity: progress,
+            child: ScaleTransition(
+              scale: progress.drive(Tween<double>(begin: 0.96, end: 1.0)),
+              child: child,
+            ),
+          );
+        }
+
+        return DualTransitionBuilder(
+          animation: animation,
+          forwardBuilder: (context, animation, child) => transition(
+            animation.drive(
+              CurveTween(curve: ExpressiveMotion.emphasizedDecelerate),
+            ),
+            child,
           ),
+          reverseBuilder: (context, animation, child) => transition(
+            ReverseAnimation(
+              animation.drive(
+                CurveTween(curve: ExpressiveMotion.emphasizedAccelerate),
+              ),
+            ),
+            child,
+          ),
+          child: child,
         );
       },
       pageBuilder: (context, animation, secondaryAnimation) {

@@ -43,10 +43,10 @@ Future<void> showAgyCommandPalette({
     barrierColor: Theme.of(context).colorScheme.scrim.withValues(alpha: 0.45),
     animationStyle: MediaQuery.disableAnimationsOf(context)
         ? AnimationStyle.noAnimation
-        : const AnimationStyle(
+        : AnimationStyle(
             duration: ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
-            reverseCurve: ExpressiveMotion.emphasizedAccelerate,
+            reverseCurve: ExpressiveMotion.emphasizedAccelerate.flipped,
           ),
     builder: (ctx) => _CommandPaletteDialog(
       controller: controller,

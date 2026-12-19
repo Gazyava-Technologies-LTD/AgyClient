@@ -14,10 +14,10 @@ Future<void> confirmConversationDeletion(
     context: context,
     animationStyle: MediaQuery.disableAnimationsOf(context)
         ? AnimationStyle.noAnimation
-        : const AnimationStyle(
+        : AnimationStyle(
             duration: ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
-            reverseCurve: ExpressiveMotion.emphasizedAccelerate,
+            reverseCurve: ExpressiveMotion.emphasizedAccelerate.flipped,
           ),
     builder: (context) => AlertDialog(
       scrollable: true,
