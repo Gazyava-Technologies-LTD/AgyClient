@@ -40,7 +40,7 @@ class _WorkspaceWidthsTween extends Tween<_WorkspaceWidths> {
 }
 
 /// Antigravity 2.0 desktop layout reimagined in borderless Material 3 Expressive (`kequi`):
-/// - Calm `surfaceContainerLowest` canvas
+/// - Tonal canvas around the main workspace and side panels
 /// - Single collapsible left sidebar with New Conversation pill, section pills,
 ///   Projects & Conversations list, and bottom Account/Server pill
 /// - Floating rounded main surface sheet (`borderRadius: 28px`, zero 1px borders)
@@ -367,7 +367,9 @@ class _AgyAppShellState extends State<AgyAppShell> {
         child: TickerMode(
           enabled: !ctrl.isInTray,
           child: Scaffold(
-            backgroundColor: scheme.surfaceContainerLowest,
+            backgroundColor: scheme.brightness == Brightness.light
+                ? scheme.surfaceContainer
+                : scheme.surfaceContainerLowest,
             body: Column(
               children: [
                 if (Platform.isWindows) _buildDesktopTitleBar(context, ctrl),
