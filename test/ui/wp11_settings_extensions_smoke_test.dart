@@ -131,6 +131,9 @@ void main() {
     final input = find.descendant(of: search, matching: find.byType(EditableText));
     final icon = find.byIcon(Icons.search_rounded);
     final hint = find.text('Search settings');
+    expect(tester.getSize(search).height, inInclusiveRange(32, 36));
+    final navRow = find.ancestor(of: find.text('Application'), matching: find.byType(InkWell)).first;
+    expect(tester.getSize(navRow).height, inInclusiveRange(30, 34));
     expect(tester.getCenter(hint).dy, closeTo(tester.getCenter(icon).dy, 1));
     expect(tester.getCenter(input).dy, closeTo(tester.getCenter(icon).dy, 1));
     await tester.enterText(search, 'application');
@@ -140,6 +143,7 @@ void main() {
     await _openSection(tester, 'Application', find.text('Device name'));
     final field = find.byType(TextField).last;
     final save = find.widgetWithText(FilledButton, 'Save');
+    expect(tester.getSize(save).height, inInclusiveRange(32, 36));
     expect(tester.getCenter(field).dy, closeTo(tester.getCenter(save).dy, 1));
     expect(tester.getSize(field).height, closeTo(tester.getSize(save).height, 1));
   }, variant: TargetPlatformVariant.desktop());
