@@ -813,6 +813,9 @@ class _SwarmPanelState extends State<SwarmPanel> {
                 GestureDetector(
                   onTap: () => showDialog<void>(
                     context: context,
+                    animationStyle: MediaQuery.disableAnimationsOf(context)
+                        ? AnimationStyle.noAnimation
+                        : null,
                     builder: (_) => Dialog(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,

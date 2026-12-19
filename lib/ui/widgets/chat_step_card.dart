@@ -253,7 +253,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
               ),
             ),
           AnimatedOpacity(
-            duration: const Duration(milliseconds: 140),
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 140),
             opacity: _hovered ? 1.0 : 0.0,
             child: Padding(
               padding: const EdgeInsets.only(top: 4, right: 4),
@@ -363,7 +365,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
                             const SizedBox(width: 6),
                           AnimatedRotation(
                             turns: _thinkingExpanded ? 0.5 : 0.0,
-                            duration: ExpressiveMotion.durationFast,
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : ExpressiveMotion.durationFast,
                             curve: ExpressiveMotion.emphasizedDecelerate,
                             child: Icon(
                               Icons.expand_more_rounded,
@@ -545,6 +549,9 @@ class _ChatStepCardState extends State<ChatStepCard> {
     if (bytes == null && !hasFile) return;
     await showDialog<void>(
       context: context,
+      animationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       barrierColor: Colors.black.withValues(alpha: 0.82),
       builder: (dialogCtx) {
         final scheme = Theme.of(dialogCtx).colorScheme;

@@ -864,6 +864,9 @@ class _MarkdownImageCard extends StatelessWidget {
             onTap: (isRemote || exists)
                 ? () => showDialog<void>(
                       context: context,
+                      animationStyle: MediaQuery.disableAnimationsOf(context)
+                          ? AnimationStyle.noAnimation
+                          : null,
                       builder: (_) => Dialog(
                         backgroundColor: scheme.surface,
                         child: Column(

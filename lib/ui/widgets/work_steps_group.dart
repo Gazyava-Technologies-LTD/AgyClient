@@ -240,7 +240,9 @@ class _WorkStepsGroupCardState extends State<WorkStepsGroupCard> {
                 const SizedBox(width: 4),
                 AnimatedRotation(
                   turns: _expanded ? 0.25 : 0.0,
-                  duration: ExpressiveMotion.durationFast,
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : ExpressiveMotion.durationFast,
                   curve: ExpressiveMotion.emphasizedDecelerate,
                   child: Icon(
                     Icons.keyboard_arrow_right_rounded,
@@ -651,7 +653,9 @@ class _CompactStepHeader extends StatelessWidget {
           const SizedBox(width: 4),
           AnimatedRotation(
             turns: isOpen ? 0.25 : 0.0,
-            duration: ExpressiveMotion.durationFast,
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : ExpressiveMotion.durationFast,
             curve: ExpressiveMotion.emphasizedDecelerate,
             child: Icon(
               Icons.keyboard_arrow_right_rounded,
