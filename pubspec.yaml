@@ -34,14 +34,31 @@ flutter:
   fonts:
     - family: Google Sans
       fonts:
-        - asset: assets/fonts/GoogleSans.ttf
+        - asset: assets/fonts/GoogleSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/GoogleSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/GoogleSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/GoogleSans-Bold.ttf
+          weight: 700
         - asset: assets/fonts/GoogleSans-Italic.ttf
+          weight: 400
           style: italic
     - family: Roboto Mono
       fonts:
-        - asset: assets/fonts/RobotoMono.ttf
+        - asset: assets/fonts/RobotoMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/RobotoMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/RobotoMono-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/RobotoMono-Bold.ttf
+          weight: 700
         - asset: assets/fonts/RobotoMono-Italic.ttf
+          weight: 400
           style: italic
     - family: Noto Sans Math
       fonts:
         - asset: assets/fonts/NotoSansMath-Regular.ttf
+          weight: 400
