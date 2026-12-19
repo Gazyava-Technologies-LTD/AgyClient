@@ -73,7 +73,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
   int _extensionsTab = 1; // 1 = Plugins, 3 = Automations
   bool _settingsOpen = false;
   // Null follows the available space until the user chooses a layout.
-  bool? _sidebarCollapsed;
+  bool? _sidebarCollapsedPreference;
   bool _searchOpen = false;
   bool _projectsSectionExpanded = true;
   bool _conversationsSectionExpanded = true;
@@ -128,8 +128,10 @@ class _AgyAppShellState extends State<AgyAppShell> {
   }
 
   void _toggleSidebar() {
+    if (!mounted) return;
     final current = _workspaceLayout(_lastLayoutWidth ?? double.infinity);
-    setState(() => _sidebarCollapsed = !current.hideSidebar);
+    if (!current.canShowSidebar) return;
+    setState(() => _sidebarCollapsedPreference = !current.hideSidebar);
   }
 
   void _toggleSidebarSearch() {
@@ -424,6 +426,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
 
   ({
     String? splitId,
+    bool canShowSidebar,
     bool hideSidebar,
     double available,
     bool shareAuxiliarySlot,
@@ -437,12 +440,15 @@ class _AgyAppShellState extends State<AgyAppShell> {
         ? _chatMin + _panelMin + _handleWidth
         : _chatMin;
     final spaceWithSidebar = width - _sidebarWidth;
+    final canShowSidebar = spaceWithSidebar >= minWorkspaceWidth;
     // Leave room for enlarged editor text next to the inspector. An explicit
     // request to show the sidebar still wins when all panes physically fit.
     final textAllowance = (MediaQuery.textScalerOf(context).scale(160) - 160)
         .clamp(0.0, 160.0);
-    final hideSidebar = spaceWithSidebar < minWorkspaceWidth ||
-        (_sidebarCollapsed ?? spaceWithSidebar < minWorkspaceWidth + textAllowance);
+    final hideSidebar =
+        !canShowSidebar ||
+        (_sidebarCollapsedPreference ??
+            spaceWithSidebar < minWorkspaceWidth + textAllowance);
     final available = width - (hideSidebar ? 0 : _sidebarWidth);
     final shareAuxiliarySlot = splitId != null &&
         hasInspector &&
@@ -450,6 +456,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
     final favorInspector = _inspectorPreferredSplitId == splitId;
     return (
       splitId: splitId,
+      canShowSidebar: canShowSidebar,
       hideSidebar: hideSidebar,
       available: available,
       shareAuxiliarySlot: shareAuxiliarySlot,
@@ -471,6 +478,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
   ) {
     final (
       :splitId,
+      :canShowSidebar,
       :hideSidebar,
       :available,
       :shareAuxiliarySlot,
@@ -597,7 +605,7 @@ class _AgyAppShellState extends State<AgyAppShell> {
         this,
         ctrl,
         showInspector: showInspector,
-        sidebarCollapsed: hideSidebar,
+        showSidebarExpand: hideSidebar && canShowSidebar,
       ),
       builder: (context, current, main) => Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1114,10 +1122,10 @@ class _MainWorkspace extends StatelessWidget {
     this.shell,
     this.ctrl, {
     required this.showInspector,
-    required this.sidebarCollapsed,
+    required this.showSidebarExpand,
   });
 
-  final bool sidebarCollapsed;
+  final bool showSidebarExpand;
 
   final _AgyAppShellState shell;
   final AgyController ctrl;
@@ -1156,7 +1164,7 @@ class _MainWorkspace extends StatelessWidget {
                 ]),
                 builder: (context, _) => ChatPage(
                   controller: ctrl,
-                  sidebarCollapsed: sidebarCollapsed,
+                  sidebarCollapsed: showSidebarExpand,
                   onToggleSidebar: shell._toggleSidebar,
                   inspectorOpen: showInspector,
                   inspectorTab: shell._inspectorTab,
@@ -1175,7 +1183,7 @@ class _MainWorkspace extends StatelessWidget {
                 listenable: ctrl.extensionsChanges,
                 builder: (context, _) => ExtensionsPage(
                   controller: ctrl,
-                  sidebarCollapsed: sidebarCollapsed,
+                  sidebarCollapsed: showSidebarExpand,
                   initialTab: shell._extensionsTab,
                   onToggleSidebar: shell._toggleSidebar,
                   onBackToChat: () => shell._updateShell(
@@ -1434,8 +1442,7 @@ class _SidebarToolbar extends StatelessWidget {
               IconButton(
                 tooltip: 'Collapse sidebar (Ctrl+B)',
                 visualDensity: VisualDensity.compact,
-                onPressed: () =>
-                    shell._updateShell(() => shell._sidebarCollapsed = true),
+                onPressed: shell._toggleSidebar,
                 icon: Icon(
                   Icons.view_sidebar_outlined,
                   size: ExpressiveIconSize.small,
