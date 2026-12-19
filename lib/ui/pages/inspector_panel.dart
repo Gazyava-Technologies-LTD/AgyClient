@@ -448,7 +448,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
           _buildHeader(context, ctrl),
           Expanded(
             child: AnimatedSwitcher(
-              duration: ExpressiveMotion.durationFast,
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : ExpressiveMotion.durationFast,
               switchInCurve: ExpressiveMotion.emphasizedDecelerate,
               switchOutCurve: ExpressiveMotion.emphasizedAccelerate,
               transitionBuilder: (child, anim) {
@@ -492,48 +494,47 @@ class _InspectorPanelState extends State<InspectorPanel> {
 
     Widget subPill(int index, IconData icon, String label) {
       final active = _swarmSubTab == index;
+      final foreground = active
+          ? scheme.onSecondaryContainer
+          : scheme.onSurfaceVariant;
+      final radius = ExpressiveShape.radius(ExpressiveShape.large);
       return Expanded(
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => setState(() => _swarmSubTab = index),
-            child: AnimatedContainer(
-              duration: ExpressiveMotion.durationFast,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: active
-                    ? scheme.secondaryContainer
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 14,
-                    color: active
-                        ? scheme.onSecondaryContainer
-                        : scheme.onSurfaceVariant,
+        child: Semantics(
+          selected: active,
+          child: Material(
+            color: active ? scheme.secondaryContainer : Colors.transparent,
+            borderRadius: radius,
+            animationDuration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : ExpressiveMotion.durationFast,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => setState(() => _swarmSubTab = index),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
                   ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: active
-                            ? scheme.onSecondaryContainer
-                            : scheme.onSurfaceVariant,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon, size: 16, color: foreground),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          style: textTheme.labelMedium?.copyWith(
+                            color: foreground,
+                            fontWeight: active ? FontWeight.w600 : null,
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -549,10 +550,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
           child: Container(
             padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerLowest.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(999),
+              color: scheme.surfaceContainer,
+              borderRadius: ExpressiveShape.radius(
+                ExpressiveShape.largeIncreased,
+              ),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              spacing: 3,
               children: [
                 subPill(0, Icons.memory_rounded, 'Account Cluster'),
                 subPill(1, Icons.hub_outlined, 'Swarm Board'),
@@ -581,89 +586,69 @@ class _InspectorPanelState extends State<InspectorPanel> {
       InspectorTab.sidecars => (Icons.devices_other_rounded, 'Sidecars'),
     };
 
+    final isFileOrReview =
+        widget.activeTab == InspectorTab.files ||
+        widget.activeTab == InspectorTab.diffs;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
       child: Row(
+        spacing: 4,
         children: [
           Expanded(
-            child: Row(
-              children: [
-                if (widget.activeTab == InspectorTab.files ||
-                    widget.activeTab == InspectorTab.diffs) ...[
-                  Flexible(
-                    child: ListenableBuilder(
-                      listenable: ctrl.workspaceChanges,
-                      builder: (context, _) => _headerTabPill(
-                        context,
-                        icon: Icons.description_outlined,
-                        label: ctrl.openedFileUri != null
-                            ? p.basename(fileUriToPath(ctrl.openedFileUri!))
-                            : 'Open File',
-                        selected: widget.activeTab == InspectorTab.files,
-                        onTap: () => widget.onTabChanged(InspectorTab.files),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: _headerTabPill(
-                      context,
-                      icon: Icons.difference_outlined,
-                      label: 'Review',
-                      selected: widget.activeTab == InspectorTab.diffs,
-                      onTap: () {
-                        ctrl.refreshActiveDiffs();
-                        widget.onTabChanged(InspectorTab.diffs);
-                      },
-                    ),
-                  ),
-                ] else
-                  Flexible(
-                    child: Material(
-                      color: scheme.surfaceContainerHigh,
-                      borderRadius: ExpressiveShape.radius(
-                        ExpressiveShape.medium,
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(tabIcon, size: 14, color: scheme.onSurface),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                tabLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelMedium
-                                    ?.copyWith(
-                                      fontWeight: FontWeight.w600,
-                                      color: scheme.onSurface,
-                                    ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(999),
-                              onTap: _closeInspector,
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 13,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ],
+            child: isFileOrReview
+                ? Row(
+                    spacing: 4,
+                    children: [
+                      Expanded(
+                        child: ListenableBuilder(
+                          listenable: ctrl.workspaceChanges,
+                          builder: (context, _) => _headerTabPill(
+                            context,
+                            icon: Icons.description_outlined,
+                            label: ctrl.openedFileUri != null
+                                ? p.basename(fileUriToPath(ctrl.openedFileUri!))
+                                : 'Open File',
+                            selected: widget.activeTab == InspectorTab.files,
+                            onTap: () =>
+                                widget.onTabChanged(InspectorTab.files),
+                          ),
                         ),
                       ),
-                    ),
+                      Expanded(
+                        child: _headerTabPill(
+                          context,
+                          icon: Icons.difference_outlined,
+                          label: 'Review',
+                          selected: widget.activeTab == InspectorTab.diffs,
+                          onTap: () {
+                            ctrl.refreshActiveDiffs();
+                            widget.onTabChanged(InspectorTab.diffs);
+                          },
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      ExpressiveIconBadge(
+                        icon: tabIcon,
+                        size: 32,
+                        iconSize: 18,
+                        accent: ExpressiveAccent.secondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          tabLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(color: scheme.onSurface),
+                        ),
+                      ),
+                    ],
                   ),
-              ],
-            ),
           ),
           if (widget.onToggleExpandWidth != null)
             IconButton(
@@ -676,7 +661,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 widget.isExpandedWidth
                     ? Icons.close_fullscreen_rounded
                     : Icons.open_in_full_rounded,
-                size: 16,
+                size: 18,
                 color: scheme.onSurfaceVariant,
               ),
             ),
@@ -686,7 +671,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
             onPressed: _closeInspector,
             icon: Icon(
               Icons.close_rounded,
-              size: 17,
+              size: 18,
               color: scheme.onSurfaceVariant,
             ),
           ),
@@ -703,40 +688,46 @@ class _InspectorPanelState extends State<InspectorPanel> {
     required VoidCallback onTap,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: selected ? scheme.surfaceContainerHigh : Colors.transparent,
-      borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 14,
-                color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 140),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                          color: selected
-                              ? scheme.onSurface
-                              : scheme.onSurfaceVariant,
+    final foreground = selected
+        ? scheme.onSecondaryContainer
+        : scheme.onSurfaceVariant;
+    return Semantics(
+      selected: selected,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Material(
+          color: selected ? scheme.secondaryContainer : scheme.surfaceContainer,
+          borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+          animationDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : ExpressiveMotion.durationFast,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 40),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Row(
+                  spacing: 6,
+                  children: [
+                    Icon(icon, size: 16, color: foreground),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: foreground,
+                          fontWeight: selected ? FontWeight.w600 : null,
                         ),
-                  ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1808,10 +1799,14 @@ class _InspectorTerminalTab extends StatelessWidget {
                     color: scheme.surfaceContainerLowest,
                     borderRadius: ExpressiveShape.radius(ExpressiveShape.large),
                     child: Center(
-                      child: Text(
-                        'Tap New to open an interactive ANSI PTY terminal',
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          'Tap New to open an interactive ANSI PTY terminal',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
                       ),
                     ),
                   )
@@ -1867,7 +1862,12 @@ class _InspectorTerminalTab extends StatelessWidget {
     bool Function(String) canSend,
     void Function(String, String) send,
   ) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final labelStyle = theme.textTheme.labelMedium;
+    final lineHeight = MediaQuery.textScalerOf(context)
+        .scale(labelStyle?.fontSize ?? 12) *
+        (labelStyle?.height ?? 1.33);
     return Row(
       children: [
         FilledButton.tonalIcon(
@@ -1879,7 +1879,7 @@ class _InspectorTerminalTab extends StatelessWidget {
         const SizedBox(width: 8),
         Expanded(
           child: SizedBox(
-            height: 32,
+            height: lineHeight + 20,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: terms.length,
@@ -1889,7 +1889,16 @@ class _InspectorTerminalTab extends StatelessWidget {
                 return InputChip(
                   visualDensity: VisualDensity.compact,
                   selected: t.terminalId == active?.terminalId,
-                  label: Text(t.title),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 180),
+                    child: Text(
+                      t.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: labelStyle,
+                    ),
+                  ),
+                  tooltip: t.title,
                   onSelected: (_) {
                     if (t.terminalId != active?.terminalId) {
                       state._update(() {
