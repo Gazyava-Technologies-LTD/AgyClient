@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/agy_controller.dart';
 import '../../core/models.dart';
+import 'agy_search_field.dart';
 import 'chat_composer_shortcuts.dart';
 
 class _PaletteAction {
@@ -260,7 +261,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       elevation: 6,
       shadowColor: scheme.shadow,
       surfaceTintColor: Colors.transparent,
-      shape: ExpressiveShape.border(ExpressiveShape.extraLarge),
+      shape: ExpressiveShape.border(ExpressiveShape.medium),
       clipBehavior: Clip.antiAlias,
       child: Focus(
         onKeyEvent: (_, event) {
@@ -297,29 +298,15 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 16, 12),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
-                  Icon(
-                    Icons.search_rounded,
-                    size: 20,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 10),
                   Expanded(
-                    child: TextField(
+                    child: AgySearchField(
                       controller: _queryCtrl,
                       focusNode: _focusNode,
+                      hintText: 'Search chats, projects, files, or commands…',
                       onChanged: (_) => _select(0, forward: false),
-                      style: textTheme.bodyLarge,
-                      decoration: InputDecoration(
-                        hintText: 'Search chats, projects, files, or commands…',
-                        hintStyle: textTheme.bodyLarge?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                        border: InputBorder.none,
-                        isDense: true,
-                      ),
                     ),
                   ),
                   if (size.width >= 360) ...[
@@ -346,10 +333,13 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                 ],
               ),
             ),
-            Divider(height: 1, color: scheme.outlineVariant),
+            Divider(
+              height: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.45),
+            ),
             Flexible(
               child: SingleChildScrollView(
-                padding: EdgeInsets.all(items.isEmpty ? 24 : 8),
+                padding: EdgeInsets.all(items.isEmpty ? 16 : 6),
                 child: items.isEmpty
                     ? Text(
                         'No matching items.',
@@ -392,10 +382,8 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
       },
       child: Material(
         color: active ? scheme.secondaryContainer : Colors.transparent,
-        animationDuration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : ExpressiveMotion.durationFast,
-        borderRadius: ExpressiveShape.radius(ExpressiveShape.medium),
+        animationDuration: Duration.zero,
+        borderRadius: ExpressiveShape.radius(ExpressiveShape.small),
         clipBehavior: Clip.antiAlias,
         child: Semantics(
           selected: active,
@@ -403,44 +391,52 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
             canRequestFocus: false,
             onTap: () => _execute(item),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               child: Row(
                 children: [
                   Icon(
                     item.icon,
-                    size: 20,
+                    size: 16,
                     color: active ? foreground : scheme.onSurfaceVariant,
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: LayoutBuilder(
                       builder: (context, constraints) {
+                        final scale =
+                            MediaQuery.textScalerOf(context).scale(12) / 12;
+                        final showTrailingCategory =
+                            constraints.maxWidth >= 225 * scale;
+                        final subtitle = [
+                          if (!showTrailingCategory) item.category,
+                          if (item.subtitle.isNotEmpty) item.subtitle,
+                        ].join(' · ');
                         final category = Text(
                           item.category,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: textTheme.labelSmall?.copyWith(
                             color: active
                                 ? foreground
                                 : scheme.onSurfaceVariant,
                           ),
                         );
-                        final showTrailingCategory =
-                            constraints.maxWidth >=
-                            225 * MediaQuery.textScalerOf(context).scale(1);
                         final label = Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (!showTrailingCategory) category,
                             Text(
                               item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: textTheme.titleSmall?.copyWith(
                                 fontWeight: FontWeight.w600,
                                 color: foreground,
                               ),
                             ),
-                            if (item.subtitle.isNotEmpty)
+                            if (subtitle.isNotEmpty)
                               Text(
-                                item.subtitle,
-                                maxLines: 2,
+                                subtitle,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: textTheme.bodySmall?.copyWith(
                                   color: active
