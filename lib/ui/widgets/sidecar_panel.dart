@@ -542,18 +542,9 @@ class _NativeSidecarsPanelState extends State<NativeSidecarsPanel> {
                           ),
                         ),
                       )
-                    : Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(10),
-                          child: Text(
-                            _previewStatus ??
-                                'Select a @Preview function to render.',
-                            textAlign: TextAlign.center,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
+                    : ComposePreviewStatus(
+                        message: _previewStatus ??
+                            'Select a @Preview function to render.',
                       ),
               ),
             ),
@@ -630,6 +621,31 @@ Size? parsePngFrameSize(Uint8List bytes) {
   final x = (normX * frameSize.width).floor().clamp(0, maxX);
   final y = (normY * frameSize.height).floor().clamp(0, maxY);
   return (x, y);
+}
+
+/// Shows preview progress or diagnostics in the available output area.
+class ComposePreviewStatus extends StatelessWidget {
+  const ComposePreviewStatus({super.key, required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        primary: false,
+        padding: const EdgeInsets.all(10),
+        child: Text(
+          message,
+          textAlign: message.contains('\n') ? TextAlign.start : TextAlign.center,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Maps touches inside a painted Android screenshot to ADB pixel coordinates.
