@@ -204,6 +204,21 @@ Future<_DesktopController> _open(
 }
 
 void main() {
+  testWidgets('Large text makes room for chat and keeps the sidebar toggle usable', (
+    tester,
+  ) async {
+    await _open(tester, size: const Size(920, 620), textScale: 2);
+    final chat = find.byType(ChatPage);
+    tester.widget<ChatPage>(chat).onOpenInspectorTab(InspectorTab.files);
+    await _pump(tester);
+    expect(tester.getSize(chat).width, greaterThan(420));
+    await tester.tap(find.byTooltip('Expand sidebar (Ctrl+B)'));
+    await _pump(tester);
+    expect(find.byTooltip('Collapse sidebar (Ctrl+B)').hitTestable(), findsOneWidget);
+    expect(find.byType(InspectorPanel), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   const cases = [
     Size(920, 620),
     Size(1100, 700),
