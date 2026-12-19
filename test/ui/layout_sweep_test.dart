@@ -383,7 +383,12 @@ void _registerSweep() {
               expect(find.text(sweepPluginName), findsOneWidget);
             });
             await visit('Split chat /btw', () async {
-              await tester.tap(find.widgetWithText(FilledButton, 'Chat'));
+              final back = find.descendant(
+                of: find.byType(ExtensionsPage),
+                matching: find.byIcon(Icons.arrow_back_rounded),
+              );
+              expect(back, findsOneWidget);
+              await tester.tap(back);
               await _pump(tester);
               await tester.enterText(
                 composer,

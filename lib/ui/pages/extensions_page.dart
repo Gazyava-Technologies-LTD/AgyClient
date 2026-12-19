@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 import '../../core/agy_controller.dart';
 import '../../core/diag_reporter.dart';
 import '../../core/models.dart';
+import '../theme.dart';
+import '../widgets/agy_search_field.dart';
 import '../widgets/dialog_lifecycle.dart';
 
 /// Borderless Material 3 Expressive (`kequi`) hub for MCP servers, plugins,
@@ -39,6 +41,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   List<Map<String, dynamic>> _marketplacePlugins = const [];
   bool _loadingMarketplace = false;
   String? _marketplaceError;
+  Future<({List<CustomizationItem> hooks, List<CustomizationItem> subagents})>?
+  _localCustomizations;
 
   void _revealTab({bool animate = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -68,6 +72,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+    if (_tab == 2) _localCustomizations = _loadLocalCustomizations();
     _revealTab();
     _scheduleMarketplaceLoadIfNeeded();
   }
@@ -121,6 +126,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
       _tab = widget.initialTab;
+      if (_tab == 2) _localCustomizations = _loadLocalCustomizations();
       _revealTab();
       _scheduleMarketplaceLoadIfNeeded();
     }
@@ -136,7 +142,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildHeader(context, ctrl),
+            _buildHeader(ctrl),
             ListenableBuilder(
               listenable: ctrl.extensionsChanges,
               builder: (context, _) => _buildTabs(context),
@@ -196,8 +202,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     );
   }
 
-  Widget _buildHeader(BuildContext context, AgyController ctrl) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+  Widget _buildHeader(AgyController ctrl) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
     child: LayoutBuilder(
       builder: (context, constraints) {
         final compact =
@@ -213,13 +219,13 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               const SizedBox(width: 4),
             ],
             if (compact)
-              IconButton.filledTonal(
+              IconButton(
                 tooltip: 'Chat',
                 onPressed: widget.onBackToChat,
                 icon: const Icon(Icons.arrow_back_rounded),
               )
             else
-              FilledButton.tonalIcon(
+              TextButton.icon(
                 onPressed: widget.onBackToChat,
                 icon: const Icon(Icons.arrow_back_rounded, size: 18),
                 label: const Text('Chat'),
@@ -230,31 +236,38 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 _tab == 3 ? 'Automations' : 'Plugins & Tools',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
             const SizedBox(width: 8),
             ListenableBuilder(
               listenable: ctrl.serverChanges,
               builder: (context, _) {
-                final VoidCallback? refresh = ctrl.serverStatus.isRunning
+                final running = ctrl.serverStatus.isRunning;
+                final VoidCallback? refresh = running || _tab == 2
                     ? () {
-                        ctrl.reloadMcpServers();
-                        ctrl.refreshPlugins();
-                        ctrl.refreshCustomizations();
-                        ctrl.refreshTriggersAndSidecars();
+                        if (_tab == 2) {
+                          setState(() {
+                            _localCustomizations = _loadLocalCustomizations();
+                          });
+                        }
+                        if (running) {
+                          ctrl.reloadMcpServers();
+                          ctrl.refreshPlugins();
+                          ctrl.refreshCustomizations();
+                          ctrl.refreshTriggersAndSidecars();
+                        }
                       }
                     : null;
                 if (compact) {
-                  return IconButton.filledTonal(
+                  return IconButton(
                     tooltip: 'Refresh',
                     onPressed: refresh,
                     icon: const Icon(Icons.refresh_rounded),
                   );
                 }
-                return FilledButton.tonalIcon(
+                return TextButton.icon(
                   onPressed: refresh,
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   label: const Text('Refresh'),
@@ -269,45 +282,49 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
 
   Widget _buildTabs(BuildContext context) {
     final ctrl = widget.controller;
-    final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _pillTab(context, 0, 'MCP Servers (${ctrl.mcpServers.length})'),
-                _pillTab(context, 1, 'Plugins (${ctrl.plugins.length})'),
-                _pillTab(
-                  context,
-                  2,
-                  'Customizations (${ctrl.skills.length + ctrl.rules.length + ctrl.workflows.length})',
-                ),
-                _pillTab(
-                  context,
-                  3,
-                  'Automation (${ctrl.triggers.length + ctrl.sidecars.length})',
-                ),
-                _pillTab(
-                  context,
-                  4,
-                  _marketplacePlugins.isEmpty
-                      ? 'Marketplace'
-                      : 'Marketplace (${_marketplacePlugins.length})',
-                ),
-              ],
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 4,
+                children: [
+                  _pillTab(
+                    context,
+                    0,
+                    'MCP Servers (${ctrl.mcpServers.length})',
+                  ),
+                  _pillTab(context, 1, 'Plugins (${ctrl.plugins.length})'),
+                  _pillTab(
+                    context,
+                    2,
+                    'Customizations (${ctrl.skills.length + ctrl.rules.length + ctrl.workflows.length})',
+                  ),
+                  _pillTab(
+                    context,
+                    3,
+                    'Automation (${ctrl.triggers.length + ctrl.sidecars.length})',
+                  ),
+                  _pillTab(
+                    context,
+                    4,
+                    _marketplacePlugins.isEmpty
+                        ? 'Marketplace'
+                        : 'Marketplace (${_marketplacePlugins.length})',
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+          const SizedBox(height: 4),
+          const Divider(height: 1),
+        ],
       ),
     );
   }
@@ -319,7 +336,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     builder: (context, _) => switch (tab) {
       0 => _buildMcpList(context, ctrl),
       1 => _buildPluginsList(context, ctrl),
-      2 => _buildCustomizationsList(context, ctrl),
+      2 => _buildCustomizationsList(ctrl),
       _ => _buildAutomationList(context, ctrl),
     },
   );
@@ -327,7 +344,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Widget _pillTab(BuildContext context, int idx, String label) {
     final scheme = Theme.of(context).colorScheme;
     final selected = _tab == idx;
-    final shape = ExpressiveShape.radius(ExpressiveShape.full);
+    const shape = BorderRadius.all(Radius.circular(7));
     return Semantics(
       key: _tabKeys.putIfAbsent(idx, GlobalKey.new),
       selected: selected,
@@ -341,7 +358,10 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           borderRadius: shape,
           onTap: () {
             if (_tab != idx) {
-              setState(() => _tab = idx);
+              setState(() {
+                _tab = idx;
+                if (idx == 2) _localCustomizations = _loadLocalCustomizations();
+              });
               _revealTab(animate: true);
             }
             if (idx == 4) {
@@ -349,9 +369,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
             }
           },
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 40),
+            constraints: const BoxConstraints(minHeight: 32),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               child: Center(
                 child: Text(
                   label,
@@ -388,23 +408,29 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       children: [
-        const ExpressiveSectionHeader('MCP Servers', icon: Icons.hub_outlined),
+        const _ExtensionsSectionHeader('MCP Servers', icon: Icons.hub_outlined),
         ExpressiveGroup(
+          outerCorner: 8,
           children: [
             for (final srv in ctrl.mcpServers)
               ExpressiveGroupTile(
                 color: scheme.surfaceContainerLow,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 child: Row(
                   children: [
-                    ExpressiveIconBadge(
-                      icon: Icons.hub_outlined,
-                      accent: srv.error.isEmpty
-                          ? ExpressiveAccent.primary
-                          : ExpressiveAccent.tertiary,
+                    Icon(
+                      Icons.hub_outlined,
+                      size: 18,
+                      color: srv.error.isEmpty
+                          ? scheme.onSurfaceVariant
+                          : scheme.error,
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -431,6 +457,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Switch(
                       value: !srv.disabled,
                       onChanged: (v) => ctrl.toggleMcpServer(srv.name, v),
@@ -458,21 +485,30 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     }
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       children: [
-        const ExpressiveSectionHeader('Installed Plugins', icon: Icons.extension_rounded),
+        const _ExtensionsSectionHeader(
+          'Installed Plugins',
+          icon: Icons.extension_rounded,
+        ),
         ExpressiveGroup(
+          outerCorner: 8,
           children: [
             for (final pl in ctrl.plugins)
               ExpressiveGroupTile(
                 color: scheme.surfaceContainerLow,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
                 child: Row(
                   children: [
-                    const ExpressiveIconBadge(
-                      icon: Icons.extension_rounded,
-                      accent: ExpressiveAccent.secondary,
+                    Icon(
+                      Icons.extension_rounded,
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 8),
                     Expanded(
                       flex: 3,
                       child: Column(
@@ -510,9 +546,7 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                               ),
                               decoration: BoxDecoration(
                                 color: scheme.surfaceContainerHigh,
-                                borderRadius: ExpressiveShape.radius(
-                                  ExpressiveShape.full,
-                                ),
+                                borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
                                 pl.version,
@@ -534,15 +568,27 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     );
   }
 
-  List<CustomizationItem> _loadLocalHooks() {
+  Future<({List<CustomizationItem> hooks, List<CustomizationItem> subagents})>
+  _loadLocalCustomizations() async {
     final home = Platform.environment['USERPROFILE'] ??
         Platform.environment['HOME'] ??
         '';
-    if (home.isEmpty) return const [];
+    if (home.isEmpty) {
+      return (
+        hooks: const <CustomizationItem>[],
+        subagents: const <CustomizationItem>[],
+      );
+    }
+    final hooks = _loadLocalHooks(home);
+    final subagents = _loadLocalCustomSubagents(home);
+    return (hooks: await hooks, subagents: await subagents);
+  }
+
+  Future<List<CustomizationItem>> _loadLocalHooks(String home) async {
     final hooksFile = File(p.join(home, '.gemini', 'hooks.json'));
-    if (!hooksFile.existsSync()) return const [];
     try {
-      final decoded = jsonDecode(hooksFile.readAsStringSync());
+      if (!await hooksFile.exists()) return const [];
+      final decoded = jsonDecode(await hooksFile.readAsString());
       final items = <CustomizationItem>[];
       if (decoded is Map<String, dynamic>) {
         decoded.forEach((eventName, val) {
@@ -562,16 +608,12 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     }
   }
 
-  List<CustomizationItem> _loadLocalCustomSubagents() {
-    final home = Platform.environment['USERPROFILE'] ??
-        Platform.environment['HOME'] ??
-        '';
-    if (home.isEmpty) return const [];
+  Future<List<CustomizationItem>> _loadLocalCustomSubagents(String home) async {
     final dir = Directory(p.join(home, '.gemini', 'agents'));
-    if (!dir.existsSync()) return const [];
     final items = <CustomizationItem>[];
     try {
-      for (final entity in dir.listSync()) {
+      if (!await dir.exists()) return const [];
+      await for (final entity in dir.list()) {
         if (entity is File && entity.path.toLowerCase().endsWith('.md')) {
           final name = p.basenameWithoutExtension(entity.path);
           items.add(CustomizationItem(
@@ -589,40 +631,40 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
     return items;
   }
 
-  Widget _buildCustomizationsList(BuildContext context, AgyController ctrl) {
-    final hooks = _loadLocalHooks();
-    final subagents = _loadLocalCustomSubagents();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-      children: [
-        _CustomizationExpressiveSection(
-          title: 'Skills',
-          icon: Icons.auto_fix_high_rounded,
-          items: ctrl.skills,
+  Widget _buildCustomizationsList(AgyController ctrl) =>
+      FutureBuilder(
+        future: _localCustomizations,
+        builder: (context, snapshot) => ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          children: [
+            _CustomizationExpressiveSection(
+              title: 'Skills',
+              icon: Icons.auto_fix_high_rounded,
+              items: ctrl.skills,
+            ),
+            _CustomizationExpressiveSection(
+              title: 'Rules',
+              icon: Icons.rule_rounded,
+              items: ctrl.rules,
+            ),
+            _CustomizationExpressiveSection(
+              title: 'Hooks (hooks.json)',
+              icon: Icons.webhook_rounded,
+              items: snapshot.data?.hooks ?? const [],
+            ),
+            _CustomizationExpressiveSection(
+              title: 'Custom Subagents',
+              icon: Icons.groups_outlined,
+              items: snapshot.data?.subagents ?? const [],
+            ),
+            _CustomizationExpressiveSection(
+              title: 'Workflows',
+              icon: Icons.account_tree_outlined,
+              items: ctrl.workflows,
+            ),
+          ],
         ),
-        _CustomizationExpressiveSection(
-          title: 'Rules',
-          icon: Icons.rule_rounded,
-          items: ctrl.rules,
-        ),
-        _CustomizationExpressiveSection(
-          title: 'Hooks (hooks.json)',
-          icon: Icons.webhook_rounded,
-          items: hooks,
-        ),
-        _CustomizationExpressiveSection(
-          title: 'Custom Subagents',
-          icon: Icons.groups_outlined,
-          items: subagents,
-        ),
-        _CustomizationExpressiveSection(
-          title: 'Workflows',
-          icon: Icons.account_tree_outlined,
-          items: ctrl.workflows,
-        ),
-      ],
-    );
-  }
+      );
 
   Future<void> _createAutomationDialog(BuildContext context, AgyController ctrl) async {
     final cronCtrl = TextEditingController(text: '0 9 * * 1-5');
@@ -638,7 +680,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
             children: [
               TextField(
                 controller: cronCtrl,
-                decoration: const InputDecoration(
+                decoration: agyFieldDecoration(
+                  ctx,
                   labelText: 'Cron schedule (5-field)',
                   hintText: '0 9 * * 1-5',
                 ),
@@ -647,7 +690,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
               TextField(
                 controller: promptCtrl,
                 maxLines: 3,
-                decoration: const InputDecoration(
+                decoration: agyFieldDecoration(
+                  ctx,
                   labelText: 'Prompt / instruction',
                   hintText: 'Summarize open PRs and send a brief report.',
                 ),
@@ -680,9 +724,9 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
   Widget _buildAutomationList(BuildContext context, AgyController ctrl) {
     final scheme = Theme.of(context).colorScheme;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       children: [
-        ExpressiveSectionHeader(
+        _ExtensionsSectionHeader(
           'Scheduled Triggers (${ctrl.triggers.length})',
           icon: Icons.schedule_rounded,
           trailing: FilledButton.tonalIcon(
@@ -695,6 +739,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
         ),
         if (ctrl.triggers.isEmpty)
           ExpressiveCard(
+            corner: 8,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             color: scheme.surfaceContainerLow,
             child: Text(
               'No scheduled triggers configured. Click "New" to create one via /schedule.',
@@ -705,10 +751,15 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           )
         else
           ExpressiveGroup(
+            outerCorner: 8,
             children: [
               for (final t in ctrl.triggers)
                 ExpressiveGroupTile(
                   color: scheme.surfaceContainerLow,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
                   child: Row(
                     children: [
                       Expanded(
@@ -729,7 +780,8 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                           ],
                         ),
                       ),
-                      FilledButton.tonal(
+                      const SizedBox(width: 8),
+                      TextButton(
                         onPressed: ctrl.serverStatus.isRunning
                             ? () {
                                 final prompt = t['prompt']?.toString() ??
@@ -748,12 +800,14 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
                 ),
             ],
           ),
-        ExpressiveSectionHeader(
+        _ExtensionsSectionHeader(
           'Sidecars (${ctrl.sidecars.length})',
           icon: Icons.memory_rounded,
         ),
         if (ctrl.sidecars.isEmpty)
           ExpressiveCard(
+            corner: 8,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             color: scheme.surfaceContainerLow,
             child: Text(
               'No active sidecars.',
@@ -764,10 +818,15 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
           )
         else
           ExpressiveGroup(
+            outerCorner: 8,
             children: [
               for (final s in ctrl.sidecars)
                 ExpressiveGroupTile(
                   color: scheme.surfaceContainerLow,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
                   child: Text(
                     '${s['name'] ?? s['id'] ?? 'Sidecar'} — ${s['status'] ?? ''}',
                     style: Theme.of(context).textTheme.bodyMedium,
@@ -776,6 +835,45 @@ class _ExtensionsPageState extends State<ExtensionsPage> {
             ],
           ),
       ],
+    );
+  }
+}
+
+class _ExtensionsSectionHeader extends StatelessWidget {
+  const _ExtensionsSectionHeader(
+    this.title, {
+    required this.icon,
+    this.trailing,
+  });
+
+  final String title;
+  final IconData icon;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final heading = Semantics(
+      header: true,
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(child: Text(title, style: theme.textTheme.titleSmall)),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsetsDirectional.fromSTEB(4, 10, 4, 6),
+      child: trailing == null
+          ? heading
+          : Row(
+              children: [
+                Expanded(child: heading),
+                const SizedBox(width: 8),
+                trailing!,
+              ],
+            ),
     );
   }
 }
@@ -797,41 +895,28 @@ class _MarketplaceTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-          child: Row(
-            children: [
-              Expanded(
-                child: Material(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(999),
-                  child: TextField(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: AgySearchField(
                     controller: searchController,
-                    style: textTheme.bodySmall,
-                    decoration: const InputDecoration(
-                      hintText: 'Search Antigravity Marketplace plugins…',
-                      prefixIcon: Icon(Icons.search_rounded, size: 18),
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 11,
-                      ),
-                    ),
+                    hintText: 'Search Antigravity Marketplace plugins…',
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.tonalIcon(
-                onPressed: loading ? null : onReload,
-                icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text('Reload'),
-              ),
-            ],
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: loading ? null : onReload,
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Reload'),
+                ),
+              ],
+            ),
           ),
         ),
         Expanded(
@@ -876,7 +961,7 @@ class _MarketplaceTab extends StatelessWidget {
       );
     }
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) => _MarketplacePluginCard(filtered[index]),
@@ -903,17 +988,17 @@ class _MarketplacePluginCard extends StatelessWidget {
         '';
     return ExpressiveCard(
       color: scheme.surfaceContainerLow,
-      corner: ExpressiveShape.large,
+      corner: 8,
+      padding: const EdgeInsets.all(10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const ExpressiveIconBadge(
-            icon: Icons.extension_rounded,
-            size: 40,
-            iconSize: 20,
-            accent: ExpressiveAccent.primary,
+          Icon(
+            Icons.extension_rounded,
+            size: 18,
+            color: scheme.onSurfaceVariant,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -942,9 +1027,7 @@ class _MarketplacePluginCard extends StatelessWidget {
                         DecoratedBox(
                           decoration: BoxDecoration(
                             color: scheme.surfaceContainerHigh,
-                            borderRadius: ExpressiveShape.radius(
-                              ExpressiveShape.full,
-                            ),
+                            borderRadius: BorderRadius.circular(6),
                           ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -1004,9 +1087,11 @@ class _CustomizationExpressiveSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ExpressiveSectionHeader('$title (${items.length})', icon: icon),
+        _ExtensionsSectionHeader('$title (${items.length})', icon: icon),
         if (items.isEmpty)
           ExpressiveCard(
+            corner: 8,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             color: scheme.surfaceContainerLow,
             child: Text(
               'None discovered.',
@@ -1017,10 +1102,15 @@ class _CustomizationExpressiveSection extends StatelessWidget {
           )
         else
           ExpressiveGroup(
+            outerCorner: 8,
             children: [
               for (final item in items)
                 ExpressiveGroupTile(
                   color: scheme.surfaceContainerLow,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1034,7 +1124,8 @@ class _CustomizationExpressiveSection extends StatelessWidget {
                                   ),
                             ),
                           ),
-                          if (item.isBuiltin)
+                          if (item.isBuiltin) ...[
+                            const SizedBox(width: 8),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
@@ -1042,13 +1133,14 @@ class _CustomizationExpressiveSection extends StatelessWidget {
                               ),
                               decoration: BoxDecoration(
                                 color: scheme.surfaceContainerHigh,
-                                borderRadius: BorderRadius.circular(999),
+                                borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
                                 'Built-in',
                                 style: Theme.of(context).textTheme.labelSmall,
                               ),
                             ),
+                          ],
                         ],
                       ),
                       if (item.description.isNotEmpty) ...[
